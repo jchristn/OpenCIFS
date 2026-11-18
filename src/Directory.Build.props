@@ -9,10 +9,10 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <LangVersion>latest</LangVersion>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
-    <Version>0.2.1-alpha</Version>
+    <Version>0.2.2-alpha</Version>
     <Company>OpenCIFS Contributors</Company>
     <Authors>OpenCIFS Contributors</Authors>
-    <Copyright>Copyright (c) 2026 OpenCIFS Contributors</Copyright>
+    <Copyright>(c)2026 Joel Christner</Copyright>
     <RepositoryUrl>https://github.com/jchristn/OpenCIFS</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>

@@ -6,6 +6,7 @@
     <Description>Shared OpenCIFS direct-TCP, NetBIOS session-service, and framing helpers.</Description>
     <PackageTags>smb;cifs;transport;direct-tcp;netbios</PackageTags>
     <PackageReadmeFile>PackageReadme.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -18,6 +19,10 @@
 
   <ItemGroup>
     <None Include="PackageReadme.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\assets\icon.png" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
 </Project>

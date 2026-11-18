@@ -6,6 +6,7 @@
     <Description>Shared OpenCIFS NTLMv2, SPNEGO, signing, encryption, and key-derivation helpers.</Description>
     <PackageTags>smb;cifs;security;ntlm;spnego</PackageTags>
     <PackageReadmeFile>PackageReadme.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -14,6 +15,10 @@
 
   <ItemGroup>
     <None Include="PackageReadme.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\assets\icon.png" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
 </Project>
