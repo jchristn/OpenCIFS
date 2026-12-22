@@ -109,6 +109,14 @@ namespace OpenCIFS.Compliance.Tests.Shared
             CurrentSession = session;
         }
 
+        internal IReadOnlyCollection<ComplianceSession> Sessions
+        {
+            get
+            {
+                return _Sessions.Values;
+            }
+        }
+
         internal bool TryGetSession(ulong sessionId, out ComplianceSession? session)
         {
             return _Sessions.TryGetValue(sessionId, out session);

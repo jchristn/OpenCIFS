@@ -69,6 +69,18 @@
         public OpenCifsServerSharedState SharedState { get; }
 
         /// <summary>
+        /// Number of accepted connections that have not finished closing: their sessions, opens and locks are
+        /// released by the time a connection stops counting. Thread-safe.
+        /// </summary>
+        public int ActiveConnectionCount
+        {
+            get
+            {
+                return Volatile.Read(ref _ActiveConnections);
+            }
+        }
+
+        /// <summary>
         /// Break the oplocks and leases that opens of a file hold, on this instance and on every other instance sharing
         /// its store, before something outside SMB uses the file (see
         /// <see cref="OpenCifsServerSharedState.BreakFileCachingAsync" />).
@@ -174,10 +186,28 @@
             }
         }
 
+        /// <summary>
+        /// Number of connection tasks the listener still tracks (running ones plus finished ones not yet pruned). For
+        /// tests: it stays near <see cref="ActiveConnectionCount" /> however many connections came and went.
+        /// </summary>
+        internal int TrackedConnectionTaskCount
+        {
+            get
+            {
+                lock (_ConnectionSync)
+                {
+                    return _ConnectionTasks.Count;
+                }
+            }
+        }
+
         private void TrackConnectionTask(Task task)
         {
             lock (_ConnectionSync)
             {
+                // Finished connections are dropped as new ones arrive, so the list holds live connections only and
+                // does not grow with every connection a long-running listener has accepted.
+                _ConnectionTasks.RemoveAll(candidate => candidate.IsCompleted);
                 _ConnectionTasks.Add(task);
             }
         }
@@ -201,6 +231,20 @@
         }
 
         private async Task HandleClientAsync(TcpClient client, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _ActiveConnections);
+
+            try
+            {
+                await HandleClientCoreAsync(client, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _ActiveConnections);
+            }
+        }
+
+        private async Task HandleClientCoreAsync(TcpClient client, CancellationToken cancellationToken)
         {
             // Each connection's packets are independent root traces; never parent them on whatever span started the listener.
             Activity.Current = null;
@@ -891,6 +935,7 @@
         private readonly Func<OpenCifsServerHost> _HostFactory;
         private readonly OpenCifsServerOptions _Options;
         private int _IsRunning;
+        private int _ActiveConnections;
 
         /// <summary>
         /// A packet after decoding: its SMB2 form (null for an SMB1 negotiate) and the message identifiers it carries.

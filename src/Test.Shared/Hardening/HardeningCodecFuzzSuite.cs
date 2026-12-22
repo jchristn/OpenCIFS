@@ -79,6 +79,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
             }
 
             TestAssertions.True(rejected <= iterations, "Counted rejections.");
+            HardeningFuzzSettings.Report("codec " + name + ": " + iterations.ToString(CultureInfo.InvariantCulture) + " mutated inputs, " + rejected.ToString(CultureInfo.InvariantCulture) + " rejected, 0 findings");
             return Task.CompletedTask;
         }
 

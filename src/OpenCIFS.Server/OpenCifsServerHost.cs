@@ -35,6 +35,8 @@ namespace OpenCIFS.Server
         private const int MaximumLockSequenceIndex = 64;
 
         private const int Smb2HeaderSignatureOffset = 48;
+        private const int Smb2HeaderLength = 64;
+        private const uint Smb2ProtocolIdentifier = 0x424D53FEU;
         private const int Smb2HeaderSignatureLength = 16;
         private const uint GenericRead = 0x80000000U;
         private const uint GenericWrite = 0x40000000U;
@@ -662,7 +664,12 @@ namespace OpenCIFS.Server
 
             int creditsToConsume = DetermineCreditsToConsume(requestHeader);
             ReserveMessageIdRange(requestHeader.MessageId, creditsToConsume, nameof(requestHeader));
-            _Credits.Consume(creditsToConsume);
+
+            // A CANCEL consumes no sequence number ([MS-SMB2] 3.3.5.2.3), also inside a compound chain.
+            if (creditsToConsume > 0)
+            {
+                _Credits.Consume(creditsToConsume);
+            }
 
             RequestState requestState = new RequestState();
             requestState.Bind(requestHeader);
@@ -972,7 +979,63 @@ namespace OpenCIFS.Server
             }
 
             wasEncrypted = true;
-            return Smb3MessageTransform.DecryptPacket(requestPacketBytes, decryptionKey, expectedSessionId: header.SessionId, cipher: _NegotiatedCipher);
+            byte[] plain = Smb3MessageTransform.DecryptPacket(requestPacketBytes, decryptionKey, expectedSessionId: header.SessionId, cipher: _NegotiatedCipher);
+            ValidateDecryptedRequestSessions(plain, header.SessionId);
+            return plain;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.2.1.1: after decryption the server disconnects when the message is shorter than an SMB2
+        /// header, when the first request has SMB2_FLAGS_RELATED_OPERATIONS set or names a SessionId other than the
+        /// TRANSFORM_HEADER's (Request.TransformSessionId), when a later unrelated request names another SessionId,
+        /// or when a later request does not start on an 8-byte boundary. Without this check a request encrypted with
+        /// one session's key could name another session of the connection and run without that session's signature.
+        /// </summary>
+        private static void ValidateDecryptedRequestSessions(byte[] plain, ulong transformSessionId)
+        {
+            int offset = 0;
+            bool first = true;
+
+            while (true)
+            {
+                if (plain.Length - offset < Smb2HeaderLength)
+                {
+                    throw new ProtocolValidationException("A decrypted SMB2 request is shorter than an SMB2 header ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                if (BinaryPrimitives.ReadUInt32LittleEndian(plain.AsSpan(offset, 4)) != Smb2ProtocolIdentifier)
+                {
+                    throw new ProtocolValidationException("A decrypted request is not an SMB2 message ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                uint flags = BinaryPrimitives.ReadUInt32LittleEndian(plain.AsSpan(offset + 16, 4));
+                uint nextCommand = BinaryPrimitives.ReadUInt32LittleEndian(plain.AsSpan(offset + 20, 4));
+                ulong sessionId = BinaryPrimitives.ReadUInt64LittleEndian(plain.AsSpan(offset + 40, 8));
+                bool related = (flags & (uint)Smb2HeaderFlags.RelatedOperations) != 0;
+
+                if (first && related)
+                {
+                    throw new ProtocolValidationException("The first decrypted SMB2 request has SMB2_FLAGS_RELATED_OPERATIONS set ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                if ((first || !related) && sessionId != transformSessionId)
+                {
+                    throw new ProtocolValidationException("A decrypted SMB2 request names a SessionId other than the TRANSFORM_HEADER's ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                if (nextCommand == 0)
+                {
+                    return;
+                }
+
+                if ((nextCommand % 8) != 0 || nextCommand < Smb2HeaderLength || nextCommand > (uint)(plain.Length - offset))
+                {
+                    throw new ProtocolValidationException("A decrypted compounded SMB2 request does not start on an 8-byte boundary inside the message ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                offset += (int)nextCommand;
+                first = false;
+            }
         }
 
         /// <summary>

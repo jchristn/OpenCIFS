@@ -8,7 +8,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
     /// <c>OPENCIFS_FUZZ_ITERATIONS</c> sets the iterations of every fuzz target (for long runs, for example 20000),
     /// and <c>OPENCIFS_FUZZ_SEED</c> sets the base seed (decimal or 0x-prefixed hexadecimal; default 0x4F434946).
     /// Every target derives its own seed from the base seed and its name, so a failure is reproduced by rerunning
-    /// with the same values.
+    /// with the same values. <c>OPENCIFS_FUZZ_REPORT</c> names a file that receives one summary line per target.
     /// </summary>
     internal static class HardeningFuzzSettings
     {
@@ -17,6 +17,28 @@ namespace OpenCIFS.Hardening.Tests.Shared
         internal const string SeedVariable = "OPENCIFS_FUZZ_SEED";
 
         internal const uint DefaultSeed = 0x4F434946U;
+
+        internal const string ReportVariable = "OPENCIFS_FUZZ_REPORT";
+
+        private static readonly object _ReportSync = new object();
+
+        /// <summary>
+        /// Append one line to the file named by <c>OPENCIFS_FUZZ_REPORT</c>, when set: the per-target counts of a run.
+        /// </summary>
+        internal static void Report(string line)
+        {
+            string? path = Environment.GetEnvironmentVariable(ReportVariable);
+
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+
+            lock (_ReportSync)
+            {
+                System.IO.File.AppendAllText(path, line + Environment.NewLine);
+            }
+        }
 
         /// <summary>
         /// Iterations for one target: the environment value when set (1 to 10,000,000), otherwise the default.
