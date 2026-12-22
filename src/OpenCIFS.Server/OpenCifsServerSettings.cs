@@ -26,7 +26,8 @@ namespace OpenCIFS.Server
         /// <param name="enableSmb1">Whether SMB1 is enabled.</param>
         /// <param name="requireEncryptionForSmb3">Whether SMB 3.x sessions require encryption.</param>
         /// <param name="maximumCredits">Maximum SMB2 credits granted to a client.</param>
-        /// <param name="enableSmb311Preview">Whether the bounded SMB 3.1.1 preview slice is enabled.</param>
+        /// <param name="allowGuest">Whether guest sessions are accepted.</param>
+        /// <param name="mapUnknownUsersToGuest">Whether unknown users become guests.</param>
         public OpenCifsServerSettings(
             string serverName,
             string bindAddress,
@@ -42,7 +43,8 @@ namespace OpenCIFS.Server
             bool enableSmb1 = false,
             bool requireEncryptionForSmb3 = true,
             int maximumCredits = 64,
-            bool enableSmb311Preview = false)
+            bool allowGuest = false,
+            bool mapUnknownUsersToGuest = false)
         {
             if (string.IsNullOrWhiteSpace(serverName))
             {
@@ -88,7 +90,8 @@ namespace OpenCIFS.Server
             EnableSmb1 = enableSmb1;
             RequireEncryptionForSmb3 = requireEncryptionForSmb3;
             MaximumCredits = Math.Clamp(maximumCredits, 1, UInt16.MaxValue);
-            EnableSmb311Preview = enableSmb311Preview;
+            AllowGuest = allowGuest;
+            MapUnknownUsersToGuest = mapUnknownUsersToGuest;
         }
 
         /// <summary>
@@ -162,9 +165,14 @@ namespace OpenCIFS.Server
         public int MaximumCredits { get; }
 
         /// <summary>
-        /// Whether the bounded SMB 3.1.1 preview slice is enabled.
+        /// Whether guest sessions are accepted. See <see cref="OpenCifsServerOptions.AllowGuest" />.
         /// </summary>
-        public bool EnableSmb311Preview { get; }
+        public bool AllowGuest { get; }
+
+        /// <summary>
+        /// Whether unknown users become guests. See <see cref="OpenCifsServerOptions.MapUnknownUsersToGuest" />.
+        /// </summary>
+        public bool MapUnknownUsersToGuest { get; }
 
         internal OpenCifsServerOptions ToOptions()
         {
@@ -184,7 +192,8 @@ namespace OpenCIFS.Server
                 EnableSmb1 = EnableSmb1,
                 RequireEncryptionForSmb3 = RequireEncryptionForSmb3,
                 MaximumCredits = MaximumCredits,
-                EnableSmb311Preview = EnableSmb311Preview
+                AllowGuest = AllowGuest,
+                MapUnknownUsersToGuest = MapUnknownUsersToGuest
             };
         }
 
@@ -210,7 +219,8 @@ namespace OpenCIFS.Server
                 options.EnableSmb1,
                 options.RequireEncryptionForSmb3,
                 options.MaximumCredits,
-                options.EnableSmb311Preview);
+                options.AllowGuest,
+                options.MapUnknownUsersToGuest);
         }
     }
 }

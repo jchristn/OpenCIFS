@@ -198,7 +198,7 @@
                     new TestCaseDescriptor(
                         suiteId: "Client-Negotiate",
                         caseId: "ClientAdvertisesImplementedDialects",
-                        displayName: "Client negotiate request advertises the implemented SMB 2.0.2 through SMB 3.0.2 dialects",
+                        displayName: "Client negotiate request advertises the implemented SMB 2.0.2 through SMB 3.1.1 dialects",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -206,17 +206,18 @@
                             OpenCifsClientSession session = new OpenCifsClientSession(new OpenCifsClientOptions());
                             Smb2NegotiateRequest request = session.CreateNegotiateRequest();
 
-                            if (request.Dialects.Length != 4)
+                            if (request.Dialects.Length != 5)
                             {
-                                throw new InvalidOperationException("Expected exactly four currently implemented client dialects.");
+                                throw new InvalidOperationException("Expected exactly five currently implemented client dialects.");
                             }
 
                             if (request.Dialects[0] != SmbDialect.Smb2002 ||
                                 request.Dialects[1] != SmbDialect.Smb21 ||
                                 request.Dialects[2] != SmbDialect.Smb30 ||
-                                request.Dialects[3] != SmbDialect.Smb302)
+                                request.Dialects[3] != SmbDialect.Smb302 ||
+                                request.Dialects[4] != SmbDialect.Smb311)
                             {
-                                throw new InvalidOperationException("Expected SMB 2.0.2 through SMB 3.0.2 to be the currently implemented client dialects.");
+                                throw new InvalidOperationException("Expected SMB 2.0.2 through SMB 3.1.1 to be the currently implemented client dialects.");
                             }
 
                             if (request.ClientGuid != session.ClientGuid)
@@ -340,7 +341,7 @@
                             });
                             Smb2NegotiateRequest request = session.CreateNegotiateRequest();
 
-                            TestAssertions.Equal(4, request.Dialects.Length, "Expected the opt-in client dialect list to include the bounded SMB 3.0 and SMB 3.0.2 slice.");
+                            TestAssertions.Equal(5, request.Dialects.Length, "Expected the opt-in client dialect list to include SMB 3.0, SMB 3.0.2, and SMB 3.1.1.");
                             TestAssertions.Equal(SmbDialect.Smb2002, request.Dialects[0], "Unexpected first opt-in client dialect.");
                             TestAssertions.Equal(SmbDialect.Smb21, request.Dialects[1], "Unexpected second opt-in client dialect.");
                             TestAssertions.Equal(SmbDialect.Smb30, request.Dialects[2], "Unexpected third opt-in client dialect.");
@@ -381,7 +382,10 @@
                         {
                             token.ThrowIfCancellationRequested();
 
-                            OpenCifsClientSession defaultSession = new OpenCifsClientSession(new OpenCifsClientOptions());
+                            OpenCifsClientSession defaultSession = new OpenCifsClientSession(new OpenCifsClientOptions
+                            {
+                                MaximumDialect = SmbDialect.Smb302
+                            });
                             Smb2NegotiateRequest defaultRequest = defaultSession.CreateNegotiateRequest();
                             TestAssertions.True(
                                 Array.IndexOf(defaultRequest.Dialects, SmbDialect.Smb311) < 0,
@@ -390,7 +394,6 @@
 
                             OpenCifsClientSession previewSession = new OpenCifsClientSession(new OpenCifsClientOptions
                             {
-                                EnableSmb311Preview = true,
                                 ServerName = "files.example.test"
                             });
                             Smb2NegotiateRequest previewRequest = previewSession.CreateNegotiateRequest();
@@ -413,9 +416,11 @@
                             TestAssertions.Equal(HashAlgorithmId.Sha512, decodedPreauth.HashAlgorithms[0], "Preview should advertise SHA-512 preauth integrity.");
                             TestAssertions.Equal(32, decodedPreauth.Salt.Length, "Preview should generate a 32-byte preauth salt.");
                             EncryptionCapabilities decodedEncryption = EncryptionCapabilities.ReadFrom(decodedEntries[1].Payload);
-                            TestAssertions.Equal(2, decodedEncryption.Ciphers.Length, "Preview should advertise both AES-128-GCM and AES-128-CCM ciphers.");
-                            TestAssertions.Equal(SmbCipherAlgorithmId.Aes128Gcm, decodedEncryption.Ciphers[0], "Preview should prefer AES-128-GCM as the first cipher offer.");
-                            TestAssertions.Equal(SmbCipherAlgorithmId.Aes128Ccm, decodedEncryption.Ciphers[1], "Preview should fall back to AES-128-CCM as the second cipher offer.");
+                            TestAssertions.Equal(4, decodedEncryption.Ciphers.Length, "The client should offer all four SMB 3.1.1 ciphers.");
+                            TestAssertions.Equal(SmbCipherAlgorithmId.Aes128Gcm, decodedEncryption.Ciphers[0], "The client should prefer AES-128-GCM as the first cipher offer.");
+                            TestAssertions.Equal(SmbCipherAlgorithmId.Aes128Ccm, decodedEncryption.Ciphers[1], "The client should offer AES-128-CCM second.");
+                            TestAssertions.Equal(SmbCipherAlgorithmId.Aes256Gcm, decodedEncryption.Ciphers[2], "The client should offer AES-256-GCM third.");
+                            TestAssertions.Equal(SmbCipherAlgorithmId.Aes256Ccm, decodedEncryption.Ciphers[3], "The client should offer AES-256-CCM fourth.");
                             SigningCapabilities decodedSigning = SigningCapabilities.ReadFrom(decodedEntries[2].Payload);
                             TestAssertions.Equal(3, decodedSigning.SigningAlgorithms.Length, "Preview should advertise three signing algorithms.");
                             TestAssertions.Equal(SigningAlgorithmId.AesGmac, decodedSigning.SigningAlgorithms[0], "Preview should prefer AES-GMAC as the first signing offer.");
@@ -433,14 +438,16 @@
                         {
                             token.ThrowIfCancellationRequested();
 
-                            OpenCifsClientSession defaultSession = new OpenCifsClientSession(new OpenCifsClientOptions());
+                            OpenCifsClientSession defaultSession = new OpenCifsClientSession(new OpenCifsClientOptions
+                            {
+                                MaximumDialect = SmbDialect.Smb302
+                            });
                             defaultSession.CreateNegotiateRequest();
                             byte[]? defaultHash = defaultSession.GetCurrentPreauthIntegrityHash();
                             TestAssertions.True(defaultHash == null, "Expected the default opt-out client to leave the preauth hash unallocated.");
 
                             OpenCifsClientSession previewSession = new OpenCifsClientSession(new OpenCifsClientOptions
                             {
-                                EnableSmb311Preview = true
                             });
                             Smb2Header requestHeader = previewSession.CreateRequestHeader(Smb2Command.Negotiate);
                             Smb2NegotiateRequest request = previewSession.CreateNegotiateRequest();
@@ -495,7 +502,6 @@
 
                             OpenCifsClientSession previewSession = new OpenCifsClientSession(new OpenCifsClientOptions
                             {
-                                EnableSmb311Preview = true
                             });
                             previewSession.CreateNegotiateRequest();
 
@@ -518,7 +524,6 @@
 
                             OpenCifsClientSession previewSession2 = new OpenCifsClientSession(new OpenCifsClientOptions
                             {
-                                EnableSmb311Preview = true
                             });
                             previewSession2.CreateNegotiateRequest();
 
@@ -561,7 +566,6 @@
 
                             OpenCifsClientSession previewSession = new OpenCifsClientSession(new OpenCifsClientOptions
                             {
-                                EnableSmb311Preview = true,
                                 PreferEncryption = false
                             });
                             Smb2NegotiateRequest previewRequest = previewSession.CreateNegotiateRequest();
@@ -3260,7 +3264,7 @@
                                 }
 
                                 TestAssertions.Equal(Smb2Command.SessionSetup, authenticationException.Command, "Expected invalid credentials to report the SessionSetup command.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, authenticationException.Status, "Expected invalid credentials to report STATUS_ACCESS_DENIED.");
+                                TestAssertions.Equal(NtStatus.LogonFailure, authenticationException.Status, "Expected invalid credentials to report STATUS_LOGON_FAILURE.");
                                 TestAssertions.Equal(OpenCifsErrorCategory.AccessDenied, authenticationException.Category, "Expected invalid credentials to normalize to AccessDenied.");
                                 TestAssertions.False(wrongPasswordClient.IsConnected, "Expected failed authentication to tear down the direct-TCP transport.");
 
@@ -5427,7 +5431,6 @@
                             {
                                 await using OpenCifsClient client = new OpenCifsClientBuilder()
                                     .WithServer("127.0.0.1", port)
-                                    .WithSmb311Preview()
                                     .Build();
                                 await client.ConnectAsync(CreateCredential(), token).ConfigureAwait(false);
                                 await using OpenCifsShareSession share = await client.OpenShareAsync(TestEnvironmentDefaults.DefaultShareName, token).ConfigureAwait(false);
@@ -5460,14 +5463,12 @@
                             (CancellationTokenSource serverCancellationTokenSource, Task serverTask) = await StartDirectTcpServerAsync(
                                 sharePath,
                                 port,
-                                token,
-                                enableSmb311Preview: true).ConfigureAwait(false);
+                                token).ConfigureAwait(false);
 
                             try
                             {
                                 await using OpenCifsClient client = new OpenCifsClientBuilder()
                                     .WithServer("127.0.0.1", port)
-                                    .WithSmb311Preview()
                                     .Build();
                                 await client.ConnectAsync(CreateCredential(), token).ConfigureAwait(false);
                                 TestAssertions.True(client.Session.NegotiatedDialect.HasValue, "Expected an authenticated SMB 3.1.1 preview session to have a negotiated dialect.");
@@ -6309,7 +6310,7 @@
                             TestAssertions.Equal((uint)FsctlCode.ValidateNegotiateInfo, validateNegotiateRequest.CtlCode, "Unexpected secure-negotiate FSCTL code.");
                             TestAssertions.Equal(UInt64.MaxValue, validateNegotiateRequest.PersistentFileId, "Expected secure-negotiate requests to use the wildcard persistent file identifier.");
                             TestAssertions.Equal(UInt64.MaxValue, validateNegotiateRequest.VolatileFileId, "Expected secure-negotiate requests to use the wildcard volatile file identifier.");
-                            TestAssertions.Equal(4, parsedValidateRequest.Dialects.Length, "Expected the secure-negotiate request to preserve the original offered dialect list.");
+                            TestAssertions.Equal(5, parsedValidateRequest.Dialects.Length, "Expected the secure-negotiate request to preserve the original offered dialect list.");
                             TestAssertions.Equal(SmbDialect.Smb302, parsedValidateRequest.Dialects[3], "Expected the secure-negotiate request to preserve SMB 3.0.2 in the offered dialect list.");
                             TestAssertions.Equal(secureNegotiateSession.ClientGuid, parsedValidateRequest.ClientGuid, "Expected the secure-negotiate request to preserve the original client GUID.");
                             TestAssertions.Equal(
@@ -6726,8 +6727,7 @@
             bool? requireEncryptionForSmb3 = null,
             bool enableShareBrowsing = false,
             bool enableUtf8EchoPipe = false,
-            OpenCifsServerDfsReferral? dfsReferral = null,
-            bool enableSmb311Preview = false)
+            OpenCifsServerDfsReferral? dfsReferral = null)
         {
             DirectTcpPortReservation reservation = GetDirectTcpPortReservation(port);
             OpenCifsServerOptions options = new OpenCifsServerOptions
@@ -6752,8 +6752,6 @@
             {
                 options.RequireEncryptionForSmb3 = requireEncryptionForSmb3.Value;
             }
-
-            options.EnableSmb311Preview = enableSmb311Preview;
 
             OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
             builder.AddFileSystemShare(new OpenCifsServerFileSystemShare

@@ -3689,8 +3689,11 @@
 
         private bool ShouldValidateSecureNegotiate()
         {
+            // [MS-SMB2] 3.2.5.5 / 3.3.5.15.12: VALIDATE_NEGOTIATE_INFO applies to SMB 3.0 and 3.0.2 only; SMB 3.1.1
+            // protects the negotiation with the preauthentication integrity hash, and a 3.1.1 server terminates the
+            // connection on the request.
             return _Session.NegotiatedDialect.HasValue &&
-                _Session.NegotiatedDialect.Value >= SmbDialect.Smb30;
+                (_Session.NegotiatedDialect.Value == SmbDialect.Smb30 || _Session.NegotiatedDialect.Value == SmbDialect.Smb302);
         }
 
         private void ValidateTreeHandle(OpenCifsClientTreeHandle treeHandle)

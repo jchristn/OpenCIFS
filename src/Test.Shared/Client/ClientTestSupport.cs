@@ -258,7 +258,6 @@ namespace OpenCIFS.Client.Tests.Shared
             bool enableUtf8EchoPipe = false,
             OpenCifsServerDfsReferral? dfsReferral = null,
             IReadOnlyCollection<OpenCifsServerDfsReferral>? dfsReferrals = null,
-            bool enableSmb311Preview = false,
             IReadOnlyCollection<OpenCifsServerFileSystemShare>? additionalShares = null,
             OpenCifsServerShareBackend? primaryShareBackend = null)
         {
@@ -285,8 +284,6 @@ namespace OpenCIFS.Client.Tests.Shared
             {
                 options.RequireEncryptionForSmb3 = requireEncryptionForSmb3.Value;
             }
-
-            options.EnableSmb311Preview = enableSmb311Preview;
 
             OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
             if (primaryShareBackend != null)

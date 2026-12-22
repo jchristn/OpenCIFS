@@ -47,8 +47,7 @@ namespace OpenCIFS.SambaInterop.Console
                 RequireSigning = true,
                 PreferEncryption = options.Dialect >= SmbDialect.Smb30,
                 MinimumDialect = options.Dialect,
-                MaximumDialect = options.Dialect,
-                EnableSmb311Preview = options.Dialect == SmbDialect.Smb311
+                MaximumDialect = options.Dialect
             };
             OpenCifsClientCredential credential = new OpenCifsClientCredential
             {
@@ -1148,8 +1147,7 @@ namespace OpenCIFS.SambaInterop.Console
                 RequireSigning = true,
                 PreferEncryption = options.Dialect >= SmbDialect.Smb30,
                 MinimumDialect = options.Dialect,
-                MaximumDialect = options.Dialect,
-                EnableSmb311Preview = options.Dialect == SmbDialect.Smb311
+                MaximumDialect = options.Dialect
             };
         }
 

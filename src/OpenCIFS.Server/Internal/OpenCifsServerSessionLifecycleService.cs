@@ -281,7 +281,7 @@ namespace OpenCIFS.Server
 
             NtlmV2ChallengeResponseSet? verifiedResponseSet;
 
-            if (!NtlmV2Authentication.TryVerifyChallengeResponseSet(account.Password, authenticateToken.UserName, authenticateToken.UserDomain, sessionRecord.ServerChallenge, authenticateToken.NtChallengeResponse, authenticateToken.LmChallengeResponse, out verifiedResponseSet) || verifiedResponseSet == null)
+            if (!NtlmV2Authentication.TryVerifyChallengeResponseSet(account.NtHash, authenticateToken.UserName, authenticateToken.UserDomain, sessionRecord.ServerChallenge, authenticateToken.NtChallengeResponse, authenticateToken.LmChallengeResponse, out verifiedResponseSet) || verifiedResponseSet == null)
             {
                 return FailPendingSessionSetup(sessionId, sessionRecord, NtStatus.AccessDenied);
             }
@@ -354,7 +354,7 @@ namespace OpenCIFS.Server
 
             NtlmV2ChallengeResponseSet? verifiedResponseSet;
 
-            if (!NtlmV2Authentication.TryVerifyChallengeResponseSet(account.Password, userName, userDomain, sessionRecord.ServerChallenge, authenticateMessage.NtChallengeResponse, authenticateMessage.LmChallengeResponse, out verifiedResponseSet) || verifiedResponseSet == null)
+            if (!NtlmV2Authentication.TryVerifyChallengeResponseSet(account.NtHash, userName, userDomain, sessionRecord.ServerChallenge, authenticateMessage.NtChallengeResponse, authenticateMessage.LmChallengeResponse, out verifiedResponseSet) || verifiedResponseSet == null)
             {
                 return FailPendingSessionSetup(sessionId, sessionRecord, NtStatus.AccessDenied, "Standard NTLM session setup failed because the NTLMv2 challenge-response set did not verify for '" + userDomain + "\\" + userName + "'.");
             }

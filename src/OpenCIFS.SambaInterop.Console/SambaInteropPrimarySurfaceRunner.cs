@@ -38,11 +38,6 @@ namespace OpenCIFS.SambaInterop.Console
                 .WithSigningRequired()
                 .WithPreferredEncryption(options.Dialect >= SmbDialect.Smb30);
 
-            if (options.Dialect == SmbDialect.Smb311)
-            {
-                builder = builder.WithSmb311Preview();
-            }
-
             await using OpenCifsClient client = builder.Build();
             await client.ConnectAsync(
                 new OpenCifsClientCredential

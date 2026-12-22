@@ -333,7 +333,7 @@ namespace OpenCIFS.Client.Tests.Shared
                                 }
 
                                 TestAssertions.Equal(Smb2Command.SessionSetup, authenticationException.Command, "Expected invalid credentials to report the SessionSetup command.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, authenticationException.Status, "Expected invalid credentials to report STATUS_ACCESS_DENIED.");
+                                TestAssertions.Equal(NtStatus.LogonFailure, authenticationException.Status, "Expected invalid credentials to report STATUS_LOGON_FAILURE.");
                                 TestAssertions.Equal(OpenCifsErrorCategory.AccessDenied, authenticationException.Category, "Expected invalid credentials to normalize to AccessDenied.");
                                 TestAssertions.False(wrongPasswordClient.IsConnected, "Expected failed authentication to tear down the direct-TCP transport.");
 

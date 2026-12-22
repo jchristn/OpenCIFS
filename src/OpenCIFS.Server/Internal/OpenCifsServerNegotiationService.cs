@@ -140,7 +140,7 @@ namespace OpenCIFS.Server
             NegotiatedServerCapabilities = response.Capabilities;
             NegotiatedDialect = response.Dialect;
 
-            if (_Options.EnableSmb311Preview && clientAdvertisedSmb311NegotiationShape)
+            if (true && clientAdvertisedSmb311NegotiationShape)
             {
                 _PreauthHashAccumulator = new PreauthIntegrityHashAccumulator();
 
@@ -286,7 +286,7 @@ namespace OpenCIFS.Server
 
         private SmbDialect GetMaximumImplementedDialect()
         {
-            return SmbImplementationDialectPolicy.GetMaximumImplementedDialect(_Options.EnableSmb311Preview);
+            return SmbImplementationDialectPolicy.GetMaximumImplementedDialect();
         }
 
         private Smb2GlobalCapabilities GetNegotiatedServerCapabilities(SmbDialect negotiatedDialect)

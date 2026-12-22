@@ -286,7 +286,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 challengeResult.Response);
                             OpenCifsServerSessionSetupResult failureResult = server.HandleSessionSetup(challengeResult.SessionId, authenticateRequest);
 
-                            TestAssertions.Equal(NtStatus.AccessDenied, failureResult.Status, "Expected loopback session setup to reject the wrong password.");
+                            TestAssertions.Equal(NtStatus.LogonFailure, failureResult.Status, "Expected loopback session setup to reject the wrong password with STATUS_LOGON_FAILURE.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

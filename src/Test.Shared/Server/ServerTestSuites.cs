@@ -889,17 +889,18 @@ namespace OpenCIFS.Server.Tests.Shared
                             OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions());
                             SmbDialect[] advertisedDialects = host.GetAdvertisedDialects();
 
-                            if (advertisedDialects.Length != 4)
+                            if (advertisedDialects.Length != 5)
                             {
-                                throw new InvalidOperationException("Expected exactly four currently implemented server dialects.");
+                                throw new InvalidOperationException("Expected exactly five currently implemented server dialects.");
                             }
 
                             if (advertisedDialects[0] != SmbDialect.Smb2002 ||
                                 advertisedDialects[1] != SmbDialect.Smb21 ||
                                 advertisedDialects[2] != SmbDialect.Smb30 ||
-                                advertisedDialects[3] != SmbDialect.Smb302)
+                                advertisedDialects[3] != SmbDialect.Smb302 ||
+                                advertisedDialects[4] != SmbDialect.Smb311)
                             {
-                                throw new InvalidOperationException("Expected SMB 2.0.2, SMB 2.1, SMB 3.0, and SMB 3.0.2 to be the currently implemented server dialects.");
+                                throw new InvalidOperationException("Expected SMB 2.0.2, SMB 2.1, SMB 3.0, SMB 3.0.2, and SMB 3.1.1 to be the currently implemented server dialects.");
                             }
 
                             return Task.CompletedTask;
@@ -1049,8 +1050,8 @@ namespace OpenCIFS.Server.Tests.Shared
                         }),
                     new TestCaseDescriptor(
                         suiteId: "Server-Negotiate",
-                        caseId: "DirectTcpServerAcceptsSmb311StyleNegotiateAndClampsToSmb302",
-                        displayName: "Direct-TCP server accepts an SMB 3.1.1-style negotiate request shape and clamps selection to SMB 3.0.2",
+                        caseId: "DirectTcpServerRejectsMalformedSmb311PreauthContext",
+                        displayName: "Direct-TCP server answers a malformed SMB 3.1.1 preauth context with STATUS_INVALID_PARAMETER",
                         executeAsync: async token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -1090,9 +1091,10 @@ namespace OpenCIFS.Server.Tests.Shared
                                 await WriteDirectTcpFrameAsync(stream, requestPacket.ToByteArray(), token).ConfigureAwait(false);
                                 byte[] responsePayload = await ReadDirectTcpFramePayloadAsync(stream, token).ConfigureAwait(false);
                                 Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responsePayload);
-                                Smb2NegotiateResponse response = Smb2NegotiateResponse.ReadFrom(responsePacket.Entries[0].Payload);
 
-                                TestAssertions.Equal(SmbDialect.Smb302, response.Dialect, "Expected the SMB 3.1.1-style request shape to clamp to the highest implemented SMB 3.0.2 dialect.");
+                                // [MS-SMB2] 3.3.5.4: with SMB 3.1.1 selected, a PREAUTH_INTEGRITY_CAPABILITIES context whose
+                                // declared counts overrun its DataLength fails the request with STATUS_INVALID_PARAMETER.
+                                TestAssertions.Equal(NtStatus.InvalidParameter, responsePacket.Entries[0].Header.Status, "Expected the malformed SMB 3.1.1 preauth context to fail negotiate with STATUS_INVALID_PARAMETER.");
                             }
                             finally
                             {
@@ -1107,7 +1109,10 @@ namespace OpenCIFS.Server.Tests.Shared
                         {
                             token.ThrowIfCancellationRequested();
 
-                            OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions());
+                            OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions
+                            {
+                                MaximumDialect = SmbDialect.Smb302
+                            });
                             Smb2NegotiateRequest request = new Smb2NegotiateRequest
                             {
                                 SecurityMode = Smb2SecurityMode.SigningEnabled,
@@ -1156,7 +1161,7 @@ namespace OpenCIFS.Server.Tests.Shared
                             OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions());
                             SmbDialect[] advertisedDialects = host.GetAdvertisedDialects();
 
-                            TestAssertions.Equal(4, advertisedDialects.Length, "Expected the default server dialect list to include SMB 3.0 and SMB 3.0.2.");
+                            TestAssertions.Equal(5, advertisedDialects.Length, "Expected the default server dialect list to include SMB 3.0, SMB 3.0.2, and SMB 3.1.1.");
                             TestAssertions.Equal(SmbDialect.Smb2002, advertisedDialects[0], "Unexpected first default server dialect.");
                             TestAssertions.Equal(SmbDialect.Smb21, advertisedDialects[1], "Unexpected second default server dialect.");
                             TestAssertions.Equal(SmbDialect.Smb30, advertisedDialects[2], "Unexpected third default server dialect.");
@@ -1245,7 +1250,6 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             OpenCifsServerHost previewHost = new OpenCifsServerHost(new OpenCifsServerOptions
                             {
-                                EnableSmb311Preview = true,
                                 RequireEncryptionForSmb3 = false
                             });
                             TestAssertions.True(previewHost.GetReceivedClientNetname() == null, "Expected the host to start with no captured NETNAME.");
@@ -1268,7 +1272,7 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             OpenCifsServerHost defaultHost = new OpenCifsServerHost(new OpenCifsServerOptions
                             {
-                                EnableSmb311Preview = false,
+                                MaximumDialect = SmbDialect.Smb302,
                                 RequireEncryptionForSmb3 = false
                             });
                             defaultHost.HandleNegotiate(previewRequest);
@@ -1309,7 +1313,6 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             OpenCifsServerHost previewHost = new OpenCifsServerHost(new OpenCifsServerOptions
                             {
-                                EnableSmb311Preview = true,
                                 RequireEncryptionForSmb3 = false
                             });
 
@@ -1363,7 +1366,6 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             OpenCifsServerHost previewHost = new OpenCifsServerHost(new OpenCifsServerOptions
                             {
-                                EnableSmb311Preview = true,
                                 RequireEncryptionForSmb3 = false
                             });
 
@@ -1384,7 +1386,7 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             OpenCifsServerHost defaultHost = new OpenCifsServerHost(new OpenCifsServerOptions
                             {
-                                EnableSmb311Preview = false,
+                                MaximumDialect = SmbDialect.Smb302,
                                 RequireEncryptionForSmb3 = false
                             });
                             Smb2NegotiateResponse defaultResponse = defaultHost.HandleNegotiate(previewRequest);
@@ -1424,9 +1426,8 @@ namespace OpenCIFS.Server.Tests.Shared
                             OpenCifsServerHost previewHost = new OpenCifsServerHost(new OpenCifsServerOptions
                             {
                                 MinimumDialect = SmbDialect.Smb302,
-                                MaximumDialect = SmbDialect.Smb302,
-                                RequireEncryptionForSmb3 = true,
-                                EnableSmb311Preview = true
+                                MaximumDialect = SmbDialect.Smb311,
+                                RequireEncryptionForSmb3 = true
                             });
                             Smb2NegotiateRequest previewRequest = new Smb2NegotiateRequest
                             {
@@ -1590,8 +1591,8 @@ namespace OpenCIFS.Server.Tests.Shared
                         }),
                     new TestCaseDescriptor(
                         suiteId: "Server-Negotiate",
-                        caseId: "DirectTcpServerNegotiatesRequiredEncryptionSmb302ForSmb311StyleRequestShape",
-                        displayName: "Direct-TCP server negotiates required-encryption SMB 3.0.2 for an SMB 3.1.1-style request shape",
+                        caseId: "DirectTcpServerRejectsMalformedSmb311PreauthContextUnderRequiredEncryption",
+                        displayName: "Direct-TCP server with required encryption answers a malformed SMB 3.1.1 preauth context with STATUS_INVALID_PARAMETER",
                         executeAsync: async token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -1631,9 +1632,10 @@ namespace OpenCIFS.Server.Tests.Shared
                                 await WriteDirectTcpFrameAsync(stream, requestPacket.ToByteArray(), token).ConfigureAwait(false);
                                 byte[] responsePayload = await ReadDirectTcpFramePayloadAsync(stream, token).ConfigureAwait(false);
                                 Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responsePayload);
-                                Smb2NegotiateResponse response = Smb2NegotiateResponse.ReadFrom(responsePacket.Entries[0].Payload);
 
-                                TestAssertions.Equal(SmbDialect.Smb302, response.Dialect, "Expected the required-encryption direct-TCP server to accept the SMB 3.1.1-style request shape and negotiate SMB 3.0.2.");
+                                // [MS-SMB2] 3.3.5.4: with SMB 3.1.1 selected, a PREAUTH_INTEGRITY_CAPABILITIES context whose
+                                // declared counts overrun its DataLength fails the request with STATUS_INVALID_PARAMETER.
+                                TestAssertions.Equal(NtStatus.InvalidParameter, responsePacket.Entries[0].Header.Status, "Expected the malformed SMB 3.1.1 preauth context to fail negotiate with STATUS_INVALID_PARAMETER.");
                             }
                             finally
                             {
@@ -1978,7 +1980,7 @@ namespace OpenCIFS.Server.Tests.Shared
                             Smb2SessionSetupRequest badPasswordRequest = CreateAuthenticateSessionSetupRequest("alice", "WORKGROUP", "WrongPassword!", challengeResult);
                             OpenCifsServerSessionSetupResult failedAuthenticationResult = host.HandleSessionSetup(challengeResult.SessionId, badPasswordRequest);
 
-                            TestAssertions.Equal(NtStatus.AccessDenied, failedAuthenticationResult.Status, "Expected the server to reject an invalid password.");
+                            TestAssertions.Equal(NtStatus.LogonFailure, failedAuthenticationResult.Status, "Expected the server to reject an invalid password with STATUS_LOGON_FAILURE.");
 
                             OpenCifsServerTreeConnectResult postFailureTreeConnectResult = host.HandleTreeConnect(
                                 challengeResult.SessionId,
@@ -3719,7 +3721,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     UserDomain = TestEnvironmentDefaults.DefaultUserDomain,
                                     Password = TestEnvironmentDefaults.DefaultPassword
                                 });
-                                NegotiateDialect(host, new[] { SmbDialect.Smb302 }, SmbDialect.Smb302);
+                                NegotiateDialect(host, new[] { SmbDialect.Smb302 }, SmbDialect.Smb302, capabilities: Smb2GlobalCapabilities.Encryption);
                                 (ulong sessionId, uint treeId) = AuthenticateAndConnectTree(host);
                                 Smb2CreateRequest createRequest = new Smb2CreateRequest
                                 {
@@ -8155,7 +8157,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                             Dialects = new[] { SmbDialect.Smb21, SmbDialect.Smb2002 }
                                         }.ToByteArray()
                                     });
-                                TestAssertions.Equal(NtStatus.InvalidParameter, reorderedValidateResult.Status, "Expected validate-negotiate FSCTL requests with reordered offered dialects to be rejected.");
+                                // [MS-SMB2] 3.3.5.15.12 compares the greatest common dialect, not the order of the offered list.
+                                TestAssertions.Equal(NtStatus.Success, reorderedValidateResult.Status, "Expected validate-negotiate FSCTL requests with reordered offered dialects to validate, because the greatest common dialect is unchanged.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> openResult = host.HandleCreate(
                                     sessionId,
@@ -8313,7 +8316,9 @@ namespace OpenCIFS.Server.Tests.Shared
                                     });
                                 TestAssertions.Equal(NtStatus.InvalidParameter, missingWildcardResult.Status, "Expected connection-scoped FSCTL requests without wildcard file identifiers to be rejected.");
 
-                                OpenCifsServerOperationResult<Smb2IoctlResponse> mismatchedValidateResult = host.HandleIoctl(
+                                // [MS-SMB2] 3.3.5.15.12: a mismatch with the original NEGOTIATE terminates the transport connection.
+                                TestAssertions.Throws<ProtocolValidationException>(
+                                    () => host.HandleIoctl(
                                     sessionId,
                                     treeId,
                                     new Smb2IoctlRequest
@@ -8330,8 +8335,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                             SecurityMode = negotiateRequest.SecurityMode,
                                             Dialects = negotiateRequest.Dialects
                                         }.ToByteArray()
-                                    });
-                                TestAssertions.Equal(NtStatus.InvalidParameter, mismatchedValidateResult.Status, "Expected validate-negotiate FSCTL requests with mismatched client state to be rejected.");
+                                    }),
+                                    "Expected validate-negotiate FSCTL requests with mismatched client state to terminate the connection.");
 
                                 OpenCifsServerOperationResult<Smb2IoctlResponse> oversizedResult = host.HandleIoctl(
                                     sessionId,

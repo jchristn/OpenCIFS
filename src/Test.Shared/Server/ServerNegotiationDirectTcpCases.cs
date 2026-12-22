@@ -134,8 +134,8 @@ namespace OpenCIFS.Server.Tests.Shared
                         }),
                     new TestCaseDescriptor(
                         suiteId: "Server-Negotiate",
-                        caseId: "DirectTcpServerNegotiatesRequiredEncryptionSmb302ForSmb311StyleRequestShape",
-                        displayName: "Direct-TCP server negotiates required-encryption SMB 3.0.2 for an SMB 3.1.1-style request shape",
+                        caseId: "DirectTcpServerRejectsMalformedSmb311PreauthContextUnderRequiredEncryption",
+                        displayName: "Direct-TCP server with required encryption answers a malformed SMB 3.1.1 preauth context with STATUS_INVALID_PARAMETER",
                         executeAsync: async token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -177,9 +177,10 @@ namespace OpenCIFS.Server.Tests.Shared
                                 await WriteDirectTcpFrameAsync(stream, requestPacket.ToByteArray(), token).ConfigureAwait(false);
                                 byte[] responsePayload = await ReadDirectTcpFramePayloadAsync(stream, token).ConfigureAwait(false);
                                 Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responsePayload);
-                                Smb2NegotiateResponse response = Smb2NegotiateResponse.ReadFrom(responsePacket.Entries[0].Payload);
 
-                                TestAssertions.Equal(SmbDialect.Smb302, response.Dialect, "Expected the required-encryption direct-TCP server to accept the SMB 3.1.1-style request shape and negotiate SMB 3.0.2.");
+                                // [MS-SMB2] 3.3.5.4: with SMB 3.1.1 selected, a PREAUTH_INTEGRITY_CAPABILITIES context whose
+                                // declared counts overrun its DataLength fails the request with STATUS_INVALID_PARAMETER.
+                                TestAssertions.Equal(NtStatus.InvalidParameter, responsePacket.Entries[0].Header.Status, "Expected the malformed SMB 3.1.1 preauth context to fail negotiate with STATUS_INVALID_PARAMETER.");
                             }
                             finally
                             {
