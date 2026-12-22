@@ -57,7 +57,7 @@ namespace OpenCIFS.Protocol
             int durableResponseCount = 0;
             int durableResponseV2Count = 0;
             int leaseResponseCount = 0;
-            bool hasLeaseV2Response = false;
+            bool hasUnknownLeaseResponse = false;
 
             for (int index = 0; index < contexts.Length; index++)
             {
@@ -82,9 +82,16 @@ namespace OpenCIFS.Protocol
                     continue;
                 }
 
+                if (Smb2CreateResponseLeaseV2Context.IsMatch(contexts[index]))
+                {
+                    Smb2CreateResponseLeaseV2Context.Validate(Smb2CreateResponseLeaseV2Context.ReadFrom(contexts[index]));
+                    leaseResponseCount++;
+                    continue;
+                }
+
                 if (Smb2CreateResponseLeaseContext.HasLeaseContextName(contexts[index]))
                 {
-                    hasLeaseV2Response = true;
+                    hasUnknownLeaseResponse = true;
                 }
             }
 
@@ -98,9 +105,9 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolValidationException("The SMB2 create response contains duplicate lease response contexts.", nameof(response));
             }
 
-            if (hasLeaseV2Response)
+            if (hasUnknownLeaseResponse)
             {
-                throw new ProtocolValidationException("SMB 3.x lease-v2 create response contexts are not supported in the current SMB 2.1 slice.", nameof(response));
+                throw new ProtocolValidationException("The SMB2 create response contains an \"RqLs\" context that is neither 32 nor 52 bytes ([MS-SMB2] 2.2.14.2.10, 2.2.14.2.11).", nameof(response));
             }
         }
     }

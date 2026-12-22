@@ -40,6 +40,7 @@
                 suites.Add(ServerConcurrencySuite.Create());
                 suites.Add(ServerSharedStateSuite.Create());
                 suites.Add(ServerCachingGrantSuite.Create());
+                suites.Add(ServerLeaseV2Suite.Create());
                 suites.Add(ClusterDockerInteropSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 return suites;

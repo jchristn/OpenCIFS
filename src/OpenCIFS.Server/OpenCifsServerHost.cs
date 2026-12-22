@@ -4422,12 +4422,12 @@ namespace OpenCIFS.Server
             }, OpenCifsServerTelemetry.AsyncKindOplockBreak);
         }
 
-        private void QueueLeaseBreakNotification(ServerOpenRecord openRecord, OpenCifsServerLeaseRecord leaseRecord, Smb2LeaseState currentLeaseState, Smb2LeaseState newLeaseState, bool acknowledgmentRequired)
+        private void QueueLeaseBreakNotification(ulong sessionId, OpenCifsServerLeaseRecord leaseRecord, Smb2LeaseState currentLeaseState, Smb2LeaseState newLeaseState, ushort newEpoch, bool acknowledgmentRequired)
         {
             // [MS-SMB2] 3.3.4.7: a read-only lease break carries Flags zero and needs no acknowledgment.
             Smb2LeaseBreakNotification notification = new Smb2LeaseBreakNotification
             {
-                NewEpoch = 0,
+                NewEpoch = newEpoch,
                 Flags = acknowledgmentRequired ? Smb2LeaseBreakNotificationFlags.AcknowledgmentRequired : 0,
                 LeaseKey = leaseRecord.LeaseKey,
                 CurrentLeaseState = currentLeaseState,
@@ -4439,7 +4439,7 @@ namespace OpenCIFS.Server
             Smb2LeaseBreakNotificationValidator.Validate(notification);
             EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
             {
-                Header = CreateBreakNotificationHeader(openRecord.SessionId, isLeaseBreak: true),
+                Header = CreateBreakNotificationHeader(sessionId, isLeaseBreak: true),
                 Payload = notification.ToByteArray()
             }, OpenCifsServerTelemetry.AsyncKindLeaseBreak);
         }
@@ -5374,6 +5374,8 @@ namespace OpenCIFS.Server
         internal sealed class ServerOpenRecord
         {
             public OpenCifsServerHost OwnerHost { get; set; } = null!;
+
+            public bool LeaseRequestIsVersion2 { get; set; }
 
             public ulong SessionId { get; set; }
 

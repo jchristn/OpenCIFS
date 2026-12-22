@@ -71,7 +71,8 @@ namespace OpenCIFS.Server
             Smb2DurableHandleRequestV2Context? durableHandleRequestV2Context = null;
             Smb2DurableHandleReconnectContext? durableHandleReconnectContext = null;
             Smb2DurableHandleReconnectV2Context? durableHandleReconnectV2Context = null;
-            Smb2CreateRequestLeaseContext? leaseRequestContext = null;
+            OpenCifsServerLeaseRequest? leaseRequestContext = null;
+            bool invalidLeaseContextLength = false;
             long requestedAllocationSize = 0;
             bool maximalAccessRequested = false;
             bool diskIdRequested = false;
@@ -144,9 +145,37 @@ namespace OpenCIFS.Server
 
                 if (Smb2CreateRequestLeaseContext.IsMatch(createContext))
                 {
-                    leaseRequestContext = Smb2CreateRequestLeaseContext.ReadFrom(createContext);
+                    leaseRequestContext = OpenCifsServerLeaseRequest.FromVersion1(Smb2CreateRequestLeaseContext.ReadFrom(createContext));
                     continue;
                 }
+
+                if (Smb2CreateRequestLeaseV2Context.IsMatch(createContext))
+                {
+                    // [MS-SMB2] 3.3.5.9.11: the V2 context is for the SMB 3.x dialect family; for SMB 2.1 the server
+                    // ignores it, so the lease request is ignored as if no lease context were present.
+                    if (_NegotiatedDialect.HasValue && _NegotiatedDialect.Value >= SmbDialect.Smb30)
+                    {
+                        leaseRequestContext = OpenCifsServerLeaseRequest.FromVersion2(Smb2CreateRequestLeaseV2Context.ReadFrom(createContext));
+                    }
+
+                    continue;
+                }
+
+                if (Smb2CreateRequestLeaseContext.HasLeaseContextName(createContext))
+                {
+                    invalidLeaseContextLength = true;
+                    continue;
+                }
+            }
+
+            // [MS-SMB2] 3.3.5.9 "Oplock Acquisition": an "RqLs" context that is neither 0x20 nor 0x34 bytes fails a lease
+            // request with STATUS_INVALID_PARAMETER.
+            if (invalidLeaseContextLength &&
+                request.RequestedOplockLevel == Smb2OplockLevel.Lease &&
+                _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value >= SmbDialect.Smb21)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
             }
 
             if (treeRecord.IsNamedPipeShare)
@@ -322,6 +351,7 @@ namespace OpenCIFS.Server
             if (leaseContextPresent &&
                 _SharedState.TryGetLeaseRecord(_NegotiatedClientGuid, leaseRequestContext!.LeaseKey, out OpenCifsServerLeaseRecord? existingLeaseRecord) &&
                 existingLeaseRecord != null &&
+                !existingLeaseRecord.FileDeleteOnClose &&
                 !string.Equals(existingLeaseRecord.FullPath, fullPath, pathComparison))
             {
                 // [MS-SMB2] 3.3.5.9.8: a lease key names one file.
@@ -353,7 +383,7 @@ namespace OpenCIFS.Server
 
             ulong fileId = _SharedState.AllocateFileId();
             OpenCifsServerLeaseRecord? attachedLeaseRecord = leaseRequested && leaseRequestContext != null
-                ? _SharedState.AttachLeaseOpen(_NegotiatedClientGuid, leaseRequestContext.LeaseKey, fullPath)
+                ? _SharedState.AttachLeaseOpen(_NegotiatedClientGuid, leaseRequestContext, fullPath)
                 : null;
             ServerOpenRecord openRecord = new ServerOpenRecord
             {
@@ -378,6 +408,7 @@ namespace OpenCIFS.Server
                 GrantedOplockLevel = leaseRequested ? Smb2OplockLevel.Lease : Smb2OplockLevel.None,
                 PendingOplockBreakLevel = leaseRequested ? Smb2OplockLevel.Lease : Smb2OplockLevel.None,
                 LeaseRecord = attachedLeaseRecord,
+                LeaseRequestIsVersion2 = attachedLeaseRecord != null && leaseRequestContext!.IsVersion2,
                 SharedOpenId = CreateSharedOpenId(fileId)
             };
             Smb2LeaseState requestedLeaseState = leaseRequestContext != null ? NormalizeLeaseState(leaseRequestContext.LeaseState) : Smb2LeaseState.None;
@@ -548,6 +579,16 @@ namespace OpenCIFS.Server
                     }
 
                     openRecord.DeleteOnClose = true;
+
+                    if (attachedLeaseRecord != null)
+                    {
+                        // [MS-SMB2] 3.3.5.9.8, 3.3.5.9.11: a delete-on-close open sets Lease.FileDeleteOnClose, after
+                        // which the lease key may name another file.
+                        lock (attachedLeaseRecord)
+                        {
+                            attachedLeaseRecord.FileDeleteOnClose = true;
+                        }
+                    }
                 }
 
                 FileMetadata metadata = ToFileMetadata(information);
@@ -609,12 +650,7 @@ namespace OpenCIFS.Server
                     }
 
                     openRecord.State.SetLease(attachedLeaseRecord.LeaseKey, grantedLeaseState);
-                    responseCreateContexts.Add(new Smb2CreateResponseLeaseContext
-                    {
-                        LeaseKey = attachedLeaseRecord.LeaseKey,
-                        LeaseState = grantedLeaseState,
-                        LeaseFlags = leaseBreakInProgress ? Smb2LeaseFlags.BreakInProgress : Smb2LeaseFlags.None
-                    }.ToCreateContext());
+                    responseCreateContexts.Add(CreateLeaseResponseContext(attachedLeaseRecord, leaseRequestContext!, grantedLeaseState, leaseBreakInProgress));
                 }
 
                 openRecord.State.SetOplockLevel(grantedOplockLevel);
@@ -684,6 +720,49 @@ namespace OpenCIFS.Server
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Lease response context in the form of the request: SMB2_CREATE_RESPONSE_LEASE for an
+        /// SMB2_CREATE_REQUEST_LEASE ([MS-SMB2] 3.3.5.9.8) and SMB2_CREATE_RESPONSE_LEASE_V2, with the lease's epoch and
+        /// parent lease key, for an SMB2_CREATE_REQUEST_LEASE_V2 ([MS-SMB2] 3.3.5.9.11).
+        /// </summary>
+        private static Smb2CreateContext CreateLeaseResponseContext(OpenCifsServerLeaseRecord leaseRecord, OpenCifsServerLeaseRequest leaseRequest, Smb2LeaseState leaseState, bool breakInProgress)
+        {
+            Smb2LeaseFlags flags = breakInProgress ? Smb2LeaseFlags.BreakInProgress : Smb2LeaseFlags.None;
+
+            if (!leaseRequest.IsVersion2)
+            {
+                return new Smb2CreateResponseLeaseContext
+                {
+                    LeaseKey = leaseRecord.LeaseKey,
+                    LeaseState = leaseState,
+                    LeaseFlags = flags
+                }.ToCreateContext();
+            }
+
+            ushort epoch;
+            byte[]? parentLeaseKey;
+
+            lock (leaseRecord)
+            {
+                epoch = leaseRecord.Epoch;
+                parentLeaseKey = leaseRecord.ParentLeaseKey;
+            }
+
+            if (parentLeaseKey != null)
+            {
+                flags |= Smb2LeaseFlags.ParentLeaseKeySet;
+            }
+
+            return new Smb2CreateResponseLeaseV2Context
+            {
+                LeaseKey = leaseRecord.LeaseKey,
+                LeaseState = leaseState,
+                LeaseFlags = flags,
+                ParentLeaseKey = parentLeaseKey ?? new byte[16],
+                Epoch = epoch
+            }.ToCreateContext();
         }
 
         private static bool TryResolveSharePath(string name, IOpenCifsFileSystem fileSystem, out string relativePath, out bool hasTrailingSeparator, out NtStatus status)
@@ -827,7 +906,7 @@ namespace OpenCIFS.Server
             string fullPath,
             ulong persistentFileId,
             Guid? durableCreateGuid,
-            Smb2CreateRequestLeaseContext? leaseRequestContext,
+            OpenCifsServerLeaseRequest? leaseRequestContext,
             CancellationToken cancellationToken)
         {
             OpenCifsServerOperationResult<Smb2CreateResponse> result = await HandleDurableReconnectCreateCoreAsync(
@@ -850,7 +929,7 @@ namespace OpenCIFS.Server
             string fullPath,
             ulong persistentFileId,
             Guid? durableCreateGuid,
-            Smb2CreateRequestLeaseContext? leaseRequestContext,
+            OpenCifsServerLeaseRequest? leaseRequestContext,
             CancellationToken cancellationToken)
         {
             if (request.Name.Length == 0 ||
@@ -1040,14 +1119,9 @@ namespace OpenCIFS.Server
                         : Smb2DurableHandleResponseContext.Create()
                 };
 
-                if (attachedLeaseRecord != null)
+                if (attachedLeaseRecord != null && leaseRequestContext != null)
                 {
-                    responseCreateContexts.Add(new Smb2CreateResponseLeaseContext
-                    {
-                        LeaseKey = attachedLeaseRecord.LeaseKey,
-                        LeaseState = reconnectedLeaseState,
-                        LeaseFlags = leaseBreakInProgress ? Smb2LeaseFlags.BreakInProgress : Smb2LeaseFlags.None
-                    }.ToCreateContext());
+                    responseCreateContexts.Add(CreateLeaseResponseContext(attachedLeaseRecord, leaseRequestContext, reconnectedLeaseState, leaseBreakInProgress));
                 }
 
                 Smb2CreateResponse response = new Smb2CreateResponse
