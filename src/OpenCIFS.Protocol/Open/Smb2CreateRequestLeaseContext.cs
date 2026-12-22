@@ -97,10 +97,13 @@ namespace OpenCIFS.Protocol
         }
 
         /// <summary>
-        /// Parse a typed SMB 2.1 lease request context from a generic create-context entry.
+        /// Parse a typed SMB 2.1 lease request context from a generic create-context entry. LeaseFlags and
+        /// LeaseDuration are kept as received and lease-state bits other than R, H and W are not refused: the receiver
+        /// ignores them ([MS-SMB2] 2.2.13.2.8). Use <see cref="Validate" /> before sending a context.
         /// </summary>
         /// <param name="context">Create-context entry.</param>
         /// <returns>Parsed lease request context.</returns>
+        /// <exception cref="ProtocolValidationException">The context is not an SMB 2.1 lease request context.</exception>
         public static Smb2CreateRequestLeaseContext ReadFrom(Smb2CreateContext context)
         {
             if (!IsMatch(context))
@@ -116,7 +119,6 @@ namespace OpenCIFS.Protocol
                 LeaseFlags = reader.ReadUInt32(),
                 LeaseDuration = reader.ReadUInt64()
             };
-            Validate(leaseContext);
             return leaseContext;
         }
 
