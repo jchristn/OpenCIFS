@@ -1,22 +1,24 @@
 # OpenCIFS.Protocol
 
-Shared SMB/CIFS protocol models, enums, codecs, validators, and state types used by the OpenCIFS client and server packages.
+SMB2 and SMB3 protocol models, enums, codecs, validators, and state types shared by the OpenCIFS client and server packages. It covers the dialects OpenCIFS speaks, SMB 2.0.2 through SMB 3.1.1, and the SMB1 multi-protocol negotiate a server must answer.
 
-OpenCIFS `0.2.1-alpha` is alpha software. This package exposes bounded protocol foundations used by the current client and server surfaces, and exhaustive compatibility testing across SMB dialects and external peers has not been performed.
+OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 
-- SMB1 and SMB2 frame and header models
-- dialect enums and negotiation helpers
-- FSCC, metadata, IOCTL, compounding, and state-model types
-- validation helpers for bounded OpenCIFS protocol handling
+- SMB2 and SMB3 headers, the transform header, and every SMB2 command request and response
+- dialect enums, negotiate contexts, and negotiation helpers
+- create contexts, including lease V1 and V2 and durable handle V1 and V2
+- FSCC information classes, IOCTL and FSCTL payloads, DFS referral structures, and compounding helpers
+- SMB1 frame, header, and negotiate codecs
+- `NtStatus` values and the telemetry names (`OpenCifsTelemetryNames`) used by the client and server
 
 `OpenCIFS.Protocol` is not a standalone SMB client or server. Use `OpenCIFS.Client` or `OpenCIFS.Server` for end-to-end SMB flows.
 
 ## Install
 
 ```powershell
-dotnet add package OpenCIFS.Protocol --prerelease
+dotnet add package OpenCIFS.Protocol
 ```
 
 ## Example
@@ -25,13 +27,12 @@ dotnet add package OpenCIFS.Protocol --prerelease
 using OpenCIFS.Protocol;
 
 SmbDialect minimumDialect = SmbDialect.Smb2002;
-SmbDialect maximumDialect = SmbDialect.Smb21;
+SmbDialect maximumDialect = SmbDialect.Smb311;
 
-Console.WriteLine($"Dialect floor: {minimumDialect}");
-Console.WriteLine($"Dialect ceiling: {maximumDialect}");
+Console.WriteLine($"Dialect range: {minimumDialect} to {maximumDialect}");
 ```
 
-The verified scope currently covers the managed SMB 2.0.2 and SMB 2.1 slices implemented in this repository. SMB 3.x and SMB1/CIFS compatibility work beyond the current bounded scope remains backlog.
+Every structure the library models is compared byte for byte against layouts built from [MS-SMB2] and [MS-FSCC] by the repository's per-dialect compliance suites. SMB1 file and session operations, SMB 3.1.1 compression, RDMA, and QUIC transport contexts are not supported: the codecs exist only so a server can refuse them correctly.
 
 ## Telemetry Names
 

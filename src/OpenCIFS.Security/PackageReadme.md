@@ -1,23 +1,23 @@
 # OpenCIFS.Security
 
-Shared OpenCIFS security helpers for NTLMv2, SPNEGO, signing, encryption, transcript hashing, and SMB key derivation.
+Security primitives for OpenCIFS: NTLMv2, SPNEGO, SMB signing, SMB3 encryption, preauthentication integrity, and SMB key derivation.
 
-OpenCIFS `0.2.1-alpha` is alpha software. This package reflects the bounded security surface currently exercised by OpenCIFS, and exhaustive compatibility testing across SMB dialects, authentication environments, and external peers has not been performed.
+OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 
-- NTLMv2 response and MIC helpers
-- SPNEGO token handling
-- SMB signing and verification helpers
-- SMB 3.0.2 AES-128-CCM transform helpers
-- preauthentication hashing and negotiated key-derivation helpers
+- NTLMv2 challenge, response, and MIC computation ([MS-NLMP]), with NTLMv1 and LM responses refused
+- SPNEGO token encoding and mechanism negotiation ([RFC4178])
+- SMB signing with HMAC-SHA256, AES-CMAC, and AES-GMAC ([MS-SMB2] 3.1.4.1)
+- SMB3 transform encryption with AES-128-CCM, AES-128-GCM, AES-256-CCM, and AES-256-GCM, with portable managed AES-CCM and AES-GCM used where the platform has none (macOS)
+- SHA-512 preauthentication integrity hashing and the SP800-108 key derivation for SMB 3.0 through 3.1.1
 
 `OpenCIFS.Security` is an advanced dependency package. Most consumers should use it transitively through `OpenCIFS.Client` or `OpenCIFS.Server` instead of taking a direct dependency.
 
 ## Install
 
 ```powershell
-dotnet add package OpenCIFS.Security --prerelease
+dotnet add package OpenCIFS.Security
 ```
 
-The verified scope currently matches the managed NTLMv2 and signing flows used by OpenCIFS under SMB 2.0.2 and SMB 2.1 by default, plus the bounded SMB 3.0 / SMB 3.0.2 AES-CMAC signing slice and the bounded SMB 3.0.2 AES-128-CCM encrypted-session slice. Native Kerberos and broader SMB 3.x behavior such as SMB 3.1.1 signing or encryption negotiation remain backlog.
+The implementations are checked against the NIST, RFC 3610, and Microsoft SMB 3.1.1 test vectors in the repository's `Security-*` suites. Kerberos is not supported: a Kerberos SPNEGO token is recognized and declined, and NTLMv2 is the only authentication mechanism.

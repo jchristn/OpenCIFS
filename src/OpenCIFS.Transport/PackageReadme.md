@@ -1,22 +1,21 @@
 # OpenCIFS.Transport
 
-Shared OpenCIFS transport helpers for direct-TCP SMB framing, NetBIOS session-service framing, and framed connection lifecycle handling.
+Transport helpers for OpenCIFS: direct-TCP SMB framing (port 445), NetBIOS session-service framing, and the framed pipe connection the client and server run on.
 
-OpenCIFS `0.2.1-alpha` is alpha software. This package reflects the bounded transport surface currently exercised by OpenCIFS, and exhaustive compatibility testing across SMB dialects, platforms, and external peers has not been performed.
+OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 
-- direct-TCP frame handling
+- direct-TCP frame encoding and decoding ([MS-SMB2] 2.1)
 - NetBIOS session-service frame handling
-- bounded connection buffering and lifecycle helpers
-- transport primitives used by the managed OpenCIFS client and server surfaces
+- a `System.IO.Pipelines` based framed connection with bounded buffering and lifecycle handling
 
 `OpenCIFS.Transport` is an advanced dependency package. Most consumers should use it transitively through `OpenCIFS.Client` or `OpenCIFS.Server` unless they are building custom protocol hosts on top of the OpenCIFS transport primitives.
 
 ## Install
 
 ```powershell
-dotnet add package OpenCIFS.Transport --prerelease
+dotnet add package OpenCIFS.Transport
 ```
 
-The verified scope currently covers the transport paths exercised by the managed SMB 2.0.2 and SMB 2.1 client and server flows in this repository.
+The transport carries every dialect OpenCIFS speaks, SMB 2.0.2 through SMB 3.1.1. SMB over QUIC and SMB Direct (RDMA) are not supported.

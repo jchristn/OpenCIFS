@@ -206,58 +206,57 @@ $packageDefinitions = @(
         ProjectPath = "src/OpenCIFS.Protocol/OpenCIFS.Protocol.csproj"
         PackageId = "OpenCIFS.Protocol"
         ReadmeFile = "PackageReadme.md"
-        ExpectedDescription = "Shared OpenCIFS SMB/CIFS protocol models, codecs, and wire-format foundations."
+        ExpectedDescription = "OpenCIFS SMB2 and SMB3 protocol models, codecs, validators, and wire-format foundations for SMB 2.0.2 through SMB 3.1.1."
         RequiredReadmePhrases = @(
             "SmbDialect",
             '`OpenCIFS.Protocol` is not a standalone SMB client or server.',
-            "SMB 3.x and SMB1/CIFS compatibility work beyond the current bounded scope remains backlog."
+            "SMB 2.0.2 through SMB 3.1.1"
         )
     },
     [pscustomobject]@{
         ProjectPath = "src/OpenCIFS.Security/OpenCIFS.Security.csproj"
         PackageId = "OpenCIFS.Security"
         ReadmeFile = "PackageReadme.md"
-        ExpectedDescription = "Shared OpenCIFS NTLMv2, SPNEGO, signing, encryption, and key-derivation helpers."
+        ExpectedDescription = "OpenCIFS NTLMv2, SPNEGO, SMB signing (HMAC-SHA256, AES-CMAC, AES-GMAC), SMB3 encryption (AES-CCM, AES-GCM), and key-derivation helpers."
         RequiredReadmePhrases = @(
             "NTLMv2",
             '`OpenCIFS.Security` is an advanced dependency package.',
-            "Native Kerberos and broader SMB 3.x behavior such as SMB 3.1.1 signing or encryption negotiation remain backlog."
+            "Kerberos is not supported"
         )
     },
     [pscustomobject]@{
         ProjectPath = "src/OpenCIFS.Transport/OpenCIFS.Transport.csproj"
         PackageId = "OpenCIFS.Transport"
         ReadmeFile = "PackageReadme.md"
-        ExpectedDescription = "Shared OpenCIFS direct-TCP, NetBIOS session-service, and framing helpers."
+        ExpectedDescription = "OpenCIFS direct-TCP, NetBIOS session-service, and framing helpers for SMB2 and SMB3."
         RequiredReadmePhrases = @(
             "direct-TCP",
             '`OpenCIFS.Transport` is an advanced dependency package.',
-            "managed SMB 2.0.2 and SMB 2.1 client and server flows"
+            "SMB 2.0.2 through SMB 3.1.1"
         )
     },
     [pscustomobject]@{
         ProjectPath = "src/OpenCIFS.Client/OpenCIFS.Client.csproj"
         PackageId = "OpenCIFS.Client"
         ReadmeFile = "PackageReadme.md"
-        ExpectedDescription = "Managed OpenCIFS direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 client library."
+        ExpectedDescription = "Pure .NET SMB2 and SMB3 client library: SMB 2.0.2 through SMB 3.1.1, signing, encryption, leases, durable handles, and DFS referrals."
         RequiredReadmePhrases = @(
             "OpenCifsClientBuilder",
-            "Managed direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 client surface for OpenCIFS.",
-            'bounded remote share browsing and share inspection over `IPC$` and `srvsvc`, plus bounded generic named-pipe transceive over `IPC$`, when the target server exposes those paths',
-            "bounded SMB 3.0 / SMB 3.0.2 secure-negotiate validation",
-            "SMB 3.1.1, Kerberos, and broader Windows-server interop remain backlog."
+            "Pure .NET SMB2 and SMB3 client library for OpenCIFS",
+            "SMB 2.0.2 through SMB 3.1.1",
+            "Kerberos, multichannel, persistent handles, directory leases, and compression are not supported."
         )
     },
     [pscustomobject]@{
         ProjectPath = "src/OpenCIFS.Server/OpenCIFS.Server.csproj"
         PackageId = "OpenCIFS.Server"
         ReadmeFile = "PackageReadme.md"
-        ExpectedDescription = "Managed OpenCIFS direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 server library."
+        ExpectedDescription = "Pure .NET embeddable SMB2 and SMB3 server library: SMB 2.0.2 through SMB 3.1.1, pluggable async storage, and clustering through a shared-state store."
         RequiredReadmePhrases = @(
             "OpenCifsServerBuilder",
-            'bounded local `IPC$` / named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint, the built-in UTF-8 echo endpoint, plus host-provided named-pipe endpoints',
-            "bounded SMB 3.0 / SMB 3.0.2 negotiate, secure-negotiate validation, AES-CMAC signing, and SMB 3.0.2 AES-128-CCM session encryption",
-            "Continuous availability, persistent clustered handles, SMB 3.1.1, SMB1/CIFS, DFS, broader named-pipe semantics, and Kerberos remain backlog."
+            "Pure .NET embeddable SMB2 and SMB3 server library for OpenCIFS",
+            'local `IPC$` / named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint',
+            "Kerberos, multichannel, persistent handles, directory leases, compression, and RDMA are not supported"
         )
     }
 )

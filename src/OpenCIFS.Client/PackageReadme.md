@@ -1,26 +1,24 @@
 # OpenCIFS.Client
 
-Managed direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 client surface for OpenCIFS.
+Pure .NET SMB2 and SMB3 client library for OpenCIFS: dialects SMB 2.0.2 through SMB 3.1.1, signing, encryption, leases, durable handles, and DFS referrals, with no native dependencies.
 
-OpenCIFS `0.2.1-alpha` is alpha software. The documented client surface and interop claims are intentionally bounded, and exhaustive compatibility testing across SMB dialects, platforms, and third-party peers has not been performed.
-
-A bounded managed SMB 3.0.2 AES-128-CCM encrypted session slice now exists on the managed path, alongside the bounded non-encrypted SMB 3.0 / SMB 3.0.2 compatibility slice exposed through `WithPreferredEncryption(false)`.
+OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 
-- authenticate with NTLMv2 over the managed OpenCIFS direct-TCP path
-- tree connect, open, read, write, query, set, enumerate, rename, and delete
+- NTLMv2 authentication over direct TCP, with session reauthentication (`ReauthenticateAsync`, and an automatic retry after `STATUS_NETWORK_SESSION_EXPIRED`)
+- SMB 3.1.1 by default: SHA-512 preauthentication integrity, AES-128-GCM, AES-128-CCM, AES-256-GCM and AES-256-CCM encryption, AES-GMAC, AES-CMAC and HMAC-SHA256 signing; SMB 3.0 and 3.0.2 secure-negotiate validation
+- tree connect, open, read, write, query, set, enumerate, rename, and delete through grouped path-first `Files`, `Directories`, `Metadata`, and `Locks` APIs
 - ranged reads, lazy seekable read streams, streamed uploads from any readable stream, existence checks, recursive directory creation, and complete multi-page directory enumeration with per-entry timestamps
+- oplocks, leases V1 and V2 with lease epochs, durable handles V1 and V2 with reconnect after transport loss, `CHANGE_NOTIFY`, and multi-credit large I/O
+- DFS referral resolution with a referral cache, remote share browsing and share inspection over `IPC$` and `srvsvc`, and generic named-pipe transceive over `IPC$`
 - safe concurrent use of one client and its share sessions, with requests serialized over the single SMB connection
-- bounded remote share browsing and share inspection over `IPC$` and `srvsvc`, plus bounded generic named-pipe transceive over `IPC$`, when the target server exposes those paths
-- bounded async `CHANGE_NOTIFY`
-- bounded durable reconnect for batch-oplock, SMB 2.1 lease-backed opens, and SMB 3.0.2 non-persistent durable-handle v2 opens, plus exclusive oplock-break handling, SMB 2.1 lease handling, and large multi-credit I/O
-- bounded SMB 3.0 / SMB 3.0.2 negotiate, secure-negotiate validation, AES-CMAC signing, and SMB 3.0.2 AES-128-CCM session encryption on the managed path, with `WithPreferredEncryption(false)` exposing the non-encrypted SMB3 compatibility slice
+- non-throwing `Try...Async` companions that return `OpenCifsClientResult` / `OpenCifsClientResult<T>`
 
 ## Install
 
 ```powershell
-dotnet add package OpenCIFS.Client --prerelease
+dotnet add package OpenCIFS.Client
 ```
 
 This package depends on `OpenCIFS.Protocol`, `OpenCIFS.Security`, and `OpenCIFS.Transport`.
@@ -80,15 +78,11 @@ foreach (OpenCifsClientDirectoryEntry entry in await share.Directories.Enumerate
 - Connection failures (refused connect, connect timeout, server close or reset) raise `OpenCifsClientTransportException` (category `IoError`, `IsTimeout` for connect timeouts); `IsConnected` and `IsAuthenticated` turn `false` once the transport is gone. `OperationCanceledException` is reserved for your own cancellation token.
 - One `OpenCifsClient` and its share sessions are safe to use from concurrent callers. Requests are serialized over the single SMB connection, so a long `WaitForChangeAsync` holds the connection until it completes; use a separate client for notification waits.
 
-For normal integration work, stay on `OpenCifsClientBuilder` -> `OpenCifsClient` -> `OpenCifsShareSession` and its grouped `Files`, `Directories`, `Metadata`, and `Locks` members. Use `OpenCifsClientConnection`, `OpenCifsClientSession`, tracked tree/open handles, and `OpenCifsShareSession.AdvancedConnection` only when you need protocol-exact SMB control.
+For normal integration work, stay on `OpenCifsClientBuilder` -> `OpenCifsClient` -> `OpenCifsShareSession` and its grouped `Files`, `Directories`, `Metadata`, and `Locks` members. Use `OpenCifsClientConnection`, `OpenCifsClientSession`, tracked tree and open handles, and `OpenCifsShareSession.AdvancedConnection` when you need protocol-exact SMB control: lease-backed and durable opens and their reconnect, oplock and lease break waits, compound helpers, and explicit large reads and writes.
 
-When the remote server exposes `IPC$` and `srvsvc`, the primary client surface also supports bounded remote share browsing through `OpenCifsClient.EnumerateSharesAsync(...)` and `TryEnumerateSharesAsync(...)` plus bounded remote share inspection through `OpenCifsClient.GetShareInfoAsync(...)` and `TryGetShareInfoAsync(...)`. The same bounded `IPC$` client path also exposes generic pipe transceive through `OpenCifsClient.TransceiveNamedPipeAsync(...)` and `TryTransceiveNamedPipeAsync(...)`, while the advanced/raw direct-TCP layer exposes matching `OpenCifsClientConnection.EnumerateRemoteSharesAsync(...)` / `TryEnumerateRemoteSharesAsync(...)`, `GetRemoteShareInfoAsync(...)` / `TryGetRemoteShareInfoAsync(...)`, and `TransceiveNamedPipeAsync(...)` / `TryTransceiveNamedPipeAsync(...)` helpers. Those paths are now verified both against Samba share browsing/share inspection and against managed OpenCIFS servers that register `AddSrvsvcShareEnumerationEndpoint()` and `AddUtf8EchoNamedPipeEndpoint()` on the server builder.
+Server-returned SMB failures raise `OpenCifsStatusException` with the SMB2 command, NTSTATUS, decoded error data, and normalized `OpenCifsErrorCategory`. RPC-service failures raise `OpenCifsClientRpcException`, lifecycle misuse raises `OpenCifsClientStateException`, and malformed server behavior raises `OpenCifsClientProtocolException`.
 
-Server-returned SMB failures raise `OpenCifsStatusException`, which now exposes the SMB2 command, NTSTATUS, decoded error data, and normalized `OpenCifsErrorCategory`. Bounded RPC-service failures on the documented client surface raise `OpenCifsClientRpcException`, which preserves the service name, operation name, return code, and normalized category. Local lifecycle misuse and malformed managed-protocol behavior on the documented client surfaces now raise `OpenCifsClientStateException` and `OpenCifsClientProtocolException`.
-
-The primary client happy path now also exposes bounded non-throwing `Try...Async` companions that return `OpenCifsClientResult` / `OpenCifsClientResult<T>`. Those envelopes preserve the typed client exception, SMB2 command, NTSTATUS, and normalized category for expected negative paths without forcing consumers to parse exception strings. The bounded advanced/raw `OpenCifsClientConnection` surface now follows the same convention for lifecycle, compound, open, I/O, query, set, notify, close, and disconnect flows.
-
-Use `OpenCifsClientConnection` directly for the lower-level batch-oplock or lease-backed durable reconnect, SMB 3.0.2 non-persistent durable-handle v2 reconnect, lease-backed open, locking, large multi-credit I/O, SMB 3.0.2 encrypted compound flows, and bounded SMB 3.0 / SMB 3.0.2 secure-negotiate validation. SMB 3.1.1, Kerberos, and broader Windows-server interop remain backlog.
+Kerberos, multichannel, persistent handles, directory leases, and compression are not supported. The client is checked on the wire against the repository's per-dialect compliance suites, and end to end against Samba in Docker.
 
 ## Observability
 

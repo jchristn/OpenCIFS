@@ -3,8 +3,8 @@
   <PropertyGroup>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <IsPackable>true</IsPackable>
-    <Description>Shared OpenCIFS SMB/CIFS protocol models, codecs, and wire-format foundations.</Description>
-    <PackageTags>smb;cifs;protocol;wire-format;dotnet</PackageTags>
+    <Description>OpenCIFS SMB2 and SMB3 protocol models, codecs, validators, and wire-format foundations for SMB 2.0.2 through SMB 3.1.1.</Description>
+    <PackageTags>smb;smb2;smb3;cifs;protocol;wire-format;dotnet</PackageTags>
     <PackageReadmeFile>PackageReadme.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>

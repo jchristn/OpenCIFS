@@ -1,24 +1,24 @@
 # OpenCIFS.Server
 
-Managed direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 server surface for OpenCIFS.
+Pure .NET embeddable SMB2 and SMB3 server library for OpenCIFS: dialects SMB 2.0.2 through SMB 3.1.1, pluggable async storage through `IOpenCifsFileSystem`, and clustering through a shared-state store.
 
-OpenCIFS `0.2.1-alpha` is alpha software. The documented server surface and interop claims are intentionally bounded, and exhaustive compatibility testing across SMB dialects, platforms, and third-party peers has not been performed.
-
-A bounded managed SMB 3.0.2 AES-128-CCM encrypted session slice now exists on the managed path, alongside the bounded non-encrypted SMB 3.0 / SMB 3.0.2 compatibility slice exposed through `WithSmb3EncryptionRequired(false)`.
+OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 
-- direct-TCP listener and authenticated session handling
-- share registration and local filesystem-backed share hosting
-- bounded local `IPC$` / named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint, the built-in UTF-8 echo endpoint, plus host-provided named-pipe endpoints
-- bounded file-I/O, metadata, locking, notify, oplock, lease, and durable reconnect handling, including SMB 3.0.2 non-persistent durable-handle v2 reconnect on the managed path
+- direct-TCP listener with concurrent request processing: requests of different opens, sessions, and connections run in parallel, compound chains run in order
+- SMB 3.1.1 by default with every [MS-SMB2] 2.2.3.1 negotiate context answered: SHA-512 preauthentication integrity, AES-128-GCM, AES-128-CCM, AES-256-GCM and AES-256-CCM encryption, AES-GMAC, AES-CMAC and HMAC-SHA256 signing
+- NTLMv2 authentication against static accounts or a host credential resolver (`IOpenCifsCredentialResolver`), explicit guest and anonymous policy, and session reauthentication
+- shares served by an `IOpenCifsFileSystem`: the shipped local-disk and in-memory file systems, or your own (a database, an object store)
+- share modes, delete-on-close, byte-range locks (blocking and fail-immediately), oplocks, leases V1 and V2, durable handles V1 and V2, app instance IDs, and `CHANGE_NOTIFY`
+- several server instances that share one `IOpenCifsSharedStateStore` see each other's share modes, locks, oplocks, and leases, with instance leases and fencing
+- local `IPC$` / named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint, the built-in UTF-8 echo endpoint, plus host-provided named-pipe endpoints
 - typed request callbacks for authenticated session, tree connect, create, query, set, and IOCTL control
-- bounded SMB 3.0 / SMB 3.0.2 negotiate, secure-negotiate validation, AES-CMAC signing, and SMB 3.0.2 AES-128-CCM session encryption on the managed path, with `WithSmb3EncryptionRequired(false)` exposing the non-encrypted SMB3 compatibility slice
 
 ## Install
 
 ```powershell
-dotnet add package OpenCIFS.Server --prerelease
+dotnet add package OpenCIFS.Server
 ```
 
 This package depends on `OpenCIFS.Protocol`, `OpenCIFS.Security`, and `OpenCIFS.Transport`.
@@ -32,17 +32,13 @@ OpenCifsServerBuilder builder = new OpenCifsServerBuilder()
     .WithServerName("demo-server")
     .WithBindAddress("0.0.0.0")
     .WithBindPort(4450)
-    .AddAccount(new OpenCifsServerAccount
-    {
-        UserName = "alice",
-        UserDomain = "WORKGROUP",
-        Password = "Password123!",
-    })
-    .AddShare("share", share => share.UseLocalFileSystem("C:\\OpenCifsShare"));
+    .AddUser("alice", "Password123!", "WORKGROUP")
+    .AddFileSystemShare("share", "/srv/opencifs/share")
+    .AddInMemoryShare("scratch");
 
 foreach (OpenCifsServerShareInfo shareInfo in builder.GetAvailableShares())
 {
-    Console.WriteLine($"{shareInfo.ShareName} -> {shareInfo.RootPath}");
+    Console.WriteLine($"{shareInfo.ShareName} ({shareInfo.BackendKind})");
 }
 
 OpenCifsServer serverDefinition = builder.Build();
@@ -50,14 +46,12 @@ await using OpenCifsServerApplication server = serverDefinition.BuildApplication
 await server.RunAsync();
 ```
 
-`OpenCifsServerBuilder.BuildSettings()` returns immutable `OpenCifsServerSettings`, and `OpenCifsServerBuilder.Build()` returns a configured `OpenCifsServer` for the primary builder -> server -> application flow. `OpenCifsServerBuilder.GetAvailableShares()`, `OpenCifsServer.GetAvailableShares()`, `OpenCifsServerHostBuilder.GetAvailableShares()`, `OpenCifsServerHost.GetAvailableShares()`, and `OpenCifsServerApplication.GetAvailableShares()` expose immutable server-side share snapshots for local configuration introspection, including the synthetic `IPC$` share when bounded named-pipe endpoints are registered. The managed server path now also supports bounded local `IPC$`/named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint through `OpenCifsServerBuilder.AddSrvsvcShareEnumerationEndpoint()`, the built-in UTF-8 echo endpoint through `AddUtf8EchoNamedPipeEndpoint()`, plus host-provided named-pipe endpoints through `AddNamedPipeEndpoint(...)`.
+To serve your own storage, implement `IOpenCifsFileSystem` and register it with `AddShare("name", fileSystem)`. The server keeps all SMB protocol state (opens, share access, oplocks, leases, locks, delete-pending state, notifications, wildcard matching) and asks the file system only for the namespace and the bytes, through async calls keyed by stable 64-bit file IDs. One instance serves every connection, so it must accept concurrent calls on different handles. See `docs/storage-seam.md` in the repository.
 
-Builder/configuration faults on the documented server surface now raise `OpenCifsServerConfigurationException`, and managed application lifecycle faults now raise `OpenCifsServerStateException`.
+`OpenCifsServerBuilder.BuildSettings()` returns immutable `OpenCifsServerSettings`, and `Build()` returns a configured `OpenCifsServer` for the builder -> server -> application flow. `GetAvailableShares()` on the builder, server, host builder, host, and application returns immutable share snapshots, including the synthetic `IPC$` share when named-pipe endpoints are registered. Builder and configuration faults raise `OpenCifsServerConfigurationException`, lifecycle faults raise `OpenCifsServerStateException`, and `OpenCifsServerApplication.TryRunAsync`, `TryStartAsync`, and `TryStopAsync` return `OpenCifsServerResult` instead of throwing.
 
-`OpenCifsServerApplication` now also exposes bounded `TryRunAsync`, `TryStartAsync`, and `TryStopAsync` companions that return `OpenCifsServerResult` when you want non-throwing managed lifecycle control for bind conflicts, double-start attempts, or disposed-lifecycle misuse.
-
-Use `Sample.OpenCifsServer` for the full tester-facing sample host. The verified scope currently covers the managed SMB 2.0.2 and SMB 2.1 slices implemented in this repository plus bounded local `IPC$`/named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint, the built-in UTF-8 echo endpoint, the bounded SMB 3.0 / SMB 3.0.2 negotiate, secure-negotiate validation, AES-CMAC signing, SMB 3.0.2 AES-128-CCM encrypted-session slice, and bounded SMB 3.0.2 non-persistent durable-handle v2 reconnect on the managed path. Continuous availability, persistent clustered handles, SMB 3.1.1, SMB1/CIFS, DFS, broader named-pipe semantics, and Kerberos remain backlog.
+Use `Sample.OpenCifsServer` in the repository for a ready-to-run host. Kerberos, multichannel, persistent handles, directory leases, compression, and RDMA are not supported; each is refused with the status the specification gives for a server without it. An SMB1 negotiate is answered only to move the client to SMB2. The server is checked against per-dialect compliance suites and against smbtorture, smbclient, and the Linux kernel CIFS client in CI.
 
 ## Observability
 
-The server emits metrics and traces through the BCL `Meter` and `ActivitySource` named `OpenCIFS.Server` (constants on `OpenCIFS.Protocol.OpenCifsTelemetryNames`), with no extra dependencies and near-zero cost until the host subscribes (for example `settings.Sources.AddMeter("OpenCIFS.Server")` with Radiant, or `AddMeter` / `AddSource` with the OpenTelemetry SDK). It covers connections, per-stage packet latency including the server-wide lock wait, per-command latency and NT status, storage-backend latency, authentication, sessions, trees, opens, durable reconnects, and break/notification delivery, with one root span per inbound packet. See `TELEMETRY.md` in the repository for the catalog and alerts.
+The server emits metrics and traces through the BCL `Meter` and `ActivitySource` named `OpenCIFS.Server` (constants on `OpenCIFS.Protocol.OpenCifsTelemetryNames`), with no extra dependencies and near-zero cost until the host subscribes (for example `settings.Sources.AddMeter("OpenCIFS.Server")` with Radiant, or `AddMeter` / `AddSource` with the OpenTelemetry SDK). It covers connections, per-stage packet latency including the wait for an open's request gate, per-command latency and NT status, storage-backend latency, authentication, sessions, trees, opens, durable reconnects, and break/notification delivery, with one root span per inbound packet. See `TELEMETRY.md` in the repository for the catalog and alerts.

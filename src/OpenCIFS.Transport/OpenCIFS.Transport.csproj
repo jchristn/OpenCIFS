@@ -3,7 +3,7 @@
   <PropertyGroup>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <IsPackable>true</IsPackable>
-    <Description>Shared OpenCIFS direct-TCP, NetBIOS session-service, and framing helpers.</Description>
+    <Description>OpenCIFS direct-TCP, NetBIOS session-service, and framing helpers for SMB2 and SMB3.</Description>
     <PackageTags>smb;cifs;transport;direct-tcp;netbios</PackageTags>
     <PackageReadmeFile>PackageReadme.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>

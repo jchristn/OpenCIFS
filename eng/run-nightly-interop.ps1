@@ -334,7 +334,7 @@ if ([int]$soakDocument.TotalDurableReconnects -lt $SoakDurableIterations) {
         "Nightly-style current-dialect automation now reruns the Python real-client, Samba, and native Windows four-dialect interop stacks across SMB 2.0.2, SMB 2.1, encryption-required SMB 3.0.2, and encryption-required SMB 3.1.1 (on by default) with a larger bounded payload.",
         "The composed nightly artifact also includes a stronger SMB 2.1 soak that exercises durable reconnect, exclusive oplock breaks, lease breaks, and large-I/O churn on the managed path.",
         "The SMB 3.1.1 lane runs Sample.OpenCifsServer and the OpenCIFS client, Python smbprotocol, and Windows built-in SMB clients at SMB 3.1.1, which both sides negotiate by default; the server selects AES-128-GCM and AES-GMAC from what the clients offer.",
-        "Secure negotiate, durable-handle v2, and SMB 3.1.1 durable reconnect remain backlog. AES-256-GCM and AES-256-CCM are implemented and covered by the Security-DockerInterop Touchstone suite."
+        "AES-256-GCM and AES-256-CCM are implemented and covered by the Security-DockerInterop Touchstone suite."
     )
 } | ConvertTo-Json -Depth 12 | Set-Content -Path $resultPath -Encoding UTF8
 

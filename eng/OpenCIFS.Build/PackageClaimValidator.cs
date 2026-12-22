@@ -7,19 +7,28 @@ namespace OpenCIFS.Build
     using System.Xml.Linq;
 
     /// <summary>
-    /// Validates that packable package-facing metadata and readmes do not over-claim unsupported features.
+    /// Validates that packable package-facing metadata and readmes match the shipped scope and do not claim unsupported features.
     /// </summary>
     internal static class PackageClaimValidator
     {
         private static readonly string[] _DisclaimerMarkers =
         {
-            "backlog",
+            "not supported",
             "not claimed",
             "is not claimed",
-            "remain backlog",
-            "remains backlog",
+            "declined",
             "not a standalone",
             "advanced dependency package",
+        };
+
+        private static readonly string[] _CommonUnsupportedTopics =
+        {
+            "Kerberos",
+            "multichannel",
+            "persistent handles",
+            "compression",
+            "RDMA",
+            "QUIC",
         };
 
         private static readonly PackageRule[] _Rules =
@@ -27,84 +36,66 @@ namespace OpenCIFS.Build
             new PackageRule(
                 packageId: "OpenCIFS.Protocol",
                 relativeProjectPath: Path.Combine("src", "OpenCIFS.Protocol", "OpenCIFS.Protocol.csproj"),
-                expectedDescription: "Shared OpenCIFS SMB/CIFS protocol models, codecs, and wire-format foundations.",
-                requiredTagTokens: new[] { "smb", "cifs", "protocol", "wire-format", "dotnet" },
+                expectedDescription: "OpenCIFS SMB2 and SMB3 protocol models, codecs, validators, and wire-format foundations for SMB 2.0.2 through SMB 3.1.1.",
+                requiredTagTokens: new[] { "smb", "smb2", "smb3", "cifs", "protocol", "wire-format", "dotnet" },
                 requiredReadmePhrases: new[]
                 {
                     "`OpenCIFS.Protocol` is not a standalone SMB client or server.",
-                    "SMB 3.x and SMB1/CIFS compatibility work beyond the current bounded scope remains backlog.",
+                    "SMB 2.0.2 through SMB 3.1.1",
+                    "is alpha software",
                 },
-                unsupportedReadmeTopics: new[]
-                {
-                    "SMB 3.x",
-                    "SMB 3",
-                    "Kerberos",
-                    "DFS",
-                    "named pipe",
-                    "named pipes",
-                }),
+                unsupportedReadmeTopics: _CommonUnsupportedTopics),
             new PackageRule(
                 packageId: "OpenCIFS.Security",
                 relativeProjectPath: Path.Combine("src", "OpenCIFS.Security", "OpenCIFS.Security.csproj"),
-                expectedDescription: "Shared OpenCIFS NTLMv2, SPNEGO, signing, encryption, and key-derivation helpers.",
-                requiredTagTokens: new[] { "smb", "cifs", "security", "ntlm", "spnego" },
+                expectedDescription: "OpenCIFS NTLMv2, SPNEGO, SMB signing (HMAC-SHA256, AES-CMAC, AES-GMAC), SMB3 encryption (AES-CCM, AES-GCM), and key-derivation helpers.",
+                requiredTagTokens: new[] { "smb", "smb3", "cifs", "security", "ntlm", "spnego", "signing", "encryption" },
                 requiredReadmePhrases: new[]
                 {
                     "`OpenCIFS.Security` is an advanced dependency package.",
-                    "Native Kerberos and broader SMB 3.x behavior such as SMB 3.1.1 signing or encryption negotiation remain backlog.",
+                    "Kerberos is not supported",
+                    "is alpha software",
                 },
-                unsupportedReadmeTopics: new[]
-                {
-                    "Kerberos",
-                    "durable-handle v2",
-                }),
+                unsupportedReadmeTopics: _CommonUnsupportedTopics),
             new PackageRule(
                 packageId: "OpenCIFS.Transport",
                 relativeProjectPath: Path.Combine("src", "OpenCIFS.Transport", "OpenCIFS.Transport.csproj"),
-                expectedDescription: "Shared OpenCIFS direct-TCP, NetBIOS session-service, and framing helpers.",
+                expectedDescription: "OpenCIFS direct-TCP, NetBIOS session-service, and framing helpers for SMB2 and SMB3.",
                 requiredTagTokens: new[] { "smb", "cifs", "transport", "direct-tcp", "netbios" },
                 requiredReadmePhrases: new[]
                 {
                     "`OpenCIFS.Transport` is an advanced dependency package.",
-                    "The verified scope currently covers the transport paths exercised by the managed SMB 2.0.2 and SMB 2.1 client and server flows in this repository.",
+                    "SMB 2.0.2 through SMB 3.1.1",
+                    "is alpha software",
                 },
-                unsupportedReadmeTopics: Array.Empty<string>()),
+                unsupportedReadmeTopics: _CommonUnsupportedTopics),
             new PackageRule(
                 packageId: "OpenCIFS.Client",
                 relativeProjectPath: Path.Combine("src", "OpenCIFS.Client", "OpenCIFS.Client.csproj"),
-                expectedDescription: "Managed OpenCIFS direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 client library.",
-                requiredTagTokens: new[] { "smb", "cifs", "client", "fileshare", "dotnet" },
+                expectedDescription: "Pure .NET SMB2 and SMB3 client library: SMB 2.0.2 through SMB 3.1.1, signing, encryption, leases, durable handles, and DFS referrals.",
+                requiredTagTokens: new[] { "smb", "smb2", "smb3", "cifs", "client", "fileshare", "dotnet" },
                 requiredReadmePhrases: new[]
                 {
-                    "Managed direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 client surface for OpenCIFS.",
-                    "bounded remote share browsing and share inspection over `IPC$` and `srvsvc`, plus bounded generic named-pipe transceive over `IPC$`, when the target server exposes those paths",
-                    "bounded SMB 3.0 / SMB 3.0.2 secure-negotiate validation",
-                    "SMB 3.1.1, Kerberos, and broader Windows-server interop remain backlog.",
+                    "Pure .NET SMB2 and SMB3 client library for OpenCIFS",
+                    "SMB 2.0.2 through SMB 3.1.1",
+                    "Kerberos, multichannel, persistent handles, directory leases, and compression are not supported.",
+                    "is alpha software",
                 },
-                unsupportedReadmeTopics: new[]
-                {
-                    "Kerberos",
-                    "Windows-server interop",
-                    "DFS",
-                }),
+                unsupportedReadmeTopics: _CommonUnsupportedTopics),
             new PackageRule(
                 packageId: "OpenCIFS.Server",
                 relativeProjectPath: Path.Combine("src", "OpenCIFS.Server", "OpenCIFS.Server.csproj"),
-                expectedDescription: "Managed OpenCIFS direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 server library.",
-                requiredTagTokens: new[] { "smb", "cifs", "server", "fileserver", "dotnet" },
+                expectedDescription: "Pure .NET embeddable SMB2 and SMB3 server library: SMB 2.0.2 through SMB 3.1.1, pluggable async storage, and clustering through a shared-state store.",
+                requiredTagTokens: new[] { "smb", "smb2", "smb3", "cifs", "server", "fileserver", "dotnet" },
                 requiredReadmePhrases: new[]
                 {
-                    "Managed direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 server surface for OpenCIFS.",
-                    "bounded local `IPC$` / named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint, the built-in UTF-8 echo endpoint, plus host-provided named-pipe endpoints",
-                    "bounded SMB 3.0 / SMB 3.0.2 negotiate, secure-negotiate validation, AES-CMAC signing, and SMB 3.0.2 AES-128-CCM session encryption",
-                    "Continuous availability, persistent clustered handles, SMB 3.1.1, SMB1/CIFS, DFS, broader named-pipe semantics, and Kerberos remain backlog.",
+                    "Pure .NET embeddable SMB2 and SMB3 server library for OpenCIFS",
+                    "SMB 2.0.2 through SMB 3.1.1",
+                    "`IOpenCifsFileSystem`",
+                    "Kerberos, multichannel, persistent handles, directory leases, compression, and RDMA are not supported",
+                    "is alpha software",
                 },
-                unsupportedReadmeTopics: new[]
-                {
-                    "SMB1/CIFS",
-                    "DFS",
-                    "Kerberos",
-                }),
+                unsupportedReadmeTopics: _CommonUnsupportedTopics),
         };
 
         /// <summary>
@@ -229,7 +220,7 @@ namespace OpenCIFS.Build
                     {
                         errors.Add(
                             "Package readme for '" + rule.PackageId + "' mentions unsupported topic '" + topic +
-                            "' without a backlog or non-claim disclaimer at " + readmePath + ":" + (lineIndex + 1) + ".");
+                            "' without a non-claim disclaimer (for example \"not supported\") at " + readmePath + ":" + (lineIndex + 1) + ".");
                     }
                 }
             }

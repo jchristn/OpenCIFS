@@ -3,8 +3,8 @@
   <PropertyGroup>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <IsPackable>true</IsPackable>
-    <Description>Managed OpenCIFS direct-TCP SMB 2.0.2 through bounded SMB 3.0.2 server library.</Description>
-    <PackageTags>smb;cifs;server;fileserver;dotnet</PackageTags>
+    <Description>Pure .NET embeddable SMB2 and SMB3 server library: SMB 2.0.2 through SMB 3.1.1, pluggable async storage, and clustering through a shared-state store.</Description>
+    <PackageTags>smb;smb2;smb3;cifs;server;fileserver;dotnet;aot</PackageTags>
     <PackageReadmeFile>PackageReadme.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
     <!-- Source-generated P/Invoke (LibraryImport) for the extended-attribute calls behind DOS attributes on Linux and macOS. -->
