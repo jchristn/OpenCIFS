@@ -74,6 +74,7 @@
 
 ### Fixed
 
+- Server: durable reconnects follow [MS-SMB2] 3.3.5.9.7 and 3.3.5.9.12 exactly. The file name is compared only for a leased open whose file is not delete-on-close (DHnC: `STATUS_INVALID_PARAMETER`, DH2C: `STATUS_OBJECT_NAME_NOT_FOUND`); an open without a lease is reclaimed under any name. A DH2C that also carries DHnQ or DH2Q fails with `STATUS_OBJECT_NAME_NOT_FOUND`, a DHnC with a V2 context with `STATUS_INVALID_PARAMETER`, and SMB2_DHANDLE_FLAG_PERSISTENT on a DH2C for an open that is not persistent with `STATUS_INVALID_PARAMETER` after the lookup checks. The reconnect no longer does Path Name Validation.
 - Server: ECHO on the SessionId of a session that is gone failed with `STATUS_ACCESS_DENIED`; it now fails with `STATUS_USER_SESSION_DELETED` ([MS-SMB2] 3.3.5.2.9, 3.3.5.17).
 - Server: a WRITE of zero bytes at offset 0x7FFFFFFFFFFFFFFF failed with `STATUS_DISK_FULL`. A zero-length WRITE now succeeds with Count 0, and one whose ByteOffset + ByteCount exceeds MAXLONGLONG fails with `STATUS_INVALID_PARAMETER` ([MS-FSA] 2.1.5.4).
 - Server: CHANGE_NOTIFY with CompletionFilter bits above `FILE_NOTIFY_CHANGE_STREAM_WRITE` dropped the connection; the undefined bits are now ignored and the request is processed with the valid ones ([MS-SMB2] 3.3.5.19). `Smb2ChangeNotifyRequestValidator` no longer rejects them.

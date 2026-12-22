@@ -365,7 +365,7 @@ namespace OpenCIFS.Server.Tests.Shared
                     new TestCaseDescriptor(
                         suiteId: "Server-Durable",
                         caseId: "ServerRejectsMismatchedDurableReconnectAndKeepsTheDetachedOpenAvailable",
-                        displayName: "Server rejects mismatched durable reconnect paths and keeps the detached open available for the correct reconnect",
+                        displayName: "Server reclaims a batch-oplock durable open reconnected under another name, and a second reconnect does not find it ([MS-SMB2] 3.3.5.9.7)",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -406,7 +406,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         "wrong.txt",
                                         firstOpen.Response.PersistentFileId,
                                         firstOpen.Response.VolatileFileId));
-                                TestAssertions.Equal(NtStatus.InvalidParameter, invalidReconnectResult.Status, "Expected reconnects with the wrong path to be rejected.");
+                                TestAssertions.Equal(NtStatus.Success, invalidReconnectResult.Status, "[MS-SMB2] 3.3.5.9.7 compares the file name only for a leased open, so a batch-oplock open is reclaimed under another name.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> validReconnectResult = secondHost.HandleCreate(
                                     secondSessionId,
@@ -415,7 +415,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         "shared.txt",
                                         firstOpen.Response.PersistentFileId,
                                         firstOpen.Response.VolatileFileId));
-                                TestAssertions.Equal(NtStatus.Success, validReconnectResult.Status, "Expected the detached durable open to remain reconnectable after a rejected mismatched reconnect.");
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, validReconnectResult.Status, "[MS-SMB2] 3.3.5.9.7 step 6: the open was reclaimed (Open.Session is not NULL), so a second reconnect does not find it.");
                                 TestAssertions.Equal(
                                     NtStatus.Success,
                                     secondHost.HandleClose(
@@ -423,8 +423,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                         secondTreeId,
                                         new Smb2CloseRequest
                                         {
-                                            PersistentFileId = validReconnectResult.Response.PersistentFileId,
-                                            VolatileFileId = validReconnectResult.Response.VolatileFileId
+                                            PersistentFileId = invalidReconnectResult.Response.PersistentFileId,
+                                            VolatileFileId = invalidReconnectResult.Response.VolatileFileId
                                         }).Status,
                                     "Expected the successfully reconnected durable open to close cleanly.");
                             }
