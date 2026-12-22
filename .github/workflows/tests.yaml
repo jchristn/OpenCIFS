@@ -1,0 +1,99 @@
+name: Tests
+
+# Runs the full OpenCIFS suite on every push to every branch and on every pull request.
+# Everything here runs on GitHub-hosted runners with no secrets, no self-hosted labels,
+# and no external SMB peers. The external interop harnesses (eng/run-integration-gates.ps1,
+# Samba, Windows, DFS, Linux kernel CIFS) stay out of this workflow until they exist as
+# Touchstone cases that skip with a reason when their peer is absent; see TESTING_GAPS.md TG-003.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Full suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Restore
+        run: dotnet restore src/OpenCIFS.sln
+
+      # Builds every project, including the Test.Xunit3 and Test.Nunit hosts, and runs the
+      # coverage-matrix, interop-matrix, package-graph, package-claim, and source-audit
+      # validators that are wired into the build.
+      - name: Build
+        run: dotnet build src/OpenCIFS.sln --no-restore
+
+      - name: Run console tests (net8.0)
+        run: dotnet run --project src/Test.Automated -f net8.0 --no-build -- --results results-net8.0.json
+
+      - name: Run console tests (net10.0)
+        run: dotnet run --project src/Test.Automated -f net10.0 --no-build -- --results results-net10.0.json
+
+      # The framework hosts (Test.Xunit3, Test.Nunit) are built above but not run:
+      # they execute the same Test.Shared descriptors as Test.Automated.
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: results-*.json
+          if-no-files-found: warn
+
+  aot:
+    name: AOT suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            rid: linux-x64
+            exe: Test.Aot
+          - os: windows-latest
+            rid: win-x64
+            exe: Test.Aot.exe
+          - os: macos-latest
+            rid: osx-arm64
+            exe: Test.Aot
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Publish native AOT
+        run: dotnet publish src/Test.Aot -c Release -r ${{ matrix.rid }} -o out/aot
+
+      # The binary stays under the checkout: repository-artifact cases locate the
+      # repository root by walking up from the executable.
+      - name: Run AOT tests
+        run: ./out/aot/${{ matrix.exe }} --results results-aot.json
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-aot-${{ matrix.os }}
+          path: results-aot.json
+          if-no-files-found: warn

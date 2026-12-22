@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- **Test framework.** Touchstone 0.2.0 -> 1.1.1 (`Touchstone.Core`, `Touchstone.Cli`, `Touchstone.NunitAdapter`, and the new `Touchstone.Xunit3Adapter`); `xunit.v3` 4.0.1 -> 4.0.2 (the adapter's minimum); `Microsoft.Testing.Platform`, `Microsoft.Testing.Platform.MSBuild`, `Microsoft.Testing.Extensions.Telemetry`, `Microsoft.Testing.Extensions.TrxReport.Abstractions`, and `Microsoft.Testing.Extensions.VSTestBridge` 2.4.1 -> 2.5.1 (required by `xunit.v3` 4.0.2). The unused `MSTest` 4.3.3 pin is removed: the repository has no MSTest host.
+- **Security pins.** `System.Text.Json` 10.0.12 -> 10.0.16 (GHSA-jhxf-6qff-p2jg, GHSA-mr7c-36pq-2g89; NuGet audit failed the build of the framework hosts) and the two packages it requires, `System.Text.Encodings.Web` and `System.IO.Pipelines`, 10.0.12 -> 10.0.16. `OpenCIFS.Transport` (and so `OpenCIFS.Client` and `OpenCIFS.Server`) now depends on `System.IO.Pipelines` 10.0.16.
+- **Test project layout.** `src/OpenCIFS.Test.Shared`, `src/OpenCIFS.Test.Automated`, `src/OpenCIFS.Test.Xunit`, and `src/OpenCIFS.Test.Nunit` are renamed `src/Test.Shared`, `src/Test.Automated`, `src/Test.Xunit3`, and `src/Test.Nunit` (project, directory, and assembly names; `InternalsVisibleTo` grants follow). C# namespaces inside `Test.Shared` are unchanged (`OpenCIFS.Test.Shared.AllSuites`, `OpenCIFS.*.Tests.Shared`). `AllSuites` is now a sealed class implementing `ITestSuiteProvider`. `Test.Xunit3` has a fact that runs every suite with hooks and a theory with one row per case; `Test.Nunit` has the same two shapes. `Test.Automated` passes its arguments to `ConsoleRunner.RunMainAsync`, so every Touchstone option (`--results`, `--html`, `--tag`, `--case-timeout`, and so on) works and exit codes are 0, 1, 2 (canceled), and 3 (invalid arguments).
+- **Suite identities.** Touchstone 1.x reserves `.` as the separator between suite and case. Every suite identity changes its `.` to `-` (`Core.Bootstrap` becomes `Core-Bootstrap`, so test identities read `Core-Bootstrap.RequiredArtifactsExist`).
+- **Native AOT.** The five shipped libraries set `IsAotCompatible`, so the trim and AOT analyzers run on every build. They raised no warnings. See README "AOT support".
+
+### Added
+
+- `src/Test.Aot`: publishes the full shared suite as a native AOT binary (`TreatWarningsAsErrors`), with the same console output, JSON results, and exit codes as `Test.Automated`.
+- `.github/workflows/tests.yaml`: on every push and pull request, builds the solution, runs `Test.Automated` on net8.0 and net10.0, and publishes and runs `Test.Aot`, on `ubuntu-latest`, `windows-latest`, and `macos-latest` (`fail-fast: false`), uploading JSON results with `if: always()`. It uses no filters, no `continue-on-error`, no self-hosted runner, and no secrets.
+
+### Fixed
+
+- Three DFS referral codec cases declared suite `Core.Dfs` while being registered in suite `Core.DfsReferral`. Touchstone 1.x rejects that mismatch; they now belong to `Core-DfsReferral`.
+- Trim-unsafe code in the test harness: `Sample.OpenCifsServer` reads and writes its JSON configuration through a source-generated `SampleServerJsonContext` instead of reflection (same case-insensitive names, indented output, and string enums), `Test.Shared` parses golden vectors with `JsonDocument` and writes packet-trace manifests with `Utf8JsonWriter`, and the client API-shape cases annotate their reflection helpers with `DynamicallyAccessedMembers`, so trimming cannot remove the setters they check.
+
 ## v0.2.1-alpha
 
 Package version `0.2.1-alpha` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.Transport`, `OpenCIFS.Client`, and `OpenCIFS.Server`. This is a dependency-refresh release with no public API or behavior changes.

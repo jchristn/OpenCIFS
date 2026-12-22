@@ -78,7 +78,7 @@ dotnet-counters monitor --process-id <pid> --counters OpenCIFS.Server,OpenCIFS.C
 dotnet-trace collect --process-id <pid> --providers Microsoft-Diagnostics-DiagnosticSource
 ```
 
-An in-process `MeterListener` and `ActivityListener` also work; the test suite (`src/OpenCIFS.Test.Shared/Telemetry`) uses exactly that.
+An in-process `MeterListener` and `ActivityListener` also work; the test suite (`src/Test.Shared/Telemetry`) uses exactly that.
 
 ## Metrics catalog
 
