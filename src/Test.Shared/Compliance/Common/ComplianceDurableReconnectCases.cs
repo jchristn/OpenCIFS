@@ -83,6 +83,17 @@ namespace OpenCIFS.Compliance.Tests.Shared
                             await peer.CloseAsync(ComplianceCreateResponse.Parse(clean.Body), innerToken).ConfigureAwait(false);
                         });
                     }));
+                cases.Add(ComplianceCase.Create(dialect, "DurableReconnect.V1ReclaimsV2Open", "A DHnC reconnect reclaims an open made durable with SMB2_CREATE_DURABLE_HANDLE_REQUEST_V2, since 3.3.5.9.7 does not check how the open was made durable",
+                    ComplianceCase.Ids("FEAT.DURABLE.V1_RECONNECT"),
+                    token =>
+                    {
+                        return RunAfterDisconnectAsync(dialect, "v2-by-v1.txt", ComplianceRequests.OplockBatch, null, ComplianceRequests.DurableV2Request(Guid.NewGuid(), 60000, 0), token, async (peer, open, innerToken) =>
+                        {
+                            ComplianceMessage reclaimed = await peer.CreateAsync("v2-by-v1.txt", innerToken, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { ComplianceRequests.DurableV1Reconnect(open.PersistentFileId, open.VolatileFileId) }).ConfigureAwait(false);
+                            ComplianceAssert.Status(NtStatus.Success, reclaimed, "DHnC of a DH2Q open");
+                            await peer.CloseAsync(ComplianceCreateResponse.Parse(reclaimed.Body), innerToken).ConfigureAwait(false);
+                        });
+                    }));
                 cases.Add(ComplianceCase.Create(dialect, "DurableReconnect.V2NameRules", "A DH2C reconnect of an open without a lease reclaims it under any name; a leased open under another name fails with STATUS_OBJECT_NAME_NOT_FOUND ([MS-SMB2] 3.3.5.9.12 step 2.15)",
                     ComplianceCase.Ids("FEAT.DURABLE.V2_RECONNECT"),
                     async token =>

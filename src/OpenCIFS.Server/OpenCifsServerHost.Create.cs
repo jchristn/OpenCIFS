@@ -1023,12 +1023,8 @@ namespace OpenCIFS.Server
                     return NtStatus.InvalidParameter;
                 }
 
-                // A V1 reconnect does not reclaim an open created with SMB2_CREATE_DURABLE_HANDLE_REQUEST_V2: its
-                // Open.CreateGuid can only be presented by SMB2_CREATE_DURABLE_HANDLE_RECONNECT_V2.
-                if (durableOpenRecord.UsesDurableHandleV2)
-                {
-                    return NtStatus.ObjectNameNotFound;
-                }
+                // 3.3.5.9.7 steps 3 through 7 do not look at how the open was made durable, so a DHnC reconnect
+                // also reclaims an open created with SMB2_CREATE_DURABLE_HANDLE_REQUEST_V2.
             }
             else
             {
