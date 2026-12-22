@@ -176,7 +176,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 CreateQueryInfoRequest(createResponse, Smb2InfoType.File, FileInformationClass.NetworkOpenInformation));
             TestAssertions.Equal(NtStatus.Success, networkOpenResult.Status, "Expected FILE_NETWORK_OPEN_INFORMATION query to succeed.");
             FileNetworkOpenInformation networkOpenInformation = FileNetworkOpenInformation.ReadFrom(networkOpenResult.Response.OutputBuffer);
-            TestAssertions.Equal(64UL, networkOpenInformation.AllocationSize, "Unexpected FILE_NETWORK_OPEN_INFORMATION allocation size.");
+            TestAssertions.Equal(4096UL, networkOpenInformation.AllocationSize, "Unexpected FILE_NETWORK_OPEN_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
             TestAssertions.Equal(12UL, networkOpenInformation.EndOfFile, "Unexpected FILE_NETWORK_OPEN_INFORMATION EOF size.");
             TestAssertions.True((networkOpenInformation.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0, "Expected FILE_NETWORK_OPEN_INFORMATION attributes to include Hidden.");
             TestAssertions.Equal(changeTime, networkOpenInformation.ChangeTime, "Expected FILE_NETWORK_OPEN_INFORMATION change time to reflect the explicit ChangeTime update.");

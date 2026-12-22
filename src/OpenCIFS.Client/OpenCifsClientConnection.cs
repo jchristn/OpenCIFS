@@ -1652,7 +1652,8 @@
                 durableOpenHandle.ShareAccess,
                 durableOpenHandle.CreateDisposition,
                 durableOpenHandle.CreateOptions,
-                durableOpenHandle.RequestedOplockLevel);
+                durableOpenHandle.RequestedOplockLevel,
+                durableOpenHandle);
         }
 
         /// <summary>
@@ -2687,9 +2688,17 @@
             uint shareAccess,
             Smb2CreateDisposition createDisposition,
             Smb2CreateOptions createOptions,
-            Smb2OplockLevel requestedOplockLevel)
+            Smb2OplockLevel requestedOplockLevel,
+            OpenCifsClientOpenHandle? reconnectedFrom = null)
         {
             OpenState openState = _Session.ApplyCreateResult(treeHandle.TreeId, path, responseHeader.Status, createResponse, originatingRequest);
+
+            // [MS-SMB2] 3.3.5.9.12: a DH2C reconnect response has no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2, so the
+            // reconnected open keeps the timeout and persistence the original open was granted.
+            if (reconnectedFrom != null && openState.IsDurable && openState.DurableTimeoutMs == 0)
+            {
+                openState.SetDurable(true, openState.UsesDurableHandleV2, openState.DurableCreateGuid, reconnectedFrom.DurableTimeoutMs, reconnectedFrom.IsPersistent);
+            }
             OpenCifsClientOpenHandle openHandle = new OpenCifsClientOpenHandle(
                 _ConnectionId,
                 _SessionGeneration,
