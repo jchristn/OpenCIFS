@@ -4833,7 +4833,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 FileAllInformation allInformation = FileAllInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, allInformationQueryResult.Status, allInformationQueryResult.Response));
                                 TestAssertions.Equal("notes.txt", allInformation.NameInformation.FileName, "Unexpected loopback FILE_ALL_INFORMATION name payload.");
-                                TestAssertions.Equal(64UL, allInformation.StandardInformation.AllocationSize, "Unexpected loopback FILE_ALL_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, allInformation.StandardInformation.AllocationSize, "Unexpected loopback FILE_ALL_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, allInformation.StandardInformation.EndOfFile, "Unexpected loopback FILE_ALL_INFORMATION EOF size.");
                                 TestAssertions.Equal(changeTime, allInformation.BasicInformation.ChangeTime, "Unexpected loopback FILE_ALL_INFORMATION change time after the explicit ChangeTime update.");
 
