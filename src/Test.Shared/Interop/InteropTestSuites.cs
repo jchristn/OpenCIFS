@@ -78,9 +78,10 @@ namespace OpenCIFS.Interop.Tests.Shared
                             token.ThrowIfCancellationRequested();
 
                             string readmePath = RepositoryPaths.FromRoot("README.md");
-                            FileAssertions.AssertContains(readmePath, "The verified managed dialect surface now covers direct-TCP SMB 2.0.2, SMB 2.1, a bounded SMB 3.0 / SMB 3.0.2 slice, and SMB 3.1.1, which is on by default.");
-                            FileAssertions.AssertContains(readmePath, "By default the current managed client and server path negotiate SMB 3.1.1");
-                            FileAssertions.AssertContains(readmePath, "SMB 3.1.1 needs no opt-in");
+                            FileAssertions.AssertContains(readmePath, "**Status:** alpha.");
+                            FileAssertions.AssertContains(readmePath, "It speaks every dialect from SMB 2.0.2 through SMB 3.1.1");
+                            FileAssertions.AssertContains(readmePath, "SMB 3.1.1 is the default on both sides");
+                            FileAssertions.AssertContains(readmePath, "[Limitations and conformance](docs/conformance.md)");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
