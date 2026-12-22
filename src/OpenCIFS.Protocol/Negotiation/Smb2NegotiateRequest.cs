@@ -303,7 +303,7 @@ namespace OpenCIFS.Protocol
                         throw new ProtocolEncodingException("The SMB 3.1.1-style negotiate context offset is malformed.");
                     }
 
-                    int relativeNegotiateContextOffset = checked((int)request.NegotiateContextOffset - ProtocolConstants.Smb2HeaderLength);
+                    int relativeNegotiateContextOffset = ProtocolLength.ToInt32(request.NegotiateContextOffset, "The request.NegotiateContextOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
 
                     if (relativeNegotiateContextOffset < minimumRelativeOffset ||
                         relativeNegotiateContextOffset >= buffer.Length)

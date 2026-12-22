@@ -62,19 +62,27 @@ namespace OpenCIFS.Protocol
         /// <returns>Parsed token.</returns>
         public static OpenCifsNtlmNegotiateToken ReadFrom(ReadOnlyMemory<byte> buffer)
         {
-            LittleEndianReader reader = new LittleEndianReader(buffer);
-            OpenCifsNtlmNegotiateToken token = new OpenCifsNtlmNegotiateToken
+            try
             {
-                UserName = ReadUtf8String(reader),
-                UserDomain = ReadUtf8String(reader)
-            };
+                LittleEndianReader reader = new LittleEndianReader(buffer);
+                OpenCifsNtlmNegotiateToken token = new OpenCifsNtlmNegotiateToken
+                {
+                    UserName = ReadUtf8String(reader),
+                    UserDomain = ReadUtf8String(reader)
+                };
 
-            if (reader.RemainingBytes != 0)
-            {
-                throw new ProtocolEncodingException("The OpenCIFS NTLM negotiate token contains unsupported trailing bytes.");
+                if (reader.RemainingBytes != 0)
+                {
+                    throw new ProtocolEncodingException("The OpenCIFS NTLM negotiate token contains unsupported trailing bytes.");
+                }
+
+                return token;
             }
-
-            return token;
+            catch (ArgumentException exception)
+            {
+                // A field the wire carries empty or blank, which the property setters refuse.
+                throw new ProtocolEncodingException("The OpenCIFS NTLM negotiate token contains an empty or invalid field.", exception);
+            }
         }
 
         private static void WriteUtf8String(LittleEndianWriter writer, string value)

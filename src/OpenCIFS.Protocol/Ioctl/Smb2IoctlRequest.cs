@@ -145,8 +145,8 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The SMB2 IOCTL request input-buffer offset must be aligned to 8 bytes.");
             }
 
-            int relativeInputOffset = checked((int)inputOffset - ProtocolConstants.Smb2HeaderLength);
-            int inputLength = checked((int)inputCount);
+            int relativeInputOffset = ProtocolLength.ToInt32(inputOffset, "The inputOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
+            int inputLength = ProtocolLength.ToInt32(inputCount, "The inputCount field is larger than any SMB2 message.");
 
             if (relativeInputOffset < FixedBodyLength)
             {

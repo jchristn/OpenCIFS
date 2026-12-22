@@ -98,7 +98,7 @@ namespace OpenCIFS.Protocol
                 Smb2HeaderValidator.Validate(header);
                 int entryLength = header.NextCommand == 0
                     ? buffer.Length - offset
-                    : checked((int)header.NextCommand);
+                    : ProtocolLength.ToInt32(header.NextCommand, "The header.NextCommand field is larger than any SMB2 message.");
 
                 if (entryLength < ProtocolConstants.Smb2HeaderLength)
                 {

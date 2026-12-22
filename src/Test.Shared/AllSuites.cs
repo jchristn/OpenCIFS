@@ -4,6 +4,7 @@
     using OpenCIFS.Client.Tests.Shared;
     using OpenCIFS.Compliance.Tests.Shared;
     using OpenCIFS.Core.Tests.Shared;
+    using OpenCIFS.Hardening.Tests.Shared;
     using OpenCIFS.Interop.Tests.Shared;
     using OpenCIFS.Security.Tests.Shared;
     using OpenCIFS.Server.Tests.Shared;
@@ -45,6 +46,7 @@
                 suites.Add(ClusterDockerInteropSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 suites.AddRange(ComplianceTestSuites.All);
+                suites.AddRange(HardeningTestSuites.All);
                 return suites;
             }
         }
