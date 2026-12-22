@@ -141,10 +141,17 @@ namespace OpenCIFS.Compliance.Tests.Shared
         /// <summary>
         /// A second connection to the same server, negotiated at the same dialect and authenticated.
         /// </summary>
-        internal async Task<ComplianceTreeContext> OpenPeerAsync(CancellationToken cancellationToken)
+        internal async Task<ComplianceTreeContext> OpenPeerAsync(CancellationToken cancellationToken, Guid? clientGuid = null)
         {
             ComplianceConnection connection = await Server.ConnectAsync(cancellationToken).ConfigureAwait(false);
-            ComplianceMessage negotiate = await ComplianceSteps.NegotiateAsync(connection, Dialect, cancellationToken).ConfigureAwait(false);
+            ComplianceMessage negotiate = await ComplianceSteps.NegotiateAsync(
+                connection,
+                new ushort[] { ComplianceDialects.Revision(Dialect) },
+                ComplianceSteps.SigningEnabled,
+                ComplianceSteps.DefaultCapabilities(Dialect),
+                clientGuid ?? Guid.NewGuid(),
+                Dialect == SmbDialect.Smb311 ? ComplianceSteps.DefaultContexts() : null,
+                cancellationToken).ConfigureAwait(false);
             ComplianceAssert.Status(NtStatus.Success, negotiate, "Setup: peer NEGOTIATE");
             ComplianceSessionSetupOutcome setup = await ComplianceSteps.SessionSetupAsync(connection, cancellationToken).ConfigureAwait(false);
             ComplianceAssert.Status(NtStatus.Success, setup.Final, "Setup: peer SESSION_SETUP");
