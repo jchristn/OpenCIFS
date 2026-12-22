@@ -26,6 +26,14 @@ namespace OpenCIFS.Server
     /// updates are applied through the open handle so that the operating system keeps them when the handle closes.
     /// Declared allocation sizes are tracked the same way. Thread safety: safe for concurrent use.
     /// </para>
+    /// <para>
+    /// Symbolic links and junctions under the root: before every host call the path is resolved as the operating
+    /// system would resolve it, the root included. A link whose target stays inside the root is followed and is
+    /// reported as the entry it points at; a path that resolves outside the root (through a link anywhere in it, a
+    /// chain of links, a dangling link, or a loop) fails with STATUS_ACCESS_DENIED, and directory enumeration omits such
+    /// links. The check and the host call are separate steps, so a process on the host that replaces a directory with
+    /// a link between them is not stopped; see docs/security.md.
+    /// </para>
     /// </remarks>
     public sealed class OpenCifsServerLocalFileSystem : IOpenCifsFileSystem
     {
@@ -524,6 +532,12 @@ namespace OpenCIFS.Server
                 string childRelativePath = OpenCifsServerPathUtilities.CombineRelative(relativePath, name);
                 string childFullPath = Path.Combine(fullPath, name);
 
+                if (!IsEntryContained(childFullPath))
+                {
+                    // A link that leaves the share is not listed, so its target's name, size and times stay hidden.
+                    continue;
+                }
+
                 if (Directory.Exists(childFullPath))
                 {
                     entries.Add(new OpenCifsDirectoryEntry(name, BuildInformation(childRelativePath, childFullPath, isDirectory: true)));
@@ -829,10 +843,58 @@ namespace OpenCIFS.Server
 
             if (!candidate.StartsWith(rootPrefix, StringComparison.Ordinal))
             {
+                // The server resolves "." and ".." before a path reaches the store ([MS-FSCC] 2.1.5.1, [MS-SMB2]
+                // 3.3.5.9), so only a caller of this class directly can get here.
                 throw new OpenCifsFileSystemException(NtStatus.ObjectPathNotFound, "The path resolves outside the share root.");
             }
 
+            if (!IsContained(candidate))
+            {
+                // A symbolic link (or junction) on the way resolves outside the share. Such a link is not part of the
+                // share's object store, so it is refused like an object the caller has no access to ([MS-FSA] 2.1.5.1);
+                // see docs/security.md.
+                throw new OpenCifsFileSystemException(NtStatus.AccessDenied, "The path resolves outside the share root through a symbolic link.");
+            }
+
             return candidate;
+        }
+
+        /// <summary>
+        /// Whether <paramref name="fullPath" />, with every symbolic link on the way resolved as the operating system
+        /// would resolve it, is the share root or below it. The root is resolved the same way, so a root reached
+        /// through a link (macOS /var, for example) compares correctly.
+        /// </summary>
+        private bool IsContained(string fullPath)
+        {
+            if (!OpenCifsServerLocalPathResolver.TryResolve(RootPath, out string resolvedRoot) ||
+                !OpenCifsServerLocalPathResolver.TryResolve(fullPath, out string resolvedPath))
+            {
+                return false;
+            }
+
+            StringComparison comparison = _Capabilities.IsCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            return OpenCifsServerLocalPathResolver.IsWithin(resolvedPath, resolvedRoot, comparison);
+        }
+
+        /// <summary>
+        /// <see cref="IsContained" /> for an entry of a directory already known to be inside the share: an entry that
+        /// is not a link is inside, so only links are resolved.
+        /// </summary>
+        private bool IsEntryContained(string childFullPath)
+        {
+            try
+            {
+                if (new FileInfo(childFullPath).LinkTarget == null)
+                {
+                    return true;
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException)
+            {
+                return false;
+            }
+
+            return IsContained(childFullPath);
         }
 
         private string GetCurrentPath(OpenCifsServerLocalFileHandle handle)
@@ -1232,7 +1294,9 @@ namespace OpenCIFS.Server
                 }
             }
 
-            return OpenCifsServerLocalFileAttributeMapper.ToProtocol(native) & ~ProtocolFileAttributes.Directory;
+            // A symbolic link inside the share is followed, not served as a reparse point (the store has no reparse
+            // data to return), so FILE_ATTRIBUTE_REPARSE_POINT is not reported for it ([MS-FSCC] 2.6).
+            return OpenCifsServerLocalFileAttributeMapper.ToProtocol(native) & ~(ProtocolFileAttributes.Directory | ProtocolFileAttributes.ReparsePoint);
         }
 
         private static void TryClearReadOnly(string fullPath)
