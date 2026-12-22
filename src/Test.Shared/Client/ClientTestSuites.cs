@@ -3116,7 +3116,7 @@
                                     FileInformationClass.FullDirectoryInformation,
                                     fileNamePattern: "*",
                                     cancellationToken: token).ConfigureAwait(false);
-                                FileFullDirectoryInformationEntry[] emptyDirectoryEntries = FileFullDirectoryInformationEntry.DecodeEntries(emptyEnumerationBuffer);
+                                FileFullDirectoryInformationEntry[] emptyDirectoryEntries = DirectoryEntryFilter.WithoutDotEntries(FileFullDirectoryInformationEntry.DecodeEntries(emptyEnumerationBuffer));
                                 TestAssertions.Equal(0, emptyDirectoryEntries.Length, "Expected the low-level connection to leave the directory empty after deleting the renamed file.");
                                 await client.CloseAsync(emptyEnumerationHandle, cancellationToken: token).ConfigureAwait(false);
 
@@ -3456,7 +3456,7 @@
                                     FileInformationClass.FullDirectoryInformation,
                                     fileNamePattern: "*",
                                     cancellationToken: token).ConfigureAwait(false);
-                                FileFullDirectoryInformationEntry[] entriesAfterNotify = FileFullDirectoryInformationEntry.DecodeEntries(enumerationBuffer);
+                                FileFullDirectoryInformationEntry[] entriesAfterNotify = DirectoryEntryFilter.WithoutDotEntries(FileFullDirectoryInformationEntry.DecodeEntries(enumerationBuffer));
                                 TestAssertions.Equal(1, entriesAfterNotify.Length, "Expected the watched directory to contain the nested directory after CHANGE_NOTIFY completion.");
                                 TestAssertions.Equal("nested", entriesAfterNotify[0].FileName, "Unexpected watched-directory entry after CHANGE_NOTIFY completion.");
 
@@ -3642,7 +3642,7 @@
                                     FileInformationClass.FullDirectoryInformation,
                                     fileNamePattern: "*",
                                     cancellationToken: token).ConfigureAwait(false);
-                                FileFullDirectoryInformationEntry[] entriesAfterCancel = FileFullDirectoryInformationEntry.DecodeEntries(enumerationBuffer);
+                                FileFullDirectoryInformationEntry[] entriesAfterCancel = DirectoryEntryFilter.WithoutDotEntries(FileFullDirectoryInformationEntry.DecodeEntries(enumerationBuffer));
                                 TestAssertions.Equal(1, entriesAfterCancel.Length, "Expected the watched directory to remain queryable after cancelling CHANGE_NOTIFY.");
                                 TestAssertions.Equal("sample.txt", entriesAfterCancel[0].FileName, "Unexpected watched-directory entry after cancelling CHANGE_NOTIFY.");
                                 TestAssertions.Equal(2UL, entriesAfterCancel[0].EndOfFile, "Expected the non-matching size mutation to persist after cancelling CHANGE_NOTIFY.");
@@ -3730,7 +3730,7 @@
                                     FileInformationClass.FullDirectoryInformation,
                                     fileNamePattern: "*",
                                     cancellationToken: token).ConfigureAwait(false);
-                                FileFullDirectoryInformationEntry[] entriesAfterCancel = FileFullDirectoryInformationEntry.DecodeEntries(enumerationBuffer);
+                                FileFullDirectoryInformationEntry[] entriesAfterCancel = DirectoryEntryFilter.WithoutDotEntries(FileFullDirectoryInformationEntry.DecodeEntries(enumerationBuffer));
                                 TestAssertions.Equal(1, entriesAfterCancel.Length, "Expected the watched directory to remain queryable after cancelling the non-recursive CHANGE_NOTIFY request.");
                                 TestAssertions.Equal("nested", entriesAfterCancel[0].FileName, "Unexpected watched-directory entry after cancelling the non-recursive CHANGE_NOTIFY request.");
 

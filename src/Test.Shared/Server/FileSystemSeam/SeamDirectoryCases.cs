@@ -121,9 +121,11 @@ namespace OpenCIFS.Server.Tests.Shared
                         Smb2CreateResponse root = context.OpenDirectory(string.Empty);
                         TestAssertions.Equal(NtStatus.InvalidInfoClass, context.QueryDirectory(root, "*", Smb2QueryDirectoryFlags.None, FileInformationClass.BasicInformation).Status, "A class not listed in [MS-SMB2] 2.2.33 is STATUS_INVALID_INFO_CLASS.");
                         TestAssertions.Equal(NtStatus.ObjectNameInvalid, context.QueryDirectory(root, "a\\b").Status, "A pattern with a separator is STATUS_OBJECT_NAME_INVALID.");
-                        OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> wildcards = context.QueryDirectory(root, "<.TXT");
+                        // FILE_CASE_SENSITIVE_SEARCH ([MS-FSCC] 2.5.1): the local file system is case-sensitive on Linux.
+                        bool caseSensitive = (BitConverter.ToUInt32(context.QueryFileSystemBuffer(root, FileSystemInformationClass.AttributeInformation), 0) & 0x00000001U) != 0;
+                        OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> wildcards = context.QueryDirectory(root, caseSensitive ? "<.txt" : "<.TXT");
                         TestAssertions.Equal(NtStatus.Success, wildcards.Status, "DOS_STAR matches ([MS-FSA] 2.1.4.4).");
-                        TestAssertions.Equal("file.txt", Names(wildcards.Response)[0], "Matching ignores case on a case-insensitive file system.");
+                        TestAssertions.Equal("file.txt", Names(wildcards.Response)[0], "Matching follows the file system's case sensitivity.");
                         context.Close(root);
 
                         Smb2CreateResponse file = context.Open("file.txt", Smb2CreateDisposition.Open, SeamTestContext.GenericRead);

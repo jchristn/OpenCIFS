@@ -185,7 +185,7 @@ namespace OpenCIFS.Client.Tests.Shared
                                     FileInformationClass.FullDirectoryInformation,
                                     fileNamePattern: "*",
                                     cancellationToken: token).ConfigureAwait(false);
-                                FileFullDirectoryInformationEntry[] emptyDirectoryEntries = FileFullDirectoryInformationEntry.DecodeEntries(emptyEnumerationBuffer);
+                                FileFullDirectoryInformationEntry[] emptyDirectoryEntries = DirectoryEntryFilter.WithoutDotEntries(FileFullDirectoryInformationEntry.DecodeEntries(emptyEnumerationBuffer));
                                 TestAssertions.Equal(0, emptyDirectoryEntries.Length, "Expected the low-level connection to leave the directory empty after deleting the renamed file.");
                                 await client.CloseAsync(emptyEnumerationHandle, cancellationToken: token).ConfigureAwait(false);
 
