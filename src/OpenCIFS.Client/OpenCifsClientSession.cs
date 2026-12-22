@@ -210,6 +210,12 @@
         }
 
         /// <summary>
+        /// Largest number of credits the client keeps in its sequence window ([MS-SMB2] 3.2.4.1.6, 3.2.5.1.4): 65535,
+        /// the largest CreditRequest a request can carry. Grants beyond it are ignored.
+        /// </summary>
+        public const int MaximumCreditWindow = UInt16.MaxValue;
+
+        /// <summary>
         /// Currently available SMB2 request credits.
         /// </summary>
         public int AvailableCredits
@@ -3085,11 +3091,18 @@
 
         private void GrantCredits(ushort creditCount)
         {
-            if (creditCount == 0)
+            // [MS-SMB2] 3.2.5.1.4 adds every granted credit to Connection.SequenceWindow. The window is bounded: credits
+            // beyond MaximumCreditWindow are not taken, so a server that grants without limit cannot grow the
+            // sequence window (and its message identifier queue) without bound or overflow the credit count.
+            int room = MaximumCreditWindow - _ConnectionState.Credits.AvailableCredits;
+            int accepted = Math.Min((int)creditCount, Math.Max(0, room));
+
+            if (accepted == 0)
             {
                 return;
             }
 
+            creditCount = (ushort)accepted;
             _ConnectionState.Credits.Grant(creditCount);
 
             for (ushort index = 0; index < creditCount; index++)

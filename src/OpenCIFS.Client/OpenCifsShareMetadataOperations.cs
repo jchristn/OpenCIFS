@@ -221,7 +221,7 @@ namespace OpenCIFS.Client
             {
                 // The share root is always a directory and SMB2 rejects non-directory opens with an empty name.
                 return CreateMetadataFromAllInformation(
-                    FileAllInformation.ReadFrom(
+                    OpenCifsClientInformationDecoder.AllInformation(
                         await connection.CompoundCreateQueryInfoCloseAsync(
                             treeHandle,
                             path,
@@ -235,7 +235,7 @@ namespace OpenCIFS.Client
             try
             {
                 return CreateMetadataFromAllInformation(
-                    FileAllInformation.ReadFrom(
+                    OpenCifsClientInformationDecoder.AllInformation(
                         await connection.CompoundCreateQueryInfoCloseAsync(
                             treeHandle,
                             path,
@@ -248,7 +248,7 @@ namespace OpenCIFS.Client
             catch (OpenCifsStatusException exception) when (exception.Status == NtStatus.FileIsADirectory)
             {
                 return CreateMetadataFromAllInformation(
-                    FileAllInformation.ReadFrom(
+                    OpenCifsClientInformationDecoder.AllInformation(
                         await connection.CompoundCreateQueryInfoCloseAsync(
                             treeHandle,
                             path,

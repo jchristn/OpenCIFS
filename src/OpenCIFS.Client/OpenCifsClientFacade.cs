@@ -269,7 +269,7 @@
                     fileNamePattern: fileNamePattern,
                     flags: Smb2QueryDirectoryFlags.RestartScans,
                     cancellationToken: cancellationToken).ConfigureAwait(false);
-                FileFullDirectoryInformationEntry[] entries = FileFullDirectoryInformationEntry.DecodeEntries(outputBuffer);
+                FileFullDirectoryInformationEntry[] entries = OpenCifsClientInformationDecoder.FullDirectoryEntries(outputBuffer);
                 List<OpenCifsClientDirectoryEntry> results = new List<OpenCifsClientDirectoryEntry>(entries.Length);
 
                 for (int index = 0; index < entries.Length; index++)
@@ -372,15 +372,15 @@
 
             try
             {
-                FileNetworkOpenInformation networkOpenInformation = FileNetworkOpenInformation.ReadFrom(await _Connection.QueryInfoAsync(
+                FileNetworkOpenInformation networkOpenInformation = OpenCifsClientInformationDecoder.NetworkOpenInformation(await _Connection.QueryInfoAsync(
                     openHandle,
                     FileInformationClass.NetworkOpenInformation,
                     cancellationToken: cancellationToken).ConfigureAwait(false));
-                FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(await _Connection.QueryInfoAsync(
+                FileStandardInformation standardInformation = OpenCifsClientInformationDecoder.StandardInformation(await _Connection.QueryInfoAsync(
                     openHandle,
                     FileInformationClass.StandardInformation,
                     cancellationToken: cancellationToken).ConfigureAwait(false));
-                FileNameInformation nameInformation = FileNameInformation.ReadFrom(await _Connection.QueryInfoAsync(
+                FileNameInformation nameInformation = OpenCifsClientInformationDecoder.NameInformation(await _Connection.QueryInfoAsync(
                     openHandle,
                     FileInformationClass.NameInformation,
                     cancellationToken: cancellationToken).ConfigureAwait(false));

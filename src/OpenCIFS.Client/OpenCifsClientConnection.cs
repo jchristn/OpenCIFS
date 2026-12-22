@@ -804,10 +804,17 @@
         {
             EnsureAuthenticatedSession();
             int previousCredits = -1;
+            int rounds = 0;
 
-            while (_Session.AvailableCredits > previousCredits)
+            // Each ECHO asks for the largest grant; the window stops growing when the server grants nothing more, when
+            // the client's window is full (OpenCifsClientSession.MaximumCreditWindow), or after MaximumCreditGrowthRounds
+            // requests, so a server that grants a few credits at a time cannot keep the client in this loop.
+            while (_Session.AvailableCredits > previousCredits &&
+                _Session.AvailableCredits < OpenCifsClientSession.MaximumCreditWindow &&
+                rounds < MaximumCreditGrowthRounds)
             {
                 previousCredits = _Session.AvailableCredits;
+                rounds++;
                 await RequestCreditWindowGrowthAsync(UInt16.MaxValue, cancellationToken).ConfigureAwait(false);
             }
 
@@ -3957,6 +3964,11 @@
             {
                 return false;
             }
+            catch (ProtocolEncodingException)
+            {
+                // [MS-SMB2] 3.2.5.1.7: a malformed message is not an abandoned response; the caller discards it.
+                return false;
+            }
 
             if (responsePacket.Entries.Count == 0 || !_AbandonedMessageIds.Contains(responsePacket.Entries[0].Header.MessageId))
             {
@@ -4369,7 +4381,7 @@
                     {
                         await disposeTask.ConfigureAwait(false);
                     }
-                    catch (Exception exception) when (IsTransportException(exception) || exception is ArgumentException || exception is OperationCanceledException)
+                    catch (Exception exception) when (IsTransportException(exception) || exception is ArgumentException || exception is ProtocolEncodingException || exception is OperationCanceledException)
                     {
                         // The read or write loop already failed; that failure has been (or is being) reported to the caller.
                     }
@@ -4573,6 +4585,7 @@
 
             try
             {
+                Interlocked.Increment(ref _TransportWriteCount);
                 await connection.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
                 OpenCifsClientTelemetry.RecordNetworkIo(payload.Length, transmit: true);
             }
@@ -4600,6 +4613,36 @@
                 await HandleTransportLossAsync(cause).ConfigureAwait(false);
                 throw CreateTransportLostException(cause);
             }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="exception" /> is a protocol codec or validator rejecting received bytes (a malformed
+        /// frame, header, body, transform or compound chain).
+        /// </summary>
+        private static bool IsInvalidResponseFailure(Exception exception)
+        {
+            return exception is ProtocolEncodingException ||
+                exception is ProtocolValidationException ||
+                exception is IndexOutOfRangeException ||
+                exception is OverflowException;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.2.5.1.7: a response that does not conform to section 2 fails the request "with an error indicating
+        /// that an invalid network response was received", and the client may disconnect; a transformed message that
+        /// does not decrypt or verify must disconnect (3.2.5.1.1.1). The client always disconnects: the response it
+        /// could not read may have carried credits, an AsyncId or a final status the session state depends on.
+        /// </summary>
+        private async Task<OpenCifsClientProtocolException> FailInvalidResponseAsync(Exception cause)
+        {
+            if (_Connection != null)
+            {
+                await HandleTransportLossAsync(cause).ConfigureAwait(false);
+            }
+
+            return new OpenCifsClientProtocolException(
+                "The server " + Options.ServerName + ":" + Options.ServerPort + " sent an invalid response (" + cause.Message + "); the connection was closed.",
+                cause);
         }
 
         private async Task HandleTransportLossAsync(Exception cause)
@@ -4749,7 +4792,17 @@
                     await DrainAbandonedResponsesAsync(cancellationToken).ConfigureAwait(false);
                 }
 
-                return await operation().ConfigureAwait(false);
+                long writesBefore = Interlocked.Read(ref _TransportWriteCount);
+
+                try
+                {
+                    return await operation().ConfigureAwait(false);
+                }
+                catch (Exception exception) when (IsInvalidResponseFailure(exception) && Interlocked.Read(ref _TransportWriteCount) != writesBefore)
+                {
+                    // A codec or validator rejected something the server sent after this operation wrote a request.
+                    throw await FailInvalidResponseAsync(exception).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -4772,6 +4825,7 @@
             }
         }
 
+        private const int MaximumCreditGrowthRounds = 16;
         private readonly Dictionary<uint, OpenCifsClientTreeHandle> _ActiveTreesById = new Dictionary<uint, OpenCifsClientTreeHandle>();
         private readonly Dictionary<string, OpenCifsClientOpenHandle> _ActiveOpensByKey = new Dictionary<string, OpenCifsClientOpenHandle>(StringComparer.Ordinal);
         private readonly Dictionary<string, DfsReferralCacheEntry> _DfsReferralCache = new Dictionary<string, DfsReferralCacheEntry>(StringComparer.OrdinalIgnoreCase);
@@ -4786,6 +4840,7 @@
         private readonly Queue<byte[]> _PendingLeaseBreakPackets = new Queue<byte[]>();
         private byte[]? _LastSessionSetupResponsePacket;
         private Exception? _TransportFailure;
+        private long _TransportWriteCount;
         private OpenCifsClientSession _Session;
 
         private OpenCifsClientCredential? _SessionCredential;

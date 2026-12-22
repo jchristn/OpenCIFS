@@ -354,7 +354,7 @@
         {
             await connection.RequestMaximumCreditsAsync(cancellationToken).ConfigureAwait(false);
             uint chunkLength = GetReadChunkLength(connection);
-            FileAllInformation allInformation = FileAllInformation.ReadFrom(
+            FileAllInformation allInformation = OpenCifsClientInformationDecoder.AllInformation(
                 await connection.CompoundCreateQueryInfoCloseAsync(
                     treeHandle,
                     path,
@@ -443,7 +443,7 @@
 
                 if (count > 0)
                 {
-                    FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(
+                    FileStandardInformation standardInformation = OpenCifsClientInformationDecoder.StandardInformation(
                         await connection.QueryInfoAsync(openHandle, FileInformationClass.StandardInformation, cancellationToken: cancellationToken).ConfigureAwait(false));
 
                     if (offset < standardInformation.EndOfFile)
@@ -489,7 +489,7 @@
 
             try
             {
-                FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(
+                FileStandardInformation standardInformation = OpenCifsClientInformationDecoder.StandardInformation(
                     await connection.QueryInfoAsync(openHandle, FileInformationClass.StandardInformation, cancellationToken: cancellationToken).ConfigureAwait(false));
                 await connection.RequestMaximumCreditsAsync(cancellationToken).ConfigureAwait(false);
                 return new OpenCifsShareReadStream(
