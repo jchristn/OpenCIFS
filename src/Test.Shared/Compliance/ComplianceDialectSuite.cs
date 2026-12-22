@@ -44,6 +44,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             cases.AddRange(ComplianceClientReauthenticationCases.Create(dialect));
             cases.AddRange(ComplianceClientCases.Create(dialect));
             cases.AddRange(ComplianceDockerCases.Create(dialect));
+            cases.AddRange(ComplianceDockerExpectedFailuresRuleCases.Create(dialect));
             return cases;
         }
     }
