@@ -1332,6 +1332,22 @@ namespace OpenCIFS.Server
         /// [MS-SMB2] 3.3.5.14.2: process the lock array as lock requests ([MS-FSA] 2.1.5.8). A lock without
         /// SMB2_LOCKFLAG_FAIL_IMMEDIATELY waits, cancelably, until no lock conflicts with it.
         /// </summary>
+        private async Task<long> CountLocksHeldAsync(ServerOpenRecord openRecord, CancellationToken cancellationToken)
+        {
+            OpenCifsSharedFileState state = await _SharedState.GetFileStateAsync(openRecord.FileKey!, cancellationToken).ConfigureAwait(false);
+            long held = 0;
+
+            for (int index = 0; index < state.Locks.Count; index++)
+            {
+                if (string.Equals(state.Locks[index].OwnerOpenId, openRecord.SharedOpenId, StringComparison.Ordinal))
+                {
+                    held++;
+                }
+            }
+
+            return held;
+        }
+
         private async Task<NtStatus> ApplyLocksAsync(ServerOpenRecord openRecord, IReadOnlyList<Smb2LockElement> elements, CancellationToken cancellationToken)
         {
             List<OpenCifsSharedByteRangeLock> acquired = new List<OpenCifsSharedByteRangeLock>();
@@ -1399,7 +1415,13 @@ namespace OpenCIFS.Server
         private async Task<NtStatus> WaitForLockChangeAsync(ServerOpenRecord openRecord, OpenCifsSharedFileState state, CancellationToken cancellationToken)
         {
             // The wait can be long: answer STATUS_PENDING ([MS-SMB2] 3.3.4.2) and let SMB2 CANCEL end it (3.3.5.16).
-            GoAsync();
+            // Past OpenCifsServerOptions.MaximumAsyncOperationsPerConnection the lock fails with
+            // STATUS_INSUFFICIENT_RESOURCES instead, as 3.3.4.2 allows.
+            if (!TryGoAsync())
+            {
+                return NtStatus.InsufficientResources;
+            }
+
             CancellationTokenSource waitSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, GetCurrentRequestCancellation());
 
             lock (openRecord.CachingSync)

@@ -2,6 +2,7 @@ namespace OpenCIFS.Transport
 {
     using System;
     using System.Buffers;
+    using System.Diagnostics;
     using System.IO;
     using System.IO.Pipelines;
     using System.Threading.Channels;
@@ -210,9 +211,13 @@ namespace OpenCIFS.Transport
         {
             try
             {
+                // Stopwatch timestamp at which the frame still incomplete in the buffer started, or 0 when the buffer
+                // ends on a frame boundary.
+                long partialFrameStart = 0;
+
                 while (true)
                 {
-                    ReadResult readResult = await _InboundReader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    ReadResult readResult = await ReadInboundAsync(partialFrameStart, cancellationToken).ConfigureAwait(false);
                     ReadOnlySequence<byte> buffer = readResult.Buffer;
                     long consumedBytes = 0;
 
@@ -229,6 +234,15 @@ namespace OpenCIFS.Transport
 
                     SequencePosition consumedPosition = buffer.GetPosition(consumedBytes);
                     _InboundReader.AdvanceTo(consumedPosition, buffer.End);
+
+                    if (buffer.Length == consumedBytes)
+                    {
+                        partialFrameStart = 0;
+                    }
+                    else if (consumedBytes != 0 || partialFrameStart == 0)
+                    {
+                        partialFrameStart = Stopwatch.GetTimestamp();
+                    }
 
                     if (readResult.IsCompleted)
                     {
@@ -272,6 +286,37 @@ namespace OpenCIFS.Transport
                 }
                 catch (ObjectDisposedException) when (cancellationToken.IsCancellationRequested)
                 {
+                }
+            }
+        }
+
+        private async ValueTask<ReadResult> ReadInboundAsync(long partialFrameStart, CancellationToken cancellationToken)
+        {
+            TimeSpan timeout = _Options.FrameReceiveTimeout;
+
+            if (partialFrameStart == 0 || timeout == Timeout.InfiniteTimeSpan)
+            {
+                return await _InboundReader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            TimeSpan remaining = timeout - Stopwatch.GetElapsedTime(partialFrameStart);
+
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw new TimeoutException("A frame did not arrive completely within the frame receive timeout.");
+            }
+
+            using (CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                deadline.CancelAfter(remaining);
+
+                try
+                {
+                    return await _InboundReader.ReadAsync(deadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new TimeoutException("A frame did not arrive completely within the frame receive timeout.");
                 }
             }
         }

@@ -17,7 +17,8 @@ namespace OpenCIFS.Hardening.Tests.Shared
                 {
                     HardeningCodecFuzzSuite.Create(),
                     HardeningWireFuzzSuite.Create(),
-                    HardeningRegressionSuite.Create()
+                    HardeningRegressionSuite.Create(),
+                    HardeningLimitsSuite.Create()
                 };
             }
         }

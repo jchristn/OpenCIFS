@@ -159,6 +159,15 @@
                             break;
                         }
 
+                        // OpenCifsServerOptions.MaximumConnections: a connection beyond it is closed before anything
+                        // is read from it.
+                        if (ActiveConnectionCount >= _Options.MaximumConnections)
+                        {
+                            OpenCifsServerTelemetry.ConnectionClosed(OpenCifsServerTelemetry.ConnectionOpened(), OpenCifsServerTelemetry.CloseReasonLimit);
+                            client.Dispose();
+                            continue;
+                        }
+
                         TrackConnectionTask(HandleClientAsync(client, cancellationToken));
                     }
                 }
@@ -257,12 +266,24 @@
             {
                 client.NoDelay = true;
                 using NetworkStream networkStream = client.GetStream();
-                FramedPipeConnection connection = FramedPipeConnection.Create(networkStream, new DirectTcpFrameProtocol());
+                // [MS-SMB2] 3.3.5.2: before a session is established no legitimate request is longer than 68 KiB (a
+                // longer one terminates the connection), so frames are capped near that until one is, and an
+                // unauthenticated client cannot make the server buffer full-size frames.
+                DirectTcpFrameProtocol frameProtocol = new DirectTcpFrameProtocol
+                {
+                    MaximumFrameLength = UnauthenticatedMaximumFrameLength
+                };
+                FramedPipeConnectionOptions connectionOptions = new FramedPipeConnectionOptions
+                {
+                    FrameReceiveTimeout = _Options.FrameReceiveTimeout
+                };
+                FramedPipeConnection connection = FramedPipeConnection.Create(networkStream, frameProtocol, connectionOptions);
                 OpenCifsServerHost host = _HostFactory();
                 host.RemoteEndPoint = peerEndPoint;
-                ConnectionContext context = new ConnectionContext(host, connection, connectionCancellation, peerEndPoint, localPort);
+                ConnectionContext context = new ConnectionContext(host, connection, connectionCancellation, peerEndPoint, localPort, frameProtocol);
                 connection.Start();
                 Task flushTask = FlushAsyncResponsesLoopAsync(context);
+                Task authenticationWatch = WatchAuthenticationAsync(context, _Options.UnauthenticatedConnectionTimeout);
 
                 try
                 {
@@ -276,6 +297,12 @@
                         try
                         {
                             requestPayload = await connection.ReadAsync(context.Token).ConfigureAwait(false);
+                        }
+                        catch (ChannelClosedException exception) when (exception.InnerException is TimeoutException)
+                        {
+                            // OpenCifsServerOptions.FrameReceiveTimeout: a frame started and did not finish in time.
+                            context.Fault(OpenCifsServerTelemetry.CloseReasonTimeout, null);
+                            break;
                         }
                         catch (ChannelClosedException)
                         {
@@ -323,6 +350,8 @@
                     catch (Exception exception) when (exception is not OutOfMemoryException)
                     {
                     }
+
+                    await authenticationWatch.ConfigureAwait(false);
 
                     string closeReason = context.CloseReason;
 
@@ -441,6 +470,13 @@
 
                         packetScope.BeginStage(OpenCifsServerTelemetry.StageDispatch);
                         responsePayload = await DispatchDecodedAsync(host, packet, packetScope, context.Token).ConfigureAwait(false);
+
+                        // Full-size frames are allowed from the first established session on, before its SESSION_SETUP
+                        // response is sent, so the client's next request is read with the larger limit.
+                        if (packet.IsSetup && host.HasAuthenticatedSession)
+                        {
+                            context.FrameProtocol.MaximumFrameLength = AuthenticatedMaximumFrameLength;
+                        }
                     }
 
                     if (responsePayload != null)
@@ -536,6 +572,32 @@
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 context.Fault(OpenCifsServerTelemetry.CloseReasonServerError, exception);
+            }
+        }
+
+        /// <summary>
+        /// OpenCifsServerOptions.UnauthenticatedConnectionTimeout: close a connection that has not completed a
+        /// SESSION_SETUP within the timeout of being accepted.
+        /// </summary>
+        private static async Task WatchAuthenticationAsync(ConnectionContext context, TimeSpan timeout)
+        {
+            if (timeout == Timeout.InfiniteTimeSpan)
+            {
+                return;
+            }
+
+            try
+            {
+                await Task.Delay(timeout, context.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (!context.Host.HasAuthenticatedSession)
+            {
+                context.Fault(OpenCifsServerTelemetry.CloseReasonTimeout, null);
             }
         }
 
@@ -929,6 +991,12 @@
             throw new OpenCifsServerConfigurationException("The configured bind address could not be resolved to an IP endpoint.");
         }
 
+        // 68 KiB ([MS-SMB2] 3.3.5.2) and a TRANSFORM_HEADER, rounded up.
+        private const int UnauthenticatedMaximumFrameLength = 70 * 1024;
+
+        // The largest READ or WRITE (1 MiB) with room for its headers and a compounded request.
+        private const int AuthenticatedMaximumFrameLength = (1024 * 1024) + (64 * 1024);
+
         private readonly object _ConnectionSync = new object();
         private readonly List<Task> _ConnectionTasks = new List<Task>();
         private readonly Action<Exception> _ExceptionHandler;
@@ -967,7 +1035,7 @@
         /// </summary>
         private sealed class ConnectionContext
         {
-            public ConnectionContext(OpenCifsServerHost host, FramedPipeConnection connection, CancellationTokenSource cancellation, IPEndPoint? peerEndPoint, int localPort)
+            public ConnectionContext(OpenCifsServerHost host, FramedPipeConnection connection, CancellationTokenSource cancellation, IPEndPoint? peerEndPoint, int localPort, DirectTcpFrameProtocol frameProtocol)
             {
                 Host = host;
                 Connection = connection;
@@ -975,9 +1043,12 @@
                 PeerEndPoint = peerEndPoint;
                 LocalPort = localPort;
                 Token = cancellation.Token;
+                FrameProtocol = frameProtocol;
             }
 
             public OpenCifsServerHost Host { get; }
+
+            public DirectTcpFrameProtocol FrameProtocol { get; }
 
             public FramedPipeConnection Connection { get; }
 
