@@ -58,7 +58,9 @@ namespace OpenCIFS.Hardening.Tests.Shared
             };
             configure?.Invoke(options);
             OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
-            builder.AddShare(ComplianceServer.ShareName, new OpenCifsServerInMemoryFileSystem(false));
+            // A small capacity, so a mutated SET_INFO or WRITE that asks for a huge file gets STATUS_DISK_FULL instead
+            // of an allocation the fuzzers' allocation check would flag.
+            builder.AddShare(ComplianceServer.ShareName, new OpenCifsServerInMemoryFileSystem(false, 32L * 1024L * 1024L));
             builder.AddSrvsvcShareEnumerationEndpoint();
             builder.AddAccount(new OpenCifsServerAccount(ComplianceServer.UserName, ComplianceServer.Password, ComplianceServer.UserDomain));
             OpenCifsDirectTcpServer server = builder.BuildDirectTcpServer(exception => exceptions.Enqueue(exception));

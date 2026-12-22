@@ -12,6 +12,8 @@ namespace OpenCIFS.Hardening.Tests.Shared
     /// </summary>
     internal sealed class HardeningWireSession : IAsyncDisposable
     {
+        private static int _Generation;
+
         private HardeningWireSession(ComplianceConnection connection, SmbDialect dialect, ulong sessionId, uint treeId, ComplianceCreateResponse directory, ComplianceCreateResponse file)
         {
             Connection = connection;
@@ -34,9 +36,34 @@ namespace OpenCIFS.Hardening.Tests.Shared
 
         internal ComplianceCreateResponse File { get; }
 
+        /// <summary>
+        /// <see cref="OpenAsync" /> for the fuzzers: a mutated SET_INFO may have changed the security descriptor of
+        /// the directory or file, or marked it delete-pending, so a setup that fails moves to a fresh directory.
+        /// </summary>
+        internal static async Task<HardeningWireSession> OpenResilientAsync(int port, SmbDialect dialect, string fileName, CancellationToken cancellationToken)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    ComplianceConnection connection = await HardeningWireFuzzer.ConnectAsync(port, cancellationToken).ConfigureAwait(false);
+                    return await OpenOnAsync(connection, dialect, Interlocked.CompareExchange(ref _Generation, 0, 0) == 0 ? "fuzz" : "fuzz" + _Generation, fileName, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (attempt < 8 && exception is not OperationCanceledException)
+                {
+                    Interlocked.Increment(ref _Generation);
+                }
+            }
+        }
+
         internal static async Task<HardeningWireSession> OpenAsync(int port, SmbDialect dialect, string fileName, CancellationToken cancellationToken)
         {
             ComplianceConnection connection = await ComplianceConnection.ConnectAsync(port, cancellationToken).ConfigureAwait(false);
+            return await OpenOnAsync(connection, dialect, "fuzz", fileName, cancellationToken).ConfigureAwait(false);
+        }
+
+        private static async Task<HardeningWireSession> OpenOnAsync(ComplianceConnection connection, SmbDialect dialect, string directoryName, string fileName, CancellationToken cancellationToken)
+        {
 
             try
             {
@@ -47,9 +74,9 @@ namespace OpenCIFS.Hardening.Tests.Shared
                 ComplianceMessage tree = await ComplianceSteps.TreeConnectAsync(connection, ComplianceServer.ShareName, cancellationToken).ConfigureAwait(false);
                 ComplianceAssert.Status(NtStatus.Success, tree, "Setup: TREE_CONNECT");
                 uint treeId = tree.Header.TreeId;
-                ComplianceMessage directory = await connection.ExchangeAsync(new ComplianceRequest(Smb2Command.Create, ComplianceRequests.Create("fuzz", ComplianceRequests.GenericRead, ComplianceRequests.ShareAll, ComplianceRequests.DispositionOpenIf, ComplianceRequests.OptionDirectoryFile, ComplianceRequests.AttributeDirectory)) { TreeId = treeId }, cancellationToken).ConfigureAwait(false);
+                ComplianceMessage directory = await connection.ExchangeAsync(new ComplianceRequest(Smb2Command.Create, ComplianceRequests.Create(directoryName, ComplianceRequests.GenericRead, ComplianceRequests.ShareAll, ComplianceRequests.DispositionOpenIf, ComplianceRequests.OptionDirectoryFile, ComplianceRequests.AttributeDirectory)) { TreeId = treeId }, cancellationToken).ConfigureAwait(false);
                 ComplianceAssert.Status(NtStatus.Success, directory, "Setup: CREATE directory");
-                ComplianceMessage file = await connection.ExchangeAsync(new ComplianceRequest(Smb2Command.Create, ComplianceRequests.Create("fuzz\\" + fileName, ComplianceRequests.GenericRead | ComplianceRequests.GenericWrite | ComplianceRequests.Delete, ComplianceRequests.ShareAll, ComplianceRequests.DispositionOpenIf, ComplianceRequests.OptionNonDirectoryFile)) { TreeId = treeId }, cancellationToken).ConfigureAwait(false);
+                ComplianceMessage file = await connection.ExchangeAsync(new ComplianceRequest(Smb2Command.Create, ComplianceRequests.Create(directoryName + "\\" + fileName, ComplianceRequests.GenericRead | ComplianceRequests.GenericWrite | ComplianceRequests.Delete, ComplianceRequests.ShareAll, ComplianceRequests.DispositionOpenIf, ComplianceRequests.OptionNonDirectoryFile)) { TreeId = treeId }, cancellationToken).ConfigureAwait(false);
                 ComplianceAssert.Status(NtStatus.Success, file, "Setup: CREATE file");
                 return new HardeningWireSession(connection, dialect, connection.CurrentSession!.SessionId, treeId, ComplianceCreateResponse.Parse(directory.Body), ComplianceCreateResponse.Parse(file.Body));
             }

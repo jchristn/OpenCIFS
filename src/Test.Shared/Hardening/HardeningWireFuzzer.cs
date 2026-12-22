@@ -118,6 +118,28 @@ namespace OpenCIFS.Hardening.Tests.Shared
         }
 
         /// <summary>
+        /// Open a fuzzing connection that closes with a reset, retrying for a while when the host has no free port.
+        /// </summary>
+        internal static async Task<ComplianceConnection> ConnectAsync(int port, CancellationToken token)
+        {
+            Stopwatch watch = Stopwatch.StartNew();
+
+            while (true)
+            {
+                try
+                {
+                    ComplianceConnection connection = await ComplianceConnection.ConnectAsync(port, token).ConfigureAwait(false);
+                    connection.UseAbortiveClose();
+                    return connection;
+                }
+                catch (SocketException) when (watch.Elapsed < TimeSpan.FromSeconds(60))
+                {
+                    await Task.Delay(100, token).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>
         /// Send an ECHO and read until its response arrives or the connection closes.
         /// </summary>
         internal static async Task<HardeningProbeOutcome> ProbeAsync(ComplianceConnection connection, CancellationToken token)

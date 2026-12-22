@@ -103,6 +103,15 @@ namespace OpenCIFS.Compliance.Tests.Shared
             }
         }
 
+        /// <summary>
+        /// Close with a reset instead of a FIN, so the client port does not enter TIME_WAIT: a test that opens tens of
+        /// thousands of connections in a short time would otherwise run out of ephemeral ports.
+        /// </summary>
+        internal void UseAbortiveClose()
+        {
+            _Client.LingerState = new LingerOption(true, 0);
+        }
+
         internal void AddSession(ComplianceSession session)
         {
             _Sessions[session.SessionId] = session;

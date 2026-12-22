@@ -70,7 +70,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
 
                 for (int iteration = 0; iteration < iterations; iteration++)
                 {
-                    await using ComplianceConnection connection = await ComplianceConnection.ConnectAsync(fuzzer.Server.Port, token).ConfigureAwait(false);
+                    await using ComplianceConnection connection = await HardeningWireFuzzer.ConnectAsync(fuzzer.Server.Port, token).ConfigureAwait(false);
                     byte[] body = seeds[random.Next(seeds.Length)];
                     byte[] message = Concat(new ComplianceHeader { Command = (ushort)Smb2Command.Negotiate, CreditCharge = 0, Credits = 1 }.ToBytes(), body);
                     byte[] mutated = random.Chance(80) ? HardeningMutator.Mutate(message, random, 64) : HardeningMutator.Mutate(message, random, 0);
@@ -85,7 +85,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
             {
                 for (int iteration = 0; iteration < iterations; iteration++)
                 {
-                    await using ComplianceConnection connection = await ComplianceConnection.ConnectAsync(fuzzer.Server.Port, token).ConfigureAwait(false);
+                    await using ComplianceConnection connection = await HardeningWireFuzzer.ConnectAsync(fuzzer.Server.Port, token).ConfigureAwait(false);
                     SmbDialect dialect = random.Chance(50) ? SmbDialect.Smb311 : SmbDialect.Smb21;
                     ComplianceMessage negotiate = await ComplianceSteps.NegotiateAsync(connection, dialect, token).ConfigureAwait(false);
                     ComplianceAssert.Status(NtStatus.Success, negotiate, "Setup: NEGOTIATE");
@@ -142,7 +142,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
                 {
                     for (int iteration = 0; iteration < iterations; iteration++)
                     {
-                        session ??= await HardeningWireSession.OpenAsync(fuzzer.Server.Port, dialect, "target.bin", token).ConfigureAwait(false);
+                        session ??= await HardeningWireSession.OpenResilientAsync(fuzzer.Server.Port, dialect, "target.bin", token).ConfigureAwait(false);
                         List<HardeningSeed> seeds = SeedsFor(session);
                         HardeningSeed seed = seeds[random.Next(seeds.Count)];
                         byte[] body = HardeningMutator.Mutate(seed.Body, random);
@@ -181,7 +181,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
                 {
                     for (int iteration = 0; iteration < iterations; iteration++)
                     {
-                        session ??= await HardeningWireSession.OpenAsync(fuzzer.Server.Port, random.Chance(50) ? SmbDialect.Smb311 : SmbDialect.Smb21, "headers.bin", token).ConfigureAwait(false);
+                        session ??= await HardeningWireSession.OpenResilientAsync(fuzzer.Server.Port, random.Chance(50) ? SmbDialect.Smb311 : SmbDialect.Smb21, "headers.bin", token).ConfigureAwait(false);
                         List<HardeningSeed> seeds = SeedsFor(session);
                         HardeningSeed seed = seeds[random.Next(seeds.Count)];
                         byte[] message = Concat(session.NextHeader(seed.Command), seed.Body);
@@ -216,7 +216,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
                 {
                     for (int iteration = 0; iteration < iterations; iteration++)
                     {
-                        session ??= await HardeningWireSession.OpenAsync(fuzzer.Server.Port, random.Chance(50) ? SmbDialect.Smb311 : SmbDialect.Smb21, "compound.bin", token).ConfigureAwait(false);
+                        session ??= await HardeningWireSession.OpenResilientAsync(fuzzer.Server.Port, random.Chance(50) ? SmbDialect.Smb311 : SmbDialect.Smb21, "compound.bin", token).ConfigureAwait(false);
                         List<HardeningSeed> seeds = SeedsFor(session);
                         int count = 2 + random.Next(random.Chance(10) ? 30 : 3);
                         bool related = random.Chance(50);
@@ -302,7 +302,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
 
                 for (int iteration = 0; iteration < iterations; iteration++)
                 {
-                    await using ComplianceConnection connection = await ComplianceConnection.ConnectAsync(fuzzer.Server.Port, token).ConfigureAwait(false);
+                    await using ComplianceConnection connection = await HardeningWireFuzzer.ConnectAsync(fuzzer.Server.Port, token).ConfigureAwait(false);
                     byte[] frame = new byte[4 + negotiate.Length];
                     frame[1] = (byte)(negotiate.Length >> 16);
                     frame[2] = (byte)(negotiate.Length >> 8);
@@ -319,7 +319,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
                         // A frame whose length runs past what was sent leaves the server waiting for the rest (the
                         // FrameReceiveTimeout limit covers that); closing the sending side ends it, and the quiescence
                         // check at the end proves the server released the connection.
-                        if (IsIncompleteFrame(mutated) || random.Chance(20))
+                        if (mutated.Length == 0 || IsIncompleteFrame(mutated) || random.Chance(20))
                         {
                             await connection.DisposeAsync().ConfigureAwait(false);
                             outcome = HardeningProbeOutcome.Disconnected;
@@ -367,7 +367,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
                 {
                     for (int iteration = 0; iteration < iterations; iteration++)
                     {
-                        session ??= await HardeningWireSession.OpenAsync(fuzzer.Server.Port, SmbDialect.Smb311, "transform.bin", token).ConfigureAwait(false);
+                        session ??= await HardeningWireSession.OpenResilientAsync(fuzzer.Server.Port, SmbDialect.Smb311, "transform.bin", token).ConfigureAwait(false);
                         ComplianceSession keys = session.Connection.CurrentSession!;
                         List<HardeningSeed> seeds = SeedsFor(session);
                         HardeningSeed seed = seeds[random.Next(seeds.Count)];
@@ -401,7 +401,8 @@ namespace OpenCIFS.Hardening.Tests.Shared
                         else if (choice == 4)
                         {
                             // Encrypted plaintext that is itself malformed (a valid tag over a bad message).
-                            payload = Smb3MessageTransform.EncryptPacket(HardeningMutator.Mutate(plain, random), session.SessionId, keys.ClientToServerKey!, keys.Cipher);
+                            byte[] mutatedPlain = HardeningMutator.Mutate(plain, random);
+                            payload = Smb3MessageTransform.EncryptPacket(mutatedPlain.Length == 0 ? new byte[1] : mutatedPlain, session.SessionId, keys.ClientToServerKey!, keys.Cipher);
                         }
                         else
                         {
