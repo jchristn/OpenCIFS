@@ -372,7 +372,7 @@ namespace OpenCIFS.TestServer
                         " share=" +
                         context.ShareName +
                         " path=" +
-                        context.FullPath);
+                        context.Path);
                     return null;
                 },
                 QueryDirectoryCallback = context =>
@@ -383,7 +383,7 @@ namespace OpenCIFS.TestServer
                         " share=" +
                         context.ShareName +
                         " path=" +
-                        context.FullPath);
+                        context.Path);
                     return null;
                 },
                 SetInfoCallback = context =>
@@ -394,7 +394,7 @@ namespace OpenCIFS.TestServer
                         " share=" +
                         context.ShareName +
                         " path=" +
-                        context.FullPath +
+                        context.Path +
                         " class=" +
                         context.Request.FileInfoClass);
                     return null;

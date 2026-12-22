@@ -194,18 +194,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                     ShareName = "legacy",
                                     SharePath = legacyPath
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = publicPath,
-                                    CreateRootIfMissing = true
-                                });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "archive",
-                                    RootPath = archivePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(publicPath, true)));
+                                builder.AddShare(new OpenCifsServerShare("archive", new OpenCifsServerLocalFileSystem(archivePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",
@@ -338,21 +328,11 @@ namespace OpenCIFS.Server.Tests.Shared
                                 {
                                     ServerName = "LAB-SERVER"
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = firstSharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(firstSharePath, true)));
 
                                 try
                                 {
-                                    builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                    {
-                                        ShareName = "PUBLIC",
-                                        RootPath = secondSharePath,
-                                        CreateRootIfMissing = true
-                                    });
+                                    builder.AddShare(new OpenCifsServerShare("PUBLIC", new OpenCifsServerLocalFileSystem(secondSharePath, true)));
                                 }
                                 catch (OpenCifsServerConfigurationException)
                                 {
@@ -393,18 +373,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                 {
                                     ServerName = "LAB-SERVER"
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "blocked",
-                                    RootPath = blockedSharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(sharePath, true)));
+                                builder.AddShare(new OpenCifsServerShare("blocked", new OpenCifsServerLocalFileSystem(blockedSharePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",
@@ -502,12 +472,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 {
                                     ServerName = "LAB-SERVER"
                                 });
-                                rejectingBuilder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                rejectingBuilder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(sharePath, true)));
                                 rejectingBuilder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",

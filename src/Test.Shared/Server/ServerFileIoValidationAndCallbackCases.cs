@@ -216,7 +216,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         CreateCallback = context =>
                                         {
                                             createCallbackCount++;
-                                            lastCreatePath = context.FullPath;
+                                            lastCreatePath = context.Path;
 
                                             if (context.Request.Name.StartsWith("blocked", StringComparison.OrdinalIgnoreCase))
                                             {
@@ -256,7 +256,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(NtStatus.AccessDenied, blockedCreateResult.Status, "Expected the create callback to reject blocked paths.");
 
                                 TestAssertions.Equal(2, createCallbackCount, "Expected the create callback to run for both allowed and blocked requests.");
-                                TestAssertions.Equal(Path.Combine(sharePath, "blocked.txt"), lastCreatePath, "Expected the create callback to observe the resolved blocked path.");
+                                TestAssertions.Equal("blocked.txt", lastCreatePath, "Expected the create callback to observe the share-relative blocked path.");
                                 TestAssertions.True(File.Exists(Path.Combine(sharePath, "allowed.txt")), "Expected the allowed create path to reach the backing share.");
                                 TestAssertions.False(File.Exists(Path.Combine(sharePath, "blocked.txt")), "Expected blocked create requests to leave no backing file.");
                             }

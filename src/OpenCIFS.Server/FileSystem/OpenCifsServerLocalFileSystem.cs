@@ -40,7 +40,11 @@ namespace OpenCIFS.Server
         /// </param>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="rootPath" /> is null or whitespace.</exception>
         /// <exception cref="ArgumentException">Thrown when <paramref name="rootPath" /> cannot be resolved.</exception>
-        /// <exception cref="DirectoryNotFoundException">Thrown when the root does not exist and <paramref name="createRootIfMissing" /> is false.</exception>
+        /// <remarks>
+        /// When the root does not exist and <paramref name="createRootIfMissing" /> is false, construction succeeds and
+        /// every operation fails as the missing directory dictates (for example STATUS_OBJECT_PATH_NOT_FOUND), so a share
+        /// can be registered before its storage is mounted.
+        /// </remarks>
         public OpenCifsServerLocalFileSystem(string rootPath, bool createRootIfMissing = true, bool? isCaseSensitive = null)
         {
             if (string.IsNullOrWhiteSpace(rootPath))
@@ -62,10 +66,6 @@ namespace OpenCIFS.Server
             if (createRootIfMissing)
             {
                 Directory.CreateDirectory(RootPath);
-            }
-            else if (!Directory.Exists(RootPath))
-            {
-                throw new DirectoryNotFoundException("The share root directory does not exist: " + RootPath);
             }
 
             _Capabilities = new OpenCifsFileSystemCapabilities

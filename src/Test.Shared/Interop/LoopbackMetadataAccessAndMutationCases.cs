@@ -64,7 +64,13 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(attributeOnlyOpen.PersistentFileId, attributeOnlyOpen.VolatileFileId, FileInformationClass.InternalInformation));
                                 FileInternalInformation internalInformation = FileInternalInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(attributeOnlyOpen.PersistentFileId, attributeOnlyOpen.VolatileFileId, internalInformationQueryResult.Status, internalInformationQueryResult.Response));
-                                TestAssertions.Equal(attributeOnlyOpen.PersistentFileId, internalInformation.IndexNumber, "Unexpected loopback FILE_INTERNAL_INFORMATION index number for the metadata-only reopen.");
+                                OpenCifsServerOperationResult<Smb2QueryInfoResponse> exclusiveInternalInformationQueryResult = server.HandleQueryInfo(
+                                    client.SessionId!.Value,
+                                    treeId,
+                                    client.CreateQueryInfoRequest(exclusiveOpen.PersistentFileId, exclusiveOpen.VolatileFileId, FileInformationClass.InternalInformation));
+                                FileInternalInformation exclusiveInternalInformation = FileInternalInformation.ReadFrom(
+                                    client.ApplyQueryInfoResult(exclusiveOpen.PersistentFileId, exclusiveOpen.VolatileFileId, exclusiveInternalInformationQueryResult.Status, exclusiveInternalInformationQueryResult.Response));
+                                TestAssertions.Equal(exclusiveInternalInformation.IndexNumber, internalInformation.IndexNumber, "Expected FILE_INTERNAL_INFORMATION to report the same file reference for every open of the file ([MS-FSCC] 2.4.26).");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> dataReadOpenResult = server.HandleCreate(
                                     client.SessionId!.Value,
@@ -224,7 +230,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(openState.PersistentFileId, openState.VolatileFileId, FileInformationClass.InternalInformation));
                                 FileInternalInformation internalInformation = FileInternalInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, internalInformationQueryResult.Status, internalInformationQueryResult.Response));
-                                TestAssertions.Equal(openState.PersistentFileId, internalInformation.IndexNumber, "Unexpected loopback FILE_INTERNAL_INFORMATION index number.");
+                                TestAssertions.True(internalInformation.IndexNumber != 0UL, "Expected FILE_INTERNAL_INFORMATION to report a non-zero file reference ([MS-FSCC] 2.4.26).");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> allInformationQueryResult = server.HandleQueryInfo(
                                     client.SessionId!.Value,

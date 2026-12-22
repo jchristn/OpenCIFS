@@ -138,12 +138,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     MaximumDialect = SmbDialect.Smb302,
                                     RequireEncryptionForSmb3 = true
                                 });
-                                host.RegisterShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = TestEnvironmentDefaults.DefaultShareName,
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                host.RegisterShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
                                 host.RegisterAccount(new OpenCifsServerAccount
                                 {
                                     UserName = TestEnvironmentDefaults.DefaultUserName,

@@ -19,12 +19,15 @@ namespace OpenCIFS.Server
     /// <summary>
         /// In-memory server host for the currently implemented SMB 3.0.2-or-earlier negotiate, session, tree, and file-I/O slices.
     /// </summary>
-    public sealed class OpenCifsServerHost
+    public sealed partial class OpenCifsServerHost
     {
         private const int Smb2HeaderSignatureOffset = 48;
         private const int Smb2HeaderSignatureLength = 16;
         private const uint GenericRead = 0x80000000U;
         private const uint GenericWrite = 0x40000000U;
+        private const uint GenericExecute = 0x20000000U;
+        private const uint GenericAll = 0x10000000U;
+        private const uint MaximumAllowed = 0x02000000U;
         private const uint DeleteAccess = 0x00010000U;
         private const uint FileReadData = 0x00000001U;
         private const uint FileWriteData = 0x00000002U;
@@ -39,13 +42,8 @@ namespace OpenCIFS.Server
         private const ulong WildcardIoctlFileId = UInt64.MaxValue;
         private const ulong StickyDisableFileTimeDirective = UInt64.MaxValue;
         private const ulong StickyEnableFileTimeDirective = UInt64.MaxValue - 1;
-        private const uint FileSystemBytesPerSector = 512;
-        private const uint FileSystemSectorsPerAllocationUnit = 8;
-        private const int FileSystemMaximumComponentNameLength = 255;
-        private const string DefaultFileSystemName = "NTFS";
         private const uint DefaultDurableHandleTimeoutMs = 300000;
         private const string IpcShareName = "IPC$";
-        private const string NamedPipePseudoRootPath = "[named-pipes]";
 
         private readonly Dictionary<string, OpenCifsServerAccount> _Accounts = new Dictionary<string, OpenCifsServerAccount>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<ulong> _AvailableMessageIds = new HashSet<ulong>();
@@ -59,8 +57,6 @@ namespace OpenCIFS.Server
         private readonly Dictionary<ulong, ServerSessionRecord> _Sessions = new Dictionary<ulong, ServerSessionRecord>();
         private readonly Dictionary<ulong, byte[]> _RetainedResponseSigningKeys = new Dictionary<ulong, byte[]>();
         private readonly Dictionary<ulong, byte[]> _RetainedResponseEncryptionKeys = new Dictionary<ulong, byte[]>();
-        private readonly Dictionary<string, ulong> _DeclaredAllocationSizes = new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, TrackedFileTimestamps> _TrackedFileTimestamps;
         private readonly OpenCifsServerSharedState _SharedState;
         private readonly SemaphoreSlim _AsyncResponseSignal = new SemaphoreSlim(0);
         private readonly ulong _ServerStartTime;
@@ -92,9 +88,6 @@ namespace OpenCIFS.Server
             Options.Validate();
             _SharedState = sharedState ?? new OpenCifsServerSharedState();
 
-            // Timestamps are tracked server-wide, not per connection: every connection (and every client) must observe
-            // the same creation, access, write, and change times for a path.
-            _TrackedFileTimestamps = _SharedState.TrackedFileTimestamps;
             ServerGuid = Guid.NewGuid();
             _ServerStartTime = ToFileTimeUtc(DateTimeOffset.UtcNow);
             _AvailableMessageIds.Add(0);
@@ -125,7 +118,7 @@ namespace OpenCIFS.Server
 
         internal Guid HostId => _HostId;
 
-        // Telemetry gauge sources. Callers must hold SyncRoot, except for the concurrent async-response queue.
+        // Telemetry gauge sources. Callers must hold DispatchGate, except for the concurrent async-response queue.
         internal long TelemetrySessionCount
         {
             get
@@ -180,129 +173,6 @@ namespace OpenCIFS.Server
             }
         }
 
-        internal IEnumerable<global::OpenCIFS.Server.PendingChangeNotifySubscription> EnumeratePendingChangeNotifySubscriptions()
-        {
-            foreach (PendingChangeNotifySubscription subscription in _PendingChangeNotifySubscriptions.Values)
-            {
-                yield return new global::OpenCIFS.Server.PendingChangeNotifySubscription
-                {
-                    SequenceId = subscription.SequenceId,
-                    MessageId = subscription.MessageId,
-                    SessionId = subscription.SessionId,
-                    TreeId = subscription.TreeId,
-                    PersistentFileId = subscription.PersistentFileId,
-                    VolatileFileId = subscription.VolatileFileId,
-                    DirectoryFullPath = subscription.DirectoryFullPath,
-                    WatchTree = subscription.WatchTree,
-                    CompletionFilter = subscription.CompletionFilter,
-                    OutputBufferLength = subscription.OutputBufferLength
-                };
-            }
-        }
-
-        internal IEnumerable<global::OpenCIFS.Server.ServerOpenRecord> EnumerateOpenRecords()
-        {
-            foreach (ServerSessionRecord sessionRecord in _Sessions.Values)
-            {
-                foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
-                {
-                    global::OpenCIFS.Server.ServerOpenRecord mappedOpenRecord = new global::OpenCIFS.Server.ServerOpenRecord
-                    {
-                        OwnerHost = openRecord.OwnerHost,
-                        SessionId = openRecord.SessionId,
-                        TreeId = openRecord.TreeId,
-                        ShareName = openRecord.ShareName,
-                        ShareRootPath = openRecord.ShareRootPath,
-                        Backend = openRecord.Backend,
-                        FullPath = openRecord.FullPath,
-                        DesiredAccess = openRecord.DesiredAccess,
-                        ShareAccess = openRecord.ShareAccess,
-                        CanRead = openRecord.CanRead,
-                        CanWrite = openRecord.CanWrite,
-                        CanReadData = openRecord.CanReadData,
-                        CanWriteData = openRecord.CanWriteData,
-                        CanDelete = openRecord.CanDelete,
-                        IsDirectory = openRecord.IsDirectory,
-                        IsNamedPipeEndpoint = openRecord.IsNamedPipeEndpoint,
-                        NamedPipeEndpoint = openRecord.NamedPipeEndpoint,
-                        GrantedOplockLevel = openRecord.GrantedOplockLevel,
-                        PendingOplockBreakLevel = openRecord.PendingOplockBreakLevel,
-                        IsOplockBreakInProgress = openRecord.IsOplockBreakInProgress,
-                        LeaseRecord = openRecord.LeaseRecord,
-                        DirectoryEnumerationPattern = openRecord.DirectoryEnumerationPattern,
-                        DirectoryEnumerationIndex = openRecord.DirectoryEnumerationIndex,
-                        Stream = openRecord.Stream,
-                        State = openRecord.State,
-                        SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
-                        SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
-                        SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates
-                    };
-
-                    for (int index = 0; index < openRecord.Locks.Count; index++)
-                    {
-                        mappedOpenRecord.Locks.Add(
-                            new global::OpenCIFS.Server.ServerByteRangeLock
-                            {
-                                OwnerVolatileFileId = openRecord.Locks[index].OwnerVolatileFileId,
-                                Offset = openRecord.Locks[index].Offset,
-                                Length = openRecord.Locks[index].Length,
-                                IsShared = openRecord.Locks[index].IsShared
-                            });
-                    }
-
-                    yield return mappedOpenRecord;
-                }
-            }
-        }
-
-        internal void TryQueuePublishedChangeNotifyResponse(
-            global::OpenCIFS.Server.PendingChangeNotifySubscription subscription,
-            IReadOnlyList<global::OpenCIFS.Server.ChangeNotifyEvent> events)
-        {
-            if (subscription == null)
-            {
-                throw new ArgumentNullException(nameof(subscription), "Subscription cannot be null.");
-            }
-
-            if (events == null)
-            {
-                throw new ArgumentNullException(nameof(events), "Events cannot be null.");
-            }
-
-            PendingChangeNotifySubscription mappedSubscription = new PendingChangeNotifySubscription
-            {
-                SequenceId = subscription.SequenceId,
-                MessageId = subscription.MessageId,
-                SessionId = subscription.SessionId,
-                TreeId = subscription.TreeId,
-                PersistentFileId = subscription.PersistentFileId,
-                VolatileFileId = subscription.VolatileFileId,
-                DirectoryFullPath = subscription.DirectoryFullPath,
-                WatchTree = subscription.WatchTree,
-                CompletionFilter = subscription.CompletionFilter,
-                OutputBufferLength = subscription.OutputBufferLength
-            };
-            ChangeNotifyEvent[] mappedEvents = new ChangeNotifyEvent[events.Count];
-
-            for (int index = 0; index < events.Count; index++)
-            {
-                mappedEvents[index] = new ChangeNotifyEvent
-                {
-                    FullPath = events[index].FullPath,
-                    Action = events[index].Action,
-                    Filter = events[index].Filter
-                };
-            }
-
-            TryQueueChangeNotifyResponse(
-                new PendingChangeNotifyDispatchTarget
-                {
-                    OwnerHost = this,
-                    Subscription = mappedSubscription
-                },
-                mappedEvents);
-        }
-
         /// <summary>
         /// Register an in-memory account for the current host instance.
         /// </summary>
@@ -321,36 +191,6 @@ namespace OpenCIFS.Server
                 Password = account.Password
             };
             _Accounts[GetAccountKey(clonedAccount.UserName, clonedAccount.UserDomain)] = clonedAccount;
-        }
-
-        /// <summary>
-        /// Register a share backend for the current host instance.
-        /// </summary>
-        /// <param name="share">Share definition.</param>
-        public void RegisterShare(OpenCifsServerShareBackend share)
-        {
-            if (share == null)
-            {
-                throw new ArgumentNullException(nameof(share), "Share cannot be null.");
-            }
-
-            RegisteredShareRecord shareRecord = NormalizeRegisteredShare(share);
-
-            if (_RegisteredShares.ContainsKey(shareRecord.ShareName))
-            {
-                throw new OpenCifsServerConfigurationException("A filesystem-backed share with the same name is already registered.");
-            }
-
-            _RegisteredShares.Add(shareRecord.ShareName, shareRecord);
-        }
-
-        /// <summary>
-        /// Register a local filesystem-backed share for the current host instance.
-        /// </summary>
-        /// <param name="share">Share definition.</param>
-        public void RegisterShare(OpenCifsServerFileSystemShare share)
-        {
-            RegisterShare((OpenCifsServerShareBackend)share);
         }
 
         /// <summary>
@@ -404,56 +244,6 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Get immutable snapshots for the shares exposed by this host.
-        /// </summary>
-        /// <returns>Available share snapshots.</returns>
-        public IReadOnlyList<OpenCifsServerShareInfo> GetAvailableShares()
-        {
-            bool exposeIpcShare = ShouldExposeIpcShare();
-
-            if (_RegisteredShares.Count == 0)
-            {
-                List<OpenCifsServerShareInfo> implicitShareInfos = new List<OpenCifsServerShareInfo>
-                {
-                    CreateImplicitOptionsShareInfo(Options)
-                };
-
-                if (exposeIpcShare)
-                {
-                    implicitShareInfos.Add(CreateIpcShareInfo());
-                }
-
-                return implicitShareInfos;
-            }
-
-            OpenCifsServerShareInfo[] configuredShareInfos = new OpenCifsServerShareInfo[_RegisteredShares.Count + (exposeIpcShare ? 1 : 0)];
-            int shareIndex = 0;
-
-            foreach (RegisteredShareRecord shareRecord in _RegisteredShares.Values)
-            {
-                configuredShareInfos[shareIndex++] = CreateShareInfo(
-                    shareRecord.ShareName,
-                    shareRecord.RootPath,
-                    shareRecord.Backend.CreateRootIfMissing,
-                    shareRecord.Backend.GetType().Name,
-                    isImplicitOptionsShare: false,
-                    shareRecord.Backend.Capabilities);
-            }
-
-            if (exposeIpcShare)
-            {
-                configuredShareInfos[shareIndex] = CreateIpcShareInfo();
-            }
-
-            return configuredShareInfos;
-        }
-
-        private bool ShouldExposeIpcShare()
-        {
-            return _NamedPipeEndpoints.Count != 0 || HasAnyDfsReferrals();
-        }
-
-        /// <summary>
         /// Try to dequeue a final asynchronous SMB2 response emitted by a pending async request.
         /// </summary>
         /// <param name="response">Dequeued response when one is available.</param>
@@ -478,35 +268,29 @@ namespace OpenCIFS.Server
             return _AsyncResponseSignal.WaitAsync(cancellationToken);
         }
 
-        internal object SyncRoot
+        internal OpenCifsServerSharedState SharedState
         {
             get
             {
-                return _SharedState.SyncRoot;
+                return _SharedState;
+            }
+        }
+
+        /// <summary>
+        /// Server-wide dispatch gate. The direct-TCP listener holds it while one request runs, so requests from every
+        /// connection of a server execute one at a time, as they did under the former monitor lock.
+        /// </summary>
+        internal SemaphoreSlim DispatchGate
+        {
+            get
+            {
+                return _SharedState.DispatchGate;
             }
         }
 
         internal void UnregisterFromSharedState()
         {
             _SharedState.UnregisterHost(this);
-        }
-
-        internal void HandleTransportDisconnect()
-        {
-            List<ServerSessionRecord> sessionRecords = new List<ServerSessionRecord>(_Sessions.Values);
-
-            for (int index = 0; index < sessionRecords.Count; index++)
-            {
-                CleanupDisconnectedSessionRecord(sessionRecords[index]);
-            }
-
-            _Sessions.Clear();
-            _PendingRequests.Clear();
-            _PendingChangeNotifySubscriptions.Clear();
-
-            while (_ReadyAsyncResponses.TryDequeue(out _))
-            {
-            }
         }
 
         private void EnqueueAsyncResponse(OpenCifsServerAsyncResponse response, string telemetryKind)
@@ -519,83 +303,6 @@ namespace OpenCIFS.Server
             OpenCifsServerTelemetry.MarkQueued(response, telemetryKind);
             _ReadyAsyncResponses.Enqueue(response);
             _AsyncResponseSignal.Release();
-        }
-
-        private void CleanupDisconnectedSessionRecord(ServerSessionRecord sessionRecord)
-        {
-            List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
-
-            for (int index = 0; index < volatileFileIds.Count; index++)
-            {
-                ulong volatileFileId = volatileFileIds[index];
-
-                if (sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord) &&
-                    openRecord != null &&
-                    CanDetachDurableOpen(openRecord))
-                {
-                    DetachDurableOpenRecord(sessionRecord, volatileFileId, openRecord);
-                    continue;
-                }
-
-                CloseOpenRecord(sessionRecord, volatileFileId);
-            }
-
-            foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
-            {
-                treeRecord.State.Dispose();
-            }
-
-            sessionRecord.Trees.Clear();
-            sessionRecord.State.Dispose();
-        }
-
-        private void DetachDurableOpenRecord(ServerSessionRecord sessionRecord, ulong volatileFileId, ServerOpenRecord openRecord)
-        {
-            OpenCifsServerDurableOpenRecord durableOpenRecord = new OpenCifsServerDurableOpenRecord
-            {
-                PersistentFileId = openRecord.State.PersistentFileId,
-                UsesDurableHandleV2 = openRecord.State.UsesDurableHandleV2,
-                DurableCreateGuid = openRecord.State.DurableCreateGuid,
-                DurableTimeoutMs = openRecord.State.DurableTimeoutMs,
-                IsPersistent = openRecord.State.IsPersistent,
-                DurableOwnerUserName = sessionRecord.UserName,
-                DurableOwnerUserDomain = sessionRecord.UserDomain,
-                ShareName = openRecord.ShareName,
-                ShareRootPath = openRecord.ShareRootPath,
-                Backend = openRecord.Backend,
-                FullPath = openRecord.FullPath,
-                RelativePath = openRecord.State.Path,
-                DesiredAccess = openRecord.DesiredAccess,
-                ShareAccess = openRecord.ShareAccess,
-                CanRead = openRecord.CanRead,
-                CanWrite = openRecord.CanWrite,
-                CanReadData = openRecord.CanReadData,
-                CanWriteData = openRecord.CanWriteData,
-                CanDelete = openRecord.CanDelete,
-                GrantedOplockLevel = openRecord.GrantedOplockLevel,
-                LeaseRecord = openRecord.LeaseRecord,
-                IsDeletePending = openRecord.State.IsDeletePending,
-                SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
-                SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
-                SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates,
-                Stream = openRecord.Stream
-            };
-
-            for (int index = 0; index < openRecord.Locks.Count; index++)
-            {
-                ServerByteRangeLock byteRangeLock = openRecord.Locks[index];
-                durableOpenRecord.Locks.Add(new OpenCifsServerDetachedByteRangeLock
-                {
-                    Offset = byteRangeLock.Offset,
-                    Length = byteRangeLock.Length,
-                    IsShared = byteRangeLock.IsShared
-                });
-            }
-
-            openRecord.Stream = null;
-            openRecord.State.Dispose();
-            sessionRecord.Opens.Remove(volatileFileId);
-            _SharedState.PutDetachedDurableOpen(durableOpenRecord);
         }
 
         private static bool CanDetachDurableOpen(ServerOpenRecord openRecord)
@@ -1040,6 +747,7 @@ namespace OpenCIFS.Server
                 PersistentFileId = request.PersistentFileId,
                 VolatileFileId = request.VolatileFileId,
                 DirectoryFullPath = openRecord.FullPath,
+                IsCaseSensitive = openRecord.FileSystem?.Capabilities.IsCaseSensitive ?? false,
                 WatchTree = (request.Flags & Smb2ChangeNotifyFlags.WatchTree) != 0,
                 CompletionFilter = request.CompletionFilter,
                 OutputBufferLength = request.OutputBufferLength
@@ -1055,11 +763,14 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 compounded request packet for the currently implemented unrelated-command slice.
+        /// Handle an SMB2 request packet, single or compounded ([MS-SMB2] 3.3.5.2.7). Not thread-safe: callers serialize
+        /// requests, as the direct-TCP listener does with its server-wide dispatch gate.
         /// </summary>
-        /// <param name="requestPacket">Compounded request packet.</param>
-        /// <returns>Compounded response packet.</returns>
-        public Smb2CompoundPacket HandleCompoundRequestPacket(Smb2CompoundPacket requestPacket)
+        /// <param name="requestPacket">Request packet.</param>
+        /// <param name="cancellationToken">Cancellation token passed to share file systems.</param>
+        /// <returns>Response packet.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="requestPacket" /> is null.</exception>
+        public async Task<Smb2CompoundPacket> HandleCompoundRequestPacketAsync(Smb2CompoundPacket requestPacket, CancellationToken cancellationToken = default)
         {
             if (requestPacket == null)
             {
@@ -1096,7 +807,7 @@ namespace OpenCIFS.Server
             if (anyRelatedEntries)
             {
                 WriteDiagnostic("Dispatching related compounded request packet.");
-                return HandleRelatedCompoundRequestPacket(requestPacket);
+                return await HandleRelatedCompoundRequestPacketAsync(requestPacket, cancellationToken).ConfigureAwait(false);
             }
 
             List<Smb2CompoundPacketEntry> responseEntries = new List<Smb2CompoundPacketEntry>(requestPacket.Entries.Count);
@@ -1131,7 +842,7 @@ namespace OpenCIFS.Server
                     effectiveHeader.SessionId = compoundedSessionId;
                 }
 
-                Smb2CompoundPacketEntry responseEntry = HandleCompoundRequestEntry(new Smb2CompoundPacketEntry(effectiveHeader, requestEntry.Payload));
+                Smb2CompoundPacketEntry responseEntry = await HandleCompoundRequestEntryAsync(new Smb2CompoundPacketEntry(effectiveHeader, requestEntry.Payload), cancellationToken).ConfigureAwait(false);
                 WriteDiagnostic(
                     "Completed request entry " +
                     (index + 1).ToString() +
@@ -1463,39 +1174,6 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 logoff request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="request">Logoff request body.</param>
-        /// <returns>Operation result.</returns>
-        public OpenCifsServerOperationResult<Smb2LogoffResponse> HandleLogoff(ulong sessionId, Smb2LogoffRequest request)
-        {
-            Smb2LogoffRequestValidator.Validate(request);
-
-            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
-            {
-                return new OpenCifsServerOperationResult<Smb2LogoffResponse>
-                {
-                    Status = NtStatus.AccessDenied,
-                    Response = new Smb2LogoffResponse()
-                };
-            }
-
-            RetainResponseSigningKey(sessionId, sessionRecord);
-            RetainResponseEncryptionKey(sessionId, sessionRecord);
-            CleanupSessionRecord(sessionRecord);
-            _Sessions.Remove(sessionId);
-
-            Smb2LogoffResponse response = new Smb2LogoffResponse();
-            Smb2LogoffResponseValidator.Validate(response);
-            return new OpenCifsServerOperationResult<Smb2LogoffResponse>
-            {
-                Status = NtStatus.Success,
-                Response = response
-            };
-        }
-
-        /// <summary>
         /// Handle an SMB2 echo request.
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
@@ -1512,970 +1190,6 @@ namespace OpenCIFS.Server
 
             Smb2EchoResponse response = new Smb2EchoResponse();
             Smb2EchoResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        /// <summary>
-        /// Handle an SMB2 tree-connect request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="request">Tree-connect request body.</param>
-        /// <returns>Tree-connect result.</returns>
-        public OpenCifsServerTreeConnectResult HandleTreeConnect(ulong sessionId, Smb2TreeConnectRequest request)
-        {
-            Smb2TreeConnectRequestValidator.Validate(request);
-            WriteDiagnostic("Tree connect request received for session " + sessionId + " and path '" + request.Path + "'.");
-
-            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
-            {
-                WriteDiagnostic("Tree connect denied because session " + sessionId + " is not authenticated.");
-                return new OpenCifsServerTreeConnectResult
-                {
-                    Status = NtStatus.AccessDenied,
-                    TreeId = 0,
-                    Response = new Smb2TreeConnectResponse()
-                };
-            }
-
-            string shareName = ExtractShareName(request.Path);
-
-            if (!TryGetEffectiveShare(shareName, out RegisteredShareRecord? shareRecord) || shareRecord == null)
-            {
-                WriteDiagnostic("Tree connect could not resolve share '" + shareName + "'.");
-                return new OpenCifsServerTreeConnectResult
-                {
-                    Status = NtStatus.ObjectNameNotFound,
-                    TreeId = 0,
-                    Response = new Smb2TreeConnectResponse()
-                };
-            }
-
-            if (Options.RequestCallbacks?.TreeConnectCallback != null)
-            {
-                NtStatus? callbackStatus = Options.RequestCallbacks.TreeConnectCallback(new OpenCifsServerTreeConnectContext
-                {
-                    SessionId = sessionId,
-                    ShareName = shareRecord.ShareName,
-                    ShareRootPath = shareRecord.RootPath,
-                    Request = request
-                });
-
-                if (callbackStatus.HasValue && callbackStatus.Value != NtStatus.Success)
-                {
-                    WriteDiagnostic("Tree connect callback rejected share '" + shareRecord.ShareName + "' with status " + callbackStatus.Value + ".");
-                    return new OpenCifsServerTreeConnectResult
-                    {
-                        Status = callbackStatus.Value,
-                        TreeId = 0,
-                        Response = new Smb2TreeConnectResponse()
-                    };
-                }
-            }
-
-            uint treeId = _NextTreeId++;
-            ServerTreeRecord treeRecord = new ServerTreeRecord
-            {
-                ShareName = shareRecord.ShareName,
-                ShareRootPath = shareRecord.RootPath,
-                Backend = shareRecord.Backend,
-                IsNamedPipeShare = shareRecord.IsNamedPipeShare
-            };
-            Smb2ShareFlags shareFlags = GetShareFlags(shareRecord.ShareName, shareRecord.IsNamedPipeShare);
-            treeRecord.State.Connect(treeId, shareRecord.ShareName, shareFlags);
-            sessionRecord.Trees[treeId] = treeRecord;
-
-            Smb2TreeConnectResponse response = new Smb2TreeConnectResponse
-            {
-                ShareType = shareRecord.IsNamedPipeShare ? Smb2ShareType.Pipe : Smb2ShareType.Disk,
-                ShareFlags = (uint)shareFlags,
-                Capabilities = 0,
-                MaximalAccess = 0x001F01FF
-            };
-            Smb2TreeConnectResponseValidator.Validate(response);
-            WriteDiagnostic("Tree connect accepted session " + sessionId + " for share '" + shareRecord.ShareName + "' with tree id " + treeId + ".");
-            return new OpenCifsServerTreeConnectResult
-            {
-                Status = NtStatus.Success,
-                TreeId = treeId,
-                Response = response
-            };
-        }
-
-        /// <summary>
-        /// Handle an SMB2 create request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Create request body.</param>
-        /// <returns>Create result.</returns>
-        public OpenCifsServerOperationResult<Smb2CreateResponse> HandleCreate(ulong sessionId, uint treeId, Smb2CreateRequest request)
-        {
-            Smb2CreateRequestValidator.Validate(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord, out ServerTreeRecord? treeRecord) || sessionRecord == null || treeRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
-            }
-
-            if (TryMatchDfsReferral(treeRecord.ShareName, request.Name, out _, out _))
-            {
-                return CreateOperationResult(NtStatus.PathNotCovered, new Smb2CreateResponse());
-            }
-
-            Smb2CreateContext[] createContexts;
-
-            try
-            {
-                createContexts = Smb2CreateContextCodec.Decode(request.CreateContexts);
-            }
-            catch (ProtocolEncodingException)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
-
-            bool durableHandleRequested = false;
-            Smb2DurableHandleRequestV2Context? durableHandleRequestV2Context = null;
-            Smb2DurableHandleReconnectContext? durableHandleReconnectContext = null;
-            Smb2DurableHandleReconnectV2Context? durableHandleReconnectV2Context = null;
-            Smb2CreateRequestLeaseContext? leaseRequestContext = null;
-
-            for (int index = 0; index < createContexts.Length; index++)
-            {
-                Smb2CreateContext createContext = createContexts[index];
-
-                if (Smb2DurableHandleRequestContext.IsMatch(createContext))
-                {
-                    durableHandleRequested = true;
-                    continue;
-                }
-
-                if (Smb2DurableHandleReconnectContext.IsMatch(createContext))
-                {
-                    durableHandleReconnectContext = Smb2DurableHandleReconnectContext.ReadFrom(createContext);
-                    continue;
-                }
-
-                if (Smb2DurableHandleRequestV2Context.IsMatch(createContext))
-                {
-                    durableHandleRequested = true;
-                    durableHandleRequestV2Context = Smb2DurableHandleRequestV2Context.ReadFrom(createContext);
-                    continue;
-                }
-
-                if (Smb2DurableHandleReconnectV2Context.IsMatch(createContext))
-                {
-                    durableHandleReconnectV2Context = Smb2DurableHandleReconnectV2Context.ReadFrom(createContext);
-                    continue;
-                }
-
-                if (Smb2CreateRequestLeaseContext.IsMatch(createContext))
-                {
-                    leaseRequestContext = Smb2CreateRequestLeaseContext.ReadFrom(createContext);
-                    continue;
-                }
-
-                if (Smb2CreateRequestLeaseContext.HasLeaseContextName(createContext))
-                {
-                    continue;
-                }
-            }
-
-            if (treeRecord.IsNamedPipeShare)
-            {
-                return HandleNamedPipeCreate(sessionRecord, treeRecord, request, createContexts);
-            }
-
-            if ((durableHandleRequestV2Context != null || durableHandleReconnectV2Context != null) &&
-                (_NegotiatedDialect == null || _NegotiatedDialect.Value < SmbDialect.Smb30))
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
-
-            if (durableHandleRequestV2Context != null && (durableHandleRequestV2Context.Flags & Smb2DurableHandleFlags.Persistent) != 0)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
-
-            if (durableHandleReconnectV2Context != null && (durableHandleReconnectV2Context.Flags & Smb2DurableHandleFlags.Persistent) != 0)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
-
-            bool isShareRootOpenRequest = IsShareRootOpenRequest(request);
-
-            if (request.Name.Length == 0 && !isShareRootOpenRequest)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
-
-            if (!TryResolveShareFilePath(treeRecord.ShareRootPath, request.Name, out string? fullPath, out NtStatus pathStatus, allowShareRoot: isShareRootOpenRequest) || fullPath == null)
-            {
-                return CreateOperationResult(pathStatus, new Smb2CreateResponse());
-            }
-
-            if (durableHandleReconnectContext != null)
-            {
-                return HandleDurableReconnectCreate(
-                    sessionRecord,
-                    treeRecord,
-                    request,
-                    fullPath,
-                    durableHandleReconnectContext.PersistentFileId,
-                    durableHandleReconnectContext.VolatileFileId,
-                    durableCreateGuid: null,
-                    leaseRequestContext);
-            }
-
-            if (durableHandleReconnectV2Context != null)
-            {
-                return HandleDurableReconnectCreate(
-                    sessionRecord,
-                    treeRecord,
-                    request,
-                    fullPath,
-                    durableHandleReconnectV2Context.PersistentFileId,
-                    durableHandleReconnectV2Context.VolatileFileId,
-                    durableHandleReconnectV2Context.CreateGuid,
-                    leaseRequestContext);
-            }
-
-            if (Options.RequestCallbacks?.CreateCallback != null)
-            {
-                NtStatus? callbackStatus = Options.RequestCallbacks.CreateCallback(new OpenCifsServerCreateContext
-                {
-                    SessionId = sessionId,
-                    TreeId = treeId,
-                    ShareName = treeRecord.ShareName,
-                    FullPath = fullPath,
-                    Request = request
-                });
-
-                if (callbackStatus.HasValue && callbackStatus.Value != NtStatus.Success)
-                {
-                    return CreateOperationResult(callbackStatus.Value, new Smb2CreateResponse());
-                }
-            }
-
-            bool existsDirectory = treeRecord.Backend.DirectoryExists(fullPath);
-            bool existsFile = treeRecord.Backend.FileExists(fullPath);
-            bool isDirectoryRequest = isShareRootOpenRequest ||
-                (request.CreateOptions & Smb2CreateOptions.DirectoryFile) != 0 ||
-                (existsDirectory && (request.CreateOptions & Smb2CreateOptions.NonDirectoryFile) == 0);
-
-            if (!isDirectoryRequest && existsDirectory)
-            {
-                return CreateOperationResult(NtStatus.FileIsADirectory, new Smb2CreateResponse());
-            }
-
-            if (isDirectoryRequest && existsFile)
-            {
-                NtStatus status = request.CreateDisposition == Smb2CreateDisposition.Create
-                    ? NtStatus.ObjectNameCollision
-                    : NtStatus.NotADirectory;
-                return CreateOperationResult(status, new Smb2CreateResponse());
-            }
-
-            string? parentDirectory = Path.GetDirectoryName(fullPath);
-
-            if (string.IsNullOrEmpty(parentDirectory) || !treeRecord.Backend.DirectoryExists(parentDirectory))
-            {
-                return CreateOperationResult(NtStatus.ObjectPathNotFound, new Smb2CreateResponse());
-            }
-
-            bool exists = isDirectoryRequest ? existsDirectory : existsFile;
-            bool requiresWriteAccessForOpen = !isDirectoryRequest && (
-                request.CreateDisposition == Smb2CreateDisposition.Create ||
-                request.CreateDisposition == Smb2CreateDisposition.OpenIf ||
-                request.CreateDisposition == Smb2CreateDisposition.Overwrite ||
-                request.CreateDisposition == Smb2CreateDisposition.OverwriteIf ||
-                request.CreateDisposition == Smb2CreateDisposition.Supersede);
-            bool canWrite = CanWrite(request.DesiredAccess);
-            bool canRead = CanRead(request.DesiredAccess);
-            bool canWriteData = CanWriteData(request.DesiredAccess);
-            bool canReadData = CanReadData(request.DesiredAccess);
-            bool canDelete = CanDelete(request.DesiredAccess);
-            bool deleteOnClose = (request.CreateOptions & Smb2CreateOptions.DeleteOnClose) != 0;
-            bool leaseRequested = !isDirectoryRequest &&
-                request.RequestedOplockLevel == Smb2OplockLevel.Lease &&
-                leaseRequestContext != null &&
-                _NegotiatedDialect.HasValue &&
-                _NegotiatedDialect.Value >= SmbDialect.Smb21;
-            OpenCifsServerLeaseRecord? existingLeaseRecord = null;
-            Smb2LeaseState grantedLeaseState = Smb2LeaseState.None;
-            bool leaseBreakInProgress = false;
-
-            if (leaseRequested)
-            {
-                _SharedState.TryGetLeaseRecord(_NegotiatedClientGuid, leaseRequestContext!.LeaseKey, out existingLeaseRecord);
-
-                if (existingLeaseRecord != null &&
-                    !string.Equals(existingLeaseRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-                }
-
-                grantedLeaseState = DetermineGrantedCreateLeaseState(fullPath, existingLeaseRecord, NormalizeLeaseState(leaseRequestContext.LeaseState));
-                leaseBreakInProgress = existingLeaseRecord != null && existingLeaseRecord.IsBreaking;
-            }
-
-            Smb2OplockLevel grantedOplockLevel = leaseRequested
-                ? Smb2OplockLevel.Lease
-                : DetermineGrantedCreateOplockLevel(request, isDirectoryRequest, fullPath);
-
-            if (requiresWriteAccessForOpen && !canWrite)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
-            }
-
-            if (!TryValidateCreateOpenSemantics(fullPath, request.DesiredAccess, request.ShareAccess, out NtStatus openStatus))
-            {
-                return CreateOperationResult(openStatus, new Smb2CreateResponse());
-            }
-
-            FileMode fileMode;
-            Smb2CreateAction createAction;
-
-            if (isDirectoryRequest)
-            {
-                switch (request.CreateDisposition)
-                {
-                    case Smb2CreateDisposition.Create:
-                        if (exists)
-                        {
-                            return CreateOperationResult(NtStatus.ObjectNameCollision, new Smb2CreateResponse());
-                        }
-
-                        if (!TryCreateBackingDirectory(treeRecord.Backend, fullPath, out NtStatus directoryCreateStatus))
-                        {
-                            return CreateOperationResult(directoryCreateStatus, new Smb2CreateResponse());
-                        }
-
-                        fileMode = FileMode.Open;
-                        createAction = Smb2CreateAction.Created;
-                        break;
-                    case Smb2CreateDisposition.Open:
-                        if (!exists)
-                        {
-                            return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                        }
-
-                        fileMode = FileMode.Open;
-                        createAction = Smb2CreateAction.Opened;
-                        break;
-                    case Smb2CreateDisposition.OpenIf:
-                        if (!exists)
-                        {
-                            if (!TryCreateBackingDirectory(treeRecord.Backend, fullPath, out NtStatus directoryOpenIfStatus))
-                            {
-                                return CreateOperationResult(directoryOpenIfStatus, new Smb2CreateResponse());
-                            }
-
-                            createAction = Smb2CreateAction.Created;
-                        }
-                        else
-                        {
-                            createAction = Smb2CreateAction.Opened;
-                        }
-
-                        fileMode = FileMode.Open;
-                        break;
-                    default:
-                        return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-                }
-            }
-            else
-            {
-                switch (request.CreateDisposition)
-                {
-                    case Smb2CreateDisposition.Supersede:
-                        fileMode = FileMode.Create;
-                        createAction = exists ? Smb2CreateAction.Superseded : Smb2CreateAction.Created;
-                        break;
-                    case Smb2CreateDisposition.Open:
-                        if (!exists)
-                        {
-                            return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                        }
-
-                        fileMode = FileMode.Open;
-                        createAction = Smb2CreateAction.Opened;
-                        break;
-                    case Smb2CreateDisposition.Create:
-                        if (exists)
-                        {
-                            return CreateOperationResult(NtStatus.ObjectNameCollision, new Smb2CreateResponse());
-                        }
-
-                        fileMode = FileMode.CreateNew;
-                        createAction = Smb2CreateAction.Created;
-                        break;
-                    case Smb2CreateDisposition.OpenIf:
-                        fileMode = FileMode.OpenOrCreate;
-                        createAction = exists ? Smb2CreateAction.Opened : Smb2CreateAction.Created;
-                        break;
-                    case Smb2CreateDisposition.Overwrite:
-                        if (!exists)
-                        {
-                            return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                        }
-
-                        fileMode = FileMode.Truncate;
-                        createAction = Smb2CreateAction.Overwritten;
-                        break;
-                    case Smb2CreateDisposition.OverwriteIf:
-                        fileMode = FileMode.Create;
-                        createAction = exists ? Smb2CreateAction.Overwritten : Smb2CreateAction.Created;
-                        break;
-                    default:
-                        return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-                }
-            }
-
-            if (createAction == Smb2CreateAction.Created &&
-                deleteOnClose &&
-                (request.FileAttributes & ProtocolFileAttributes.ReadOnly) != 0)
-            {
-                if (isDirectoryRequest && !exists)
-                {
-                    DeleteBackingObjectIfPresent(treeRecord.Backend, fullPath);
-                }
-
-                return CreateOperationResult(NtStatus.CannotDelete, new Smb2CreateResponse());
-            }
-
-            FileAccess fileAccess = DetermineFileAccess(request.DesiredAccess);
-            FileStream? stream = null;
-            bool shouldApplyCreateFileAttributes = !isDirectoryRequest &&
-                (createAction == Smb2CreateAction.Created ||
-                 createAction == Smb2CreateAction.Overwritten ||
-                 createAction == Smb2CreateAction.Superseded);
-
-            if (!isDirectoryRequest)
-            {
-                try
-                {
-                    using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageOpen))
-                    {
-                        stream = treeRecord.Backend.OpenFile(fullPath, fileMode, fileAccess, FileShare.ReadWrite | FileShare.Delete);
-                        storage.Succeed();
-                    }
-                }
-                catch (DirectoryNotFoundException)
-                {
-                    return CreateOperationResult(NtStatus.ObjectPathNotFound, new Smb2CreateResponse());
-                }
-                catch (FileNotFoundException)
-                {
-                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
-                }
-                catch (IOException)
-                {
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
-                }
-            }
-
-            if (shouldApplyCreateFileAttributes)
-            {
-                try
-                {
-                    treeRecord.Backend.SetAttributes(fullPath, NormalizeCreateFileAttributes(request.FileAttributes));
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    stream?.Dispose();
-
-                    if (createAction == Smb2CreateAction.Created)
-                    {
-                        DeleteBackingObjectIfPresent(treeRecord.Backend, fullPath);
-                    }
-
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
-                }
-                catch (IOException)
-                {
-                    stream?.Dispose();
-
-                    if (createAction == Smb2CreateAction.Created)
-                    {
-                        DeleteBackingObjectIfPresent(treeRecord.Backend, fullPath);
-                    }
-
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
-                }
-            }
-
-            bool durableHandleGranted = durableHandleRequested &&
-                !isDirectoryRequest &&
-                (grantedOplockLevel == Smb2OplockLevel.Batch ||
-                 (leaseRequested && leaseRequestContext != null && LeaseStateSupportsDurableReconnect(leaseRequestContext.LeaseState)));
-            bool durableHandleV2Granted = durableHandleGranted && durableHandleRequestV2Context != null;
-            uint grantedDurableTimeoutMs = durableHandleGranted
-                ? GetGrantedDurableHandleTimeoutMs(durableHandleRequestV2Context?.Timeout ?? 0)
-                : 0;
-            ulong fileId = _SharedState.AllocateFileId();
-            OpenState openState = new OpenState();
-            openState.Bind(fileId, fileId, request.Name.Length == 0 ? "\\" : request.Name);
-            openState.SetOplockLevel(grantedOplockLevel);
-            openState.SetDurable(
-                durableHandleGranted,
-                durableHandleV2Granted,
-                durableHandleRequestV2Context?.CreateGuid ?? Guid.Empty,
-                grantedDurableTimeoutMs,
-                isPersistent: false);
-            OpenCifsServerLeaseRecord? attachedLeaseRecord = null;
-
-            if (leaseRequested && leaseRequestContext != null)
-            {
-                attachedLeaseRecord = existingLeaseRecord ?? _SharedState.GetOrAddLeaseRecord(_NegotiatedClientGuid, leaseRequestContext.LeaseKey, fullPath);
-                attachedLeaseRecord.FullPath = fullPath;
-                attachedLeaseRecord.LeaseState = grantedLeaseState;
-
-                if (!leaseBreakInProgress)
-                {
-                    attachedLeaseRecord.PendingBreakLeaseState = grantedLeaseState;
-                }
-
-                attachedLeaseRecord.OpenCount++;
-                openState.SetLease(attachedLeaseRecord.LeaseKey, grantedLeaseState);
-            }
-
-            ServerOpenRecord openRecord = new ServerOpenRecord
-            {
-                OwnerHost = this,
-                SessionId = sessionId,
-                TreeId = treeId,
-                ShareName = treeRecord.ShareName,
-                ShareRootPath = treeRecord.ShareRootPath,
-                Backend = treeRecord.Backend,
-                FullPath = fullPath,
-                DesiredAccess = request.DesiredAccess,
-                ShareAccess = request.ShareAccess,
-                CanRead = canRead,
-                CanWrite = canWrite,
-                CanReadData = canReadData,
-                CanWriteData = canWriteData,
-                CanDelete = canDelete,
-                IsDirectory = isDirectoryRequest,
-                GrantedOplockLevel = grantedOplockLevel,
-                PendingOplockBreakLevel = grantedOplockLevel,
-                LeaseRecord = attachedLeaseRecord,
-                Stream = stream,
-                State = openState
-            };
-            sessionRecord.Opens[fileId] = openRecord;
-
-            if (!isDirectoryRequest &&
-                (createAction == Smb2CreateAction.Overwritten || createAction == Smb2CreateAction.Superseded))
-            {
-                // Truncating an existing file is a modification: advance the last-write and change times even when
-                // no data is written afterwards (for example an empty overwrite).
-                NoteTimestampMutation(openRecord, updateLastWrite: true, updateChange: true);
-            }
-
-            if (attachedLeaseRecord != null)
-            {
-                UpdateLeaseStateForTrackedOpens(attachedLeaseRecord);
-            }
-
-            if (deleteOnClose)
-            {
-                NtStatus deletePendingStatus = ApplyDeletePendingState(openRecord, deletePending: true);
-
-                if (deletePendingStatus != NtStatus.Success)
-                {
-                    CloseOpenRecord(sessionRecord, fileId);
-                    return CreateOperationResult(deletePendingStatus, new Smb2CreateResponse());
-                }
-            }
-
-            if (!isDirectoryRequest && stream != null)
-            {
-                ulong currentLength = unchecked((ulong)Math.Max(0L, stream.Length));
-
-                if (createAction == Smb2CreateAction.Opened)
-                {
-                    EnsureDeclaredAllocationSize(fullPath, currentLength);
-                }
-                else
-                {
-                    SetDeclaredAllocationSize(fullPath, currentLength, currentLength);
-                }
-            }
-
-            FileMetadata metadata = BuildFileMetadata(treeRecord.Backend, fullPath);
-            List<Smb2CreateContext> responseCreateContexts = new List<Smb2CreateContext>();
-
-            if (durableHandleGranted)
-            {
-                responseCreateContexts.Add(durableHandleV2Granted
-                    ? new Smb2DurableHandleResponseV2Context
-                    {
-                        Timeout = grantedDurableTimeoutMs,
-                        Flags = Smb2DurableHandleFlags.None
-                    }.ToCreateContext()
-                    : Smb2DurableHandleResponseContext.Create());
-            }
-
-            if (attachedLeaseRecord != null)
-            {
-                responseCreateContexts.Add(new Smb2CreateResponseLeaseContext
-                {
-                    LeaseKey = attachedLeaseRecord.LeaseKey,
-                    LeaseState = attachedLeaseRecord.LeaseState,
-                    LeaseFlags = leaseBreakInProgress ? Smb2LeaseFlags.BreakInProgress : Smb2LeaseFlags.None
-                }.ToCreateContext());
-            }
-
-            Smb2CreateResponse response = new Smb2CreateResponse
-            {
-                OplockLevel = grantedOplockLevel,
-                Flags = 0,
-                CreateAction = createAction,
-                CreationTime = metadata.CreationTime,
-                LastAccessTime = metadata.LastAccessTime,
-                LastWriteTime = metadata.LastWriteTime,
-                ChangeTime = metadata.ChangeTime,
-                AllocationSize = metadata.AllocationSize,
-                EndOfFile = metadata.EndOfFile,
-                FileAttributes = metadata.FileAttributes,
-                PersistentFileId = fileId,
-                VolatileFileId = fileId,
-                CreateContexts = responseCreateContexts.Count == 0
-                    ? Array.Empty<byte>()
-                    : Smb2CreateContextCodec.Encode(responseCreateContexts)
-            };
-
-            Smb2CreateResponseValidator.Validate(response);
-
-            if (createAction == Smb2CreateAction.Created)
-            {
-                PublishNameChangeNotification(fullPath, isDirectoryRequest, FileNotifyAction.Added);
-            }
-            else if (createAction == Smb2CreateAction.Overwritten || createAction == Smb2CreateAction.Superseded)
-            {
-                PublishModifiedNotification(
-                    fullPath,
-                    FileNotifyChangeFilter.Size |
-                    FileNotifyChangeFilter.LastWrite |
-                    FileNotifyChangeFilter.Creation |
-                    (shouldApplyCreateFileAttributes ? FileNotifyChangeFilter.Attributes : FileNotifyChangeFilter.None));
-            }
-
-            if (!isDirectoryRequest)
-            {
-                QueueOplockBreakNotificationsForConflictingOpens(fullPath, openRecord);
-                QueueLeaseBreakNotificationsForConflictingOpens(fullPath, openRecord);
-            }
-
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        private OpenCifsServerOperationResult<Smb2CreateResponse> HandleDurableReconnectCreate(
-            ServerSessionRecord sessionRecord,
-            ServerTreeRecord treeRecord,
-            Smb2CreateRequest request,
-            string fullPath,
-            ulong persistentFileId,
-            ulong originalVolatileFileId,
-            Guid? durableCreateGuid,
-            Smb2CreateRequestLeaseContext? leaseRequestContext)
-        {
-            OpenCifsServerOperationResult<Smb2CreateResponse> result = HandleDurableReconnectCreateCore(
-                sessionRecord,
-                treeRecord,
-                request,
-                fullPath,
-                persistentFileId,
-                originalVolatileFileId,
-                durableCreateGuid,
-                leaseRequestContext);
-            OpenCifsServerTelemetry.RecordDurableReconnect(result.Status);
-            return result;
-        }
-
-        private OpenCifsServerOperationResult<Smb2CreateResponse> HandleDurableReconnectCreateCore(
-            ServerSessionRecord sessionRecord,
-            ServerTreeRecord treeRecord,
-            Smb2CreateRequest request,
-            string fullPath,
-            ulong persistentFileId,
-            ulong originalVolatileFileId,
-            Guid? durableCreateGuid,
-            Smb2CreateRequestLeaseContext? leaseRequestContext)
-        {
-            if (request.Name.Length == 0 ||
-                (request.CreateOptions & Smb2CreateOptions.DirectoryFile) != 0)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
-
-            if (!_SharedState.TryTakeDetachedDurableOpen(persistentFileId, out OpenCifsServerDurableOpenRecord? durableOpenRecord) ||
-                durableOpenRecord == null)
-            {
-                return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-            }
-
-            bool reconnectAccepted = false;
-
-            try
-            {
-                if (!string.Equals(durableOpenRecord.DurableOwnerUserName, sessionRecord.UserName, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(durableOpenRecord.DurableOwnerUserDomain, sessionRecord.UserDomain, StringComparison.OrdinalIgnoreCase))
-                {
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
-                }
-
-                if (!string.Equals(durableOpenRecord.ShareName, treeRecord.ShareName, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(durableOpenRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-                }
-
-                if (durableOpenRecord.Stream == null)
-                {
-                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                }
-
-                if (durableOpenRecord.UsesDurableHandleV2)
-                {
-                    if (!durableCreateGuid.HasValue || durableCreateGuid.Value == Guid.Empty)
-                    {
-                        return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                    }
-
-                    if (durableOpenRecord.DurableCreateGuid != durableCreateGuid.Value)
-                    {
-                        return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                    }
-                }
-                else if (durableCreateGuid.HasValue)
-                {
-                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                }
-
-                OpenCifsServerLeaseRecord? attachedLeaseRecord = durableOpenRecord.LeaseRecord;
-
-                if ((attachedLeaseRecord == null) != (leaseRequestContext == null))
-                {
-                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                }
-
-                if (attachedLeaseRecord != null)
-                {
-                    if (attachedLeaseRecord.ClientGuid != _NegotiatedClientGuid ||
-                        leaseRequestContext == null ||
-                        !attachedLeaseRecord.LeaseKey.AsSpan().SequenceEqual(leaseRequestContext.LeaseKey) ||
-                        !LeaseStateSupportsDurableReconnect(attachedLeaseRecord.LeaseState))
-                    {
-                        return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                    }
-                }
-                else if (durableOpenRecord.GrantedOplockLevel != Smb2OplockLevel.Batch)
-                {
-                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-                }
-
-                ulong newVolatileFileId = _SharedState.AllocateFileId();
-                OpenState openState = new OpenState();
-                openState.Bind(durableOpenRecord.PersistentFileId, newVolatileFileId, durableOpenRecord.RelativePath);
-                openState.SetDeletePending(durableOpenRecord.IsDeletePending);
-                openState.SetOplockLevel(durableOpenRecord.GrantedOplockLevel);
-                openState.SetDurable(
-                    true,
-                    durableOpenRecord.UsesDurableHandleV2,
-                    durableOpenRecord.DurableCreateGuid,
-                    durableOpenRecord.DurableTimeoutMs,
-                    durableOpenRecord.IsPersistent);
-                bool leaseBreakInProgress = attachedLeaseRecord != null && attachedLeaseRecord.IsBreaking;
-
-                if (attachedLeaseRecord != null)
-                {
-                    attachedLeaseRecord.FullPath = fullPath;
-                    attachedLeaseRecord.LeaseState = DetermineGrantedCreateLeaseState(fullPath, attachedLeaseRecord, attachedLeaseRecord.LeaseState);
-
-                    if (!leaseBreakInProgress)
-                    {
-                        attachedLeaseRecord.PendingBreakLeaseState = attachedLeaseRecord.LeaseState;
-                    }
-
-                    openState.SetLease(attachedLeaseRecord.LeaseKey, attachedLeaseRecord.LeaseState);
-                }
-
-                ServerOpenRecord openRecord = new ServerOpenRecord
-                {
-                    OwnerHost = this,
-                    SessionId = sessionRecord.State.SessionId,
-                    TreeId = treeRecord.State.TreeId,
-                    ShareName = treeRecord.ShareName,
-                    ShareRootPath = treeRecord.ShareRootPath,
-                    Backend = treeRecord.Backend,
-                    FullPath = durableOpenRecord.FullPath,
-                    DesiredAccess = durableOpenRecord.DesiredAccess,
-                    ShareAccess = durableOpenRecord.ShareAccess,
-                    CanRead = durableOpenRecord.CanRead,
-                    CanWrite = durableOpenRecord.CanWrite,
-                    CanReadData = durableOpenRecord.CanReadData,
-                    CanWriteData = durableOpenRecord.CanWriteData,
-                    CanDelete = durableOpenRecord.CanDelete,
-                    IsDirectory = false,
-                    GrantedOplockLevel = durableOpenRecord.GrantedOplockLevel,
-                    PendingOplockBreakLevel = durableOpenRecord.GrantedOplockLevel,
-                    LeaseRecord = attachedLeaseRecord,
-                    Stream = durableOpenRecord.Stream,
-                    State = openState,
-                    SuppressAccessTimeUpdates = durableOpenRecord.SuppressAccessTimeUpdates,
-                    SuppressModificationTimeUpdates = durableOpenRecord.SuppressModificationTimeUpdates,
-                    SuppressChangeTimeUpdates = durableOpenRecord.SuppressChangeTimeUpdates
-                };
-
-                for (int index = 0; index < durableOpenRecord.Locks.Count; index++)
-                {
-                    OpenCifsServerDetachedByteRangeLock detachedLock = durableOpenRecord.Locks[index];
-                    openRecord.Locks.Add(new ServerByteRangeLock
-                    {
-                        OwnerVolatileFileId = newVolatileFileId,
-                        Offset = detachedLock.Offset,
-                        Length = detachedLock.Length,
-                        IsShared = detachedLock.IsShared
-                    });
-                }
-
-                durableOpenRecord.Stream = null;
-                sessionRecord.Opens[newVolatileFileId] = openRecord;
-
-                if (attachedLeaseRecord != null)
-                {
-                    UpdateLeaseStateForTrackedOpens(attachedLeaseRecord);
-                }
-
-                FileMetadata metadata = BuildFileMetadata(treeRecord.Backend, fullPath);
-                List<Smb2CreateContext> responseCreateContexts = new List<Smb2CreateContext>
-                {
-                    durableOpenRecord.UsesDurableHandleV2
-                        ? new Smb2DurableHandleResponseV2Context
-                        {
-                            Timeout = durableOpenRecord.DurableTimeoutMs,
-                            Flags = durableOpenRecord.IsPersistent ? Smb2DurableHandleFlags.Persistent : Smb2DurableHandleFlags.None
-                        }.ToCreateContext()
-                        : Smb2DurableHandleResponseContext.Create()
-                };
-
-                if (attachedLeaseRecord != null)
-                {
-                    responseCreateContexts.Add(new Smb2CreateResponseLeaseContext
-                    {
-                        LeaseKey = attachedLeaseRecord.LeaseKey,
-                        LeaseState = attachedLeaseRecord.LeaseState,
-                        LeaseFlags = leaseBreakInProgress ? Smb2LeaseFlags.BreakInProgress : Smb2LeaseFlags.None
-                    }.ToCreateContext());
-                }
-
-                Smb2CreateResponse response = new Smb2CreateResponse
-                {
-                    OplockLevel = durableOpenRecord.GrantedOplockLevel,
-                    Flags = 0,
-                    CreateAction = Smb2CreateAction.Opened,
-                    CreationTime = metadata.CreationTime,
-                    LastAccessTime = metadata.LastAccessTime,
-                    LastWriteTime = metadata.LastWriteTime,
-                    ChangeTime = metadata.ChangeTime,
-                    AllocationSize = metadata.AllocationSize,
-                    EndOfFile = metadata.EndOfFile,
-                    FileAttributes = metadata.FileAttributes,
-                    PersistentFileId = durableOpenRecord.PersistentFileId,
-                    VolatileFileId = newVolatileFileId,
-                    CreateContexts = Smb2CreateContextCodec.Encode(responseCreateContexts)
-                };
-                Smb2CreateResponseValidator.Validate(response);
-                reconnectAccepted = true;
-                return CreateOperationResult(NtStatus.Success, response);
-            }
-            finally
-            {
-                if (!reconnectAccepted)
-                {
-                    _SharedState.PutDetachedDurableOpen(durableOpenRecord);
-                }
-            }
-        }
-
-        private OpenCifsServerOperationResult<Smb2CreateResponse> HandleNamedPipeCreate(
-            ServerSessionRecord sessionRecord,
-            ServerTreeRecord treeRecord,
-            Smb2CreateRequest request,
-            IReadOnlyList<Smb2CreateContext> createContexts)
-        {
-            if ((request.CreateOptions & Smb2CreateOptions.DirectoryFile) != 0 ||
-                request.Name.Length == 0 ||
-                request.RequestedOplockLevel != Smb2OplockLevel.None ||
-                createContexts.Count != 0)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
-
-            if (request.CreateDisposition != Smb2CreateDisposition.Open &&
-                request.CreateDisposition != Smb2CreateDisposition.OpenIf)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
-
-            string normalizedPipeName = request.Name.Replace('/', '\\').Trim('\\');
-
-            if (normalizedPipeName.Length == 0 ||
-                normalizedPipeName.IndexOf('\\') >= 0 ||
-                !_NamedPipeEndpoints.TryGetValue(normalizedPipeName, out OpenCifsServerNamedPipeEndpoint? endpoint) ||
-                endpoint == null)
-            {
-                return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
-            }
-
-            ulong fileId = _SharedState.AllocateFileId();
-            OpenState openState = new OpenState();
-            openState.Bind(fileId, fileId, normalizedPipeName);
-            ServerOpenRecord openRecord = new ServerOpenRecord
-            {
-                OwnerHost = this,
-                SessionId = sessionRecord.State.SessionId,
-                TreeId = treeRecord.State.TreeId,
-                ShareName = treeRecord.ShareName,
-                ShareRootPath = treeRecord.ShareRootPath,
-                DesiredAccess = request.DesiredAccess,
-                ShareAccess = request.ShareAccess,
-                CanRead = CanRead(request.DesiredAccess),
-                CanWrite = CanWrite(request.DesiredAccess),
-                CanReadData = CanReadData(request.DesiredAccess),
-                CanWriteData = CanWriteData(request.DesiredAccess),
-                CanDelete = CanDelete(request.DesiredAccess),
-                IsDirectory = false,
-                State = openState,
-                IsNamedPipeEndpoint = true,
-                NamedPipeEndpoint = endpoint,
-                FullPath = normalizedPipeName
-            };
-            sessionRecord.Opens[fileId] = openRecord;
-
-            ulong currentFileTime = ToFileTimeUtc(DateTimeOffset.UtcNow);
-            Smb2CreateResponse response = new Smb2CreateResponse
-            {
-                OplockLevel = Smb2OplockLevel.None,
-                Flags = 0,
-                CreateAction = Smb2CreateAction.Opened,
-                CreationTime = currentFileTime,
-                LastAccessTime = currentFileTime,
-                LastWriteTime = currentFileTime,
-                ChangeTime = currentFileTime,
-                AllocationSize = 0,
-                EndOfFile = 0,
-                FileAttributes = ProtocolFileAttributes.Normal,
-                PersistentFileId = fileId,
-                VolatileFileId = fileId,
-                CreateContexts = Array.Empty<byte>()
-            };
-            Smb2CreateResponseValidator.Validate(response);
             return CreateOperationResult(NtStatus.Success, response);
         }
 
@@ -2574,233 +1288,6 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 read request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Read request body.</param>
-        /// <returns>Read result.</returns>
-        public OpenCifsServerOperationResult<Smb2ReadResponse> HandleRead(ulong sessionId, uint treeId, Smb2ReadRequest request)
-        {
-            Smb2ReadRequestValidator.Validate(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2ReadResponse());
-            }
-
-            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
-            {
-                return CreateOperationResult(NtStatus.FileClosed, new Smb2ReadResponse());
-            }
-
-            if (openRecord.IsNamedPipeEndpoint)
-            {
-                return CreateOperationResult(NtStatus.NotSupported, new Smb2ReadResponse());
-            }
-
-            if (!openRecord.CanReadData)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2ReadResponse());
-            }
-
-            if (openRecord.IsDirectory || openRecord.Stream == null)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
-            }
-
-            if (request.Length > Int32.MaxValue)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
-            }
-
-            if (request.Length > GetImplementedReadWriteSizeForCurrentDialect())
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
-            }
-
-            if (HasConflictingReadLock(openRecord, request.Offset, request.Length))
-            {
-                return CreateOperationResult(NtStatus.FileLockConflict, new Smb2ReadResponse());
-            }
-
-            byte[] buffer = new byte[(int)request.Length];
-            int bytesRead;
-
-            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageRead))
-            {
-                try
-                {
-                    openRecord.Stream.Position = checked((long)request.Offset);
-                    bytesRead = openRecord.Stream.Read(buffer, 0, buffer.Length);
-                    storage.Succeed();
-                }
-                catch (ArgumentOutOfRangeException exception)
-                {
-                    storage.Fail(exception);
-                    return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
-                }
-                catch (IOException exception)
-                {
-                    storage.Fail(exception);
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2ReadResponse());
-                }
-            }
-
-            OpenCifsServerTelemetry.RecordIoBytes(bytesRead, write: false);
-
-            if (bytesRead == 0)
-            {
-                return CreateOperationResult(NtStatus.EndOfFile, new Smb2ReadResponse());
-            }
-
-            if (bytesRead != buffer.Length)
-            {
-                Array.Resize(ref buffer, bytesRead);
-            }
-
-            PublishModifiedNotification(openRecord.FullPath, NoteTimestampMutation(openRecord, updateLastAccess: true));
-            Smb2ReadResponse response = new Smb2ReadResponse
-            {
-                DataBuffer = buffer,
-                DataRemaining = 0,
-                Flags = 0
-            };
-
-            Smb2ReadResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        /// <summary>
-        /// Handle an SMB2 write request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Write request body.</param>
-        /// <returns>Write result.</returns>
-        public OpenCifsServerOperationResult<Smb2WriteResponse> HandleWrite(ulong sessionId, uint treeId, Smb2WriteRequest request)
-        {
-            Smb2WriteRequestValidator.Validate(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2WriteResponse());
-            }
-
-            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
-            {
-                return CreateOperationResult(NtStatus.FileClosed, new Smb2WriteResponse());
-            }
-
-            if (openRecord.IsNamedPipeEndpoint)
-            {
-                return CreateOperationResult(NtStatus.NotSupported, new Smb2WriteResponse());
-            }
-
-            if (!openRecord.CanWriteData)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2WriteResponse());
-            }
-
-            if (openRecord.IsDirectory || openRecord.Stream == null)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
-            }
-
-            if (request.DataBuffer.Length > GetImplementedReadWriteSizeForCurrentDialect())
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
-            }
-
-            if (HasConflictingWriteLock(openRecord, request.Offset, (ulong)request.DataBuffer.Length))
-            {
-                return CreateOperationResult(NtStatus.FileLockConflict, new Smb2WriteResponse());
-            }
-
-            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageWrite))
-            {
-                try
-                {
-                    openRecord.Stream.Position = checked((long)request.Offset);
-                    openRecord.Stream.Write(request.DataBuffer, 0, request.DataBuffer.Length);
-                    EnsureDeclaredAllocationSize(openRecord.FullPath, unchecked((ulong)Math.Max(0L, openRecord.Stream.Length)));
-                    storage.Succeed();
-                }
-                catch (ArgumentOutOfRangeException exception)
-                {
-                    storage.Fail(exception);
-                    return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
-                }
-                catch (IOException exception)
-                {
-                    storage.Fail(exception);
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2WriteResponse());
-                }
-            }
-
-            OpenCifsServerTelemetry.RecordIoBytes(request.DataBuffer.Length, write: true);
-
-            PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size | NoteTimestampMutation(openRecord, updateLastWrite: true, updateChange: true));
-            Smb2WriteResponse response = new Smb2WriteResponse
-            {
-                Count = (uint)request.DataBuffer.Length
-            };
-
-            Smb2WriteResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        /// <summary>
-        /// Handle an SMB2 flush request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Flush request body.</param>
-        /// <returns>Flush result.</returns>
-        public OpenCifsServerOperationResult<Smb2FlushResponse> HandleFlush(ulong sessionId, uint treeId, Smb2FlushRequest request)
-        {
-            Smb2FlushRequestValidator.Validate(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2FlushResponse());
-            }
-
-            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
-            {
-                return CreateOperationResult(NtStatus.FileClosed, new Smb2FlushResponse());
-            }
-
-            if (openRecord.IsNamedPipeEndpoint)
-            {
-                return CreateOperationResult(NtStatus.NotSupported, new Smb2FlushResponse());
-            }
-
-            if (openRecord.IsDirectory || openRecord.Stream == null)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2FlushResponse());
-            }
-
-            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageFlush))
-            {
-                try
-                {
-                    openRecord.Stream.Flush();
-                    storage.Succeed();
-                }
-                catch (IOException exception)
-                {
-                    storage.Fail(exception);
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2FlushResponse());
-                }
-            }
-
-            Smb2FlushResponse response = new Smb2FlushResponse();
-            Smb2FlushResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        /// <summary>
         /// Handle an SMB2 lock request.
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
@@ -2841,879 +1328,6 @@ namespace OpenCIFS.Server
             Smb2LockResponse response = new Smb2LockResponse();
             Smb2LockResponseValidator.Validate(response);
             return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        /// <summary>
-        /// Handle an SMB2 IOCTL request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">IOCTL request body.</param>
-        /// <returns>IOCTL result.</returns>
-        public OpenCifsServerOperationResult<Smb2IoctlResponse> HandleIoctl(ulong sessionId, uint treeId, Smb2IoctlRequest request)
-        {
-            Smb2IoctlRequestValidator.Validate(request);
-            Smb2IoctlResponse defaultResponse = CreateIoctlResponse(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, defaultResponse);
-            }
-
-            if (request.Flags != Smb2IoctlFlags.IsFsctl)
-            {
-                return CreateOperationResult(NtStatus.NotSupported, defaultResponse);
-            }
-
-            bool wildcardFileId = IsWildcardIoctlFileId(request.PersistentFileId, request.VolatileFileId);
-            bool connectionScopedFsctl = IsConnectionScopedFsctl(request.CtlCode);
-
-            if (connectionScopedFsctl && !wildcardFileId)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
-            }
-
-            ServerOpenRecord? openRecord = null;
-
-            if (!connectionScopedFsctl &&
-                (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out openRecord) || openRecord == null))
-            {
-                return CreateOperationResult(NtStatus.FileClosed, defaultResponse);
-            }
-
-            if (request.InputBuffer.Length > ImplementedMaxTransactSize ||
-                request.MaxInputResponse > ImplementedMaxTransactSize ||
-                request.MaxOutputResponse > ImplementedMaxTransactSize)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
-            }
-
-            if (Options.RequestCallbacks?.IoctlCallback != null)
-            {
-                OpenCifsServerIoctlCallbackResult? callbackResult = Options.RequestCallbacks.IoctlCallback(new OpenCifsServerIoctlContext
-                {
-                    SessionId = sessionId,
-                    TreeId = treeId,
-                    ShareName = openRecord?.ShareName,
-                    FullPath = openRecord?.FullPath,
-                    Request = request
-                });
-
-                if (callbackResult != null)
-                {
-                    Smb2IoctlResponse callbackResponse = callbackResult.Response ?? CreateIoctlResponse(request);
-                    callbackResponse.CtlCode = request.CtlCode;
-                    callbackResponse.PersistentFileId = request.PersistentFileId;
-                    callbackResponse.VolatileFileId = request.VolatileFileId;
-                    Smb2IoctlResponseValidator.Validate(callbackResponse);
-                    return CreateOperationResult(callbackResult.Status, callbackResponse);
-                }
-            }
-
-            WriteDiagnostic(
-                "IOCTL request received for session " +
-                sessionId.ToString() +
-                ", tree " +
-                treeId.ToString() +
-                ", ctlCode=0x" +
-                request.CtlCode.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) +
-                ", wildcardFileId=" +
-                wildcardFileId +
-                ".");
-
-            switch ((FsctlCode)request.CtlCode)
-            {
-                case FsctlCode.DfsGetReferrals:
-                    return HandleDfsGetReferralsIoctl(request);
-                case FsctlCode.ValidateNegotiateInfo:
-                    return HandleValidateNegotiateInfoIoctl(request);
-                case FsctlCode.SrvEnumerateSnapshots:
-                    return HandleEnumerateSnapshotsIoctl(request, openRecord!);
-                case FsctlCode.PipeTransceive:
-                    return HandlePipeTransceiveIoctl(sessionRecord, treeId, request, openRecord);
-                default:
-                    return CreateOperationResult(NtStatus.NotSupported, defaultResponse);
-            }
-        }
-
-        /// <summary>
-        /// Handle an SMB2 close request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Close request body.</param>
-        /// <returns>Close result.</returns>
-        public OpenCifsServerOperationResult<Smb2CloseResponse> HandleClose(ulong sessionId, uint treeId, Smb2CloseRequest request)
-        {
-            Smb2CloseRequestValidator.Validate(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2CloseResponse());
-            }
-
-            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
-            {
-                return CreateOperationResult(NtStatus.FileClosed, new Smb2CloseResponse());
-            }
-
-            FileMetadata metadata = default;
-
-            if ((request.Flags & Smb2CloseFlags.PostQueryAttributes) != 0 && !openRecord.IsNamedPipeEndpoint)
-            {
-                metadata = BuildFileMetadata(openRecord.Backend!, openRecord.FullPath);
-            }
-
-            CloseOpenRecord(sessionRecord, request.VolatileFileId);
-            Smb2CloseResponse response = new Smb2CloseResponse
-            {
-                Flags = request.Flags,
-                CreationTime = metadata.CreationTime,
-                LastAccessTime = metadata.LastAccessTime,
-                LastWriteTime = metadata.LastWriteTime,
-                ChangeTime = metadata.ChangeTime,
-                AllocationSize = metadata.AllocationSize,
-                EndOfFile = metadata.EndOfFile,
-                FileAttributes = metadata.FileAttributes
-            };
-
-            Smb2CloseResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        /// <summary>
-        /// Handle an SMB2 query-info request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Query-info request body.</param>
-        /// <returns>Query-info result.</returns>
-        public OpenCifsServerOperationResult<Smb2QueryInfoResponse> HandleQueryInfo(ulong sessionId, uint treeId, Smb2QueryInfoRequest request)
-        {
-            Smb2QueryInfoRequestValidator.Validate(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryInfoResponse());
-            }
-
-            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
-            {
-                return CreateOperationResult(NtStatus.FileClosed, new Smb2QueryInfoResponse());
-            }
-
-            if (openRecord.IsNamedPipeEndpoint)
-            {
-                return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
-            }
-
-            byte[] outputBuffer;
-
-            if (request.InputBuffer.Length != 0 || request.AdditionalInformation != 0 || request.Flags != 0)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2QueryInfoResponse());
-            }
-
-            switch (request.InfoType)
-            {
-                case Smb2InfoType.File:
-                    switch (request.FileInfoClass)
-                    {
-                        case FileInformationClass.BasicInformation:
-                            if (!CanReadAttributes(openRecord.DesiredAccess))
-                            {
-                                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryInfoResponse());
-                            }
-
-                            FileMetadata basicMetadata = BuildFileMetadata(openRecord.Backend, openRecord.FullPath);
-                            outputBuffer = new FileBasicInformation
-                            {
-                                CreationTime = basicMetadata.CreationTime,
-                                LastAccessTime = basicMetadata.LastAccessTime,
-                                LastWriteTime = basicMetadata.LastWriteTime,
-                                ChangeTime = basicMetadata.ChangeTime,
-                                FileAttributes = basicMetadata.FileAttributes
-                            }.ToByteArray();
-                            break;
-                        case FileInformationClass.StandardInformation:
-                            FileMetadata standardMetadata = BuildFileMetadata(openRecord.Backend, openRecord.FullPath);
-                            outputBuffer = new FileStandardInformation
-                            {
-                                AllocationSize = standardMetadata.AllocationSize,
-                                EndOfFile = standardMetadata.EndOfFile,
-                                NumberOfLinks = 1,
-                                DeletePending = openRecord.State.IsDeletePending,
-                                Directory = openRecord.IsDirectory
-                            }.ToByteArray();
-                            break;
-                        case FileInformationClass.InternalInformation:
-                            outputBuffer = new FileInternalInformation
-                            {
-                                IndexNumber = openRecord.State.PersistentFileId
-                            }.ToByteArray();
-                            break;
-                        case FileInformationClass.NameInformation:
-                            outputBuffer = new FileNameInformation
-                            {
-                                FileName = openRecord.State.Path
-                            }.ToByteArray();
-                            break;
-                        case FileInformationClass.NetworkOpenInformation:
-                            if (!CanReadAttributes(openRecord.DesiredAccess))
-                            {
-                                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryInfoResponse());
-                            }
-
-                            FileMetadata networkMetadata = BuildFileMetadata(openRecord.Backend, openRecord.FullPath);
-                            outputBuffer = new FileNetworkOpenInformation
-                            {
-                                CreationTime = networkMetadata.CreationTime,
-                                LastAccessTime = networkMetadata.LastAccessTime,
-                                LastWriteTime = networkMetadata.LastWriteTime,
-                                ChangeTime = networkMetadata.ChangeTime,
-                                AllocationSize = networkMetadata.AllocationSize,
-                                EndOfFile = networkMetadata.EndOfFile,
-                                FileAttributes = networkMetadata.FileAttributes
-                            }.ToByteArray();
-                            break;
-                        case FileInformationClass.AllInformation:
-                            if (!CanReadAttributes(openRecord.DesiredAccess))
-                            {
-                                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryInfoResponse());
-                            }
-
-                            FileMetadata allMetadata = BuildFileMetadata(openRecord.Backend, openRecord.FullPath);
-                            outputBuffer = new FileAllInformation
-                            {
-                                BasicInformation = new FileBasicInformation
-                                {
-                                    CreationTime = allMetadata.CreationTime,
-                                    LastAccessTime = allMetadata.LastAccessTime,
-                                    LastWriteTime = allMetadata.LastWriteTime,
-                                    ChangeTime = allMetadata.ChangeTime,
-                                    FileAttributes = allMetadata.FileAttributes
-                                },
-                                StandardInformation = new FileStandardInformation
-                                {
-                                    AllocationSize = allMetadata.AllocationSize,
-                                    EndOfFile = allMetadata.EndOfFile,
-                                    NumberOfLinks = 1,
-                                    DeletePending = openRecord.State.IsDeletePending,
-                                    Directory = openRecord.IsDirectory
-                                },
-                                InternalIndexNumber = openRecord.State.PersistentFileId,
-                                EaSize = 0,
-                                AccessFlags = openRecord.DesiredAccess,
-                                CurrentByteOffset = 0,
-                                Mode = 0,
-                                AlignmentRequirement = 0,
-                                NameInformation = new FileNameInformation
-                                {
-                                    FileName = openRecord.State.Path
-                                }
-                            }.ToByteArray();
-                            break;
-                        default:
-                            return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
-                    }
-
-                    break;
-                case Smb2InfoType.FileSystem:
-                    switch ((FileSystemInformationClass)(byte)request.FileInfoClass)
-                    {
-                        case FileSystemInformationClass.VolumeInformation:
-                            outputBuffer = BuildFileSystemVolumeInformation(openRecord.ShareRootPath, openRecord.ShareName).ToByteArray();
-                            break;
-                        case FileSystemInformationClass.SizeInformation:
-                            outputBuffer = BuildFileSystemSizeInformation(openRecord.ShareRootPath).ToByteArray();
-                            break;
-                        case FileSystemInformationClass.DeviceInformation:
-                            outputBuffer = BuildFileSystemDeviceInformation().ToByteArray();
-                            break;
-                        case FileSystemInformationClass.AttributeInformation:
-                            outputBuffer = BuildFileSystemAttributeInformation(openRecord.Backend, openRecord.ShareRootPath).ToByteArray();
-                            break;
-                        case FileSystemInformationClass.FullSizeInformation:
-                            outputBuffer = BuildFileSystemFullSizeInformation(openRecord.ShareRootPath).ToByteArray();
-                            break;
-                        case FileSystemInformationClass.SectorSizeInformation:
-                            outputBuffer = BuildFileSystemSectorSizeInformation().ToByteArray();
-                            break;
-                        default:
-                            return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
-                    }
-
-                    break;
-                default:
-                    return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
-            }
-
-            if (request.OutputBufferLength < outputBuffer.Length)
-            {
-                return CreateOperationResult(NtStatus.BufferTooSmall, new Smb2QueryInfoResponse());
-            }
-
-            Smb2QueryInfoResponse response = new Smb2QueryInfoResponse
-            {
-                OutputBuffer = outputBuffer
-            };
-            Smb2QueryInfoResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        private static FileFsSizeInformation BuildFileSystemSizeInformation(string shareRootPath)
-        {
-            VolumeCapacitySnapshot snapshot = GetVolumeCapacitySnapshot(shareRootPath);
-
-            return new FileFsSizeInformation
-            {
-                TotalAllocationUnits = snapshot.TotalAllocationUnits,
-                AvailableAllocationUnits = snapshot.AvailableAllocationUnits,
-                SectorsPerAllocationUnit = FileSystemSectorsPerAllocationUnit,
-                BytesPerSector = FileSystemBytesPerSector
-            };
-        }
-
-        private static FileFsVolumeInformation BuildFileSystemVolumeInformation(string shareRootPath, string shareName)
-        {
-            DriveInfo? drive = TryGetDriveInfo(shareRootPath);
-            string volumeLabel = string.Empty;
-
-            if (drive != null)
-            {
-                try
-                {
-                    if (drive.IsReady)
-                    {
-                        volumeLabel = drive.VolumeLabel;
-                    }
-                }
-                catch (IOException)
-                {
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(volumeLabel))
-            {
-                volumeLabel = shareName;
-            }
-
-            string volumeRoot = GetVolumeRoot(shareRootPath);
-            DateTime creationTimeUtc;
-
-            try
-            {
-                creationTimeUtc = Directory.GetCreationTimeUtc(volumeRoot);
-            }
-            catch (IOException)
-            {
-                creationTimeUtc = DateTime.UnixEpoch;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                creationTimeUtc = DateTime.UnixEpoch;
-            }
-
-            if (creationTimeUtc.Kind != DateTimeKind.Utc)
-            {
-                creationTimeUtc = creationTimeUtc.ToUniversalTime();
-            }
-
-            if (creationTimeUtc < DateTime.FromFileTimeUtc(0))
-            {
-                creationTimeUtc = DateTime.FromFileTimeUtc(0);
-            }
-
-            return new FileFsVolumeInformation
-            {
-                VolumeCreationTime = unchecked((ulong)creationTimeUtc.ToFileTimeUtc()),
-                VolumeSerialNumber = ComputeOpaqueVolumeSerialNumber(volumeRoot),
-                SupportsObjects = false,
-                VolumeLabel = volumeLabel
-            };
-        }
-
-        private static FileFsDeviceInformation BuildFileSystemDeviceInformation()
-        {
-            return new FileFsDeviceInformation
-            {
-                DeviceType = FileSystemDeviceType.Disk,
-                Characteristics = FileSystemDeviceCharacteristics.RemoteDevice | FileSystemDeviceCharacteristics.DeviceIsMounted
-            };
-        }
-
-        private static FileFsAttributeInformation BuildFileSystemAttributeInformation(OpenCifsServerShareBackend backend, string shareRootPath)
-        {
-            FileSystemAttributesFlags attributes =
-                FileSystemAttributesFlags.CasePreservedNames |
-                FileSystemAttributesFlags.UnicodeOnDisk |
-                FileSystemAttributesFlags.PersistentAcls |
-                FileSystemAttributesFlags.SupportsHardLinks |
-                FileSystemAttributesFlags.SupportsExtendedAttributes |
-                FileSystemAttributesFlags.SupportsOpenByFileId;
-
-            if (backend.Capabilities.SupportsNamedStreams)
-            {
-                attributes |= FileSystemAttributesFlags.NamedStreams;
-            }
-
-            DriveInfo? drive = TryGetDriveInfo(shareRootPath);
-            string fileSystemName = DefaultFileSystemName;
-
-            if (drive != null)
-            {
-                try
-                {
-                    if (drive.IsReady && !string.IsNullOrWhiteSpace(drive.DriveFormat))
-                    {
-                        fileSystemName = drive.DriveFormat;
-                    }
-                }
-                catch (IOException)
-                {
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
-            }
-
-            return new FileFsAttributeInformation
-            {
-                FileSystemAttributes = attributes,
-                MaximumComponentNameLength = FileSystemMaximumComponentNameLength,
-                FileSystemName = fileSystemName
-            };
-        }
-
-        private static FileFsFullSizeInformation BuildFileSystemFullSizeInformation(string shareRootPath)
-        {
-            VolumeCapacitySnapshot snapshot = GetVolumeCapacitySnapshot(shareRootPath);
-            return new FileFsFullSizeInformation
-            {
-                TotalAllocationUnits = snapshot.TotalAllocationUnits,
-                CallerAvailableAllocationUnits = snapshot.AvailableAllocationUnits,
-                ActualAvailableAllocationUnits = snapshot.AvailableAllocationUnits,
-                SectorsPerAllocationUnit = FileSystemSectorsPerAllocationUnit,
-                BytesPerSector = FileSystemBytesPerSector
-            };
-        }
-
-        private static FileFsSectorSizeInformation BuildFileSystemSectorSizeInformation()
-        {
-            return new FileFsSectorSizeInformation
-            {
-                LogicalBytesPerSector = FileSystemBytesPerSector,
-                PhysicalBytesPerSectorForAtomicity = FileSystemBytesPerSector,
-                PhysicalBytesPerSectorForPerformance = FileSystemBytesPerSector,
-                FileSystemEffectivePhysicalBytesPerSectorForAtomicity = FileSystemBytesPerSector,
-                Flags = FileSystemSectorSizeFlags.AlignedDevice | FileSystemSectorSizeFlags.PartitionAlignedOnDevice,
-                ByteOffsetForSectorAlignment = 0,
-                ByteOffsetForPartitionAlignment = 0
-            };
-        }
-
-        private static VolumeCapacitySnapshot GetVolumeCapacitySnapshot(string shareRootPath)
-        {
-            const ulong bytesPerAllocationUnit = FileSystemBytesPerSector * FileSystemSectorsPerAllocationUnit;
-
-            DriveInfo? drive = TryGetDriveInfo(shareRootPath);
-            ulong totalAllocationUnits = 0;
-            ulong availableAllocationUnits = 0;
-
-            if (drive != null)
-            {
-                try
-                {
-                    if (drive.IsReady)
-                    {
-                        totalAllocationUnits = unchecked((ulong)Math.Max(0L, drive.TotalSize / (long)bytesPerAllocationUnit));
-                        availableAllocationUnits = unchecked((ulong)Math.Max(0L, drive.AvailableFreeSpace / (long)bytesPerAllocationUnit));
-                    }
-                }
-                catch (IOException)
-                {
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
-            }
-
-            return new VolumeCapacitySnapshot
-            {
-                TotalAllocationUnits = totalAllocationUnits,
-                AvailableAllocationUnits = availableAllocationUnits
-            };
-        }
-
-        private static DriveInfo? TryGetDriveInfo(string shareRootPath)
-        {
-            string volumeRoot = GetVolumeRoot(shareRootPath);
-
-            try
-            {
-                return new DriveInfo(volumeRoot);
-            }
-            catch (ArgumentException)
-            {
-                return null;
-            }
-            catch (IOException)
-            {
-                return null;
-            }
-        }
-
-        private static string GetVolumeRoot(string shareRootPath)
-        {
-            return Path.GetPathRoot(shareRootPath) ?? shareRootPath;
-        }
-
-        private static uint ComputeOpaqueVolumeSerialNumber(string volumeRoot)
-        {
-            string normalizedVolumeRoot = volumeRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
-            uint hash = 2166136261;
-
-            for (int index = 0; index < normalizedVolumeRoot.Length; index++)
-            {
-                hash ^= normalizedVolumeRoot[index];
-                hash *= 16777619;
-            }
-
-            return hash;
-        }
-
-        /// <summary>
-        /// Handle an SMB2 query-directory request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Query-directory request body.</param>
-        /// <returns>Query-directory result.</returns>
-        public OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> HandleQueryDirectory(ulong sessionId, uint treeId, Smb2QueryDirectoryRequest request)
-        {
-            WriteDiagnostic(
-                "Query-directory request received for session " +
-                sessionId +
-                ", tree " +
-                treeId +
-                ", info class " +
-                request.FileInfoClass +
-                " (0x" +
-                ((byte)request.FileInfoClass).ToString("X2") +
-                "), pattern '" +
-                request.FileNamePattern +
-                "'.");
-            Smb2QueryDirectoryRequestValidator.Validate(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryDirectoryResponse());
-            }
-
-            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
-            {
-                return CreateOperationResult(NtStatus.FileClosed, new Smb2QueryDirectoryResponse());
-            }
-
-            if (openRecord.IsNamedPipeEndpoint)
-            {
-                return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryDirectoryResponse());
-            }
-
-            if (Options.RequestCallbacks?.QueryDirectoryCallback != null)
-            {
-                NtStatus? callbackStatus = Options.RequestCallbacks.QueryDirectoryCallback(new OpenCifsServerQueryDirectoryContext
-                {
-                    SessionId = sessionId,
-                    TreeId = treeId,
-                    ShareName = openRecord.ShareName,
-                    FullPath = openRecord.FullPath,
-                    Request = request
-                });
-
-                if (callbackStatus.HasValue && callbackStatus.Value != NtStatus.Success)
-                {
-                    return CreateOperationResult(callbackStatus.Value, new Smb2QueryDirectoryResponse());
-                }
-            }
-
-            if (!openRecord.IsDirectory)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2QueryDirectoryResponse());
-            }
-
-            if (!CanListDirectory(openRecord.DesiredAccess))
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryDirectoryResponse());
-            }
-
-            switch (request.FileInfoClass)
-            {
-                case FileInformationClass.DirectoryInformation:
-                case FileInformationClass.FullDirectoryInformation:
-                case FileInformationClass.BothDirectoryInformation:
-                case FileInformationClass.IdBothDirectoryInformation:
-                case FileInformationClass.IdFullDirectoryInformation:
-                    break;
-                default:
-                    return CreateOperationResult(NtStatus.InvalidInfoClass, new Smb2QueryDirectoryResponse());
-            }
-
-            bool restartScan = (request.Flags & (Smb2QueryDirectoryFlags.RestartScans | Smb2QueryDirectoryFlags.Reopen)) != 0;
-            bool hadExistingEnumeration = !string.IsNullOrEmpty(openRecord.DirectoryEnumerationPattern);
-            string pattern;
-
-            if (restartScan)
-            {
-                pattern = request.FileNamePattern.Length != 0
-                    ? request.FileNamePattern
-                    : (hadExistingEnumeration ? openRecord.DirectoryEnumerationPattern! : "*");
-                openRecord.DirectoryEnumerationPattern = pattern;
-                openRecord.DirectoryEnumerationIndex = 0;
-            }
-            else if (hadExistingEnumeration)
-            {
-                pattern = openRecord.DirectoryEnumerationPattern!;
-            }
-            else
-            {
-                pattern = request.FileNamePattern.Length != 0 ? request.FileNamePattern : "*";
-                openRecord.DirectoryEnumerationPattern = pattern;
-                openRecord.DirectoryEnumerationIndex = 0;
-            }
-
-            List<FileSystemInfo> matchingEntries = EnumerateMatchingDirectoryEntries(openRecord.Backend, openRecord.FullPath, pattern);
-            bool firstPassForPattern = restartScan || !hadExistingEnumeration;
-
-            if (matchingEntries.Count == 0)
-            {
-                return CreateOperationResult(firstPassForPattern ? NtStatus.NoSuchFile : NtStatus.NoMoreFiles, new Smb2QueryDirectoryResponse());
-            }
-
-            int startIndex = firstPassForPattern ? 0 : openRecord.DirectoryEnumerationIndex;
-
-            if (startIndex >= matchingEntries.Count)
-            {
-                return CreateOperationResult(NtStatus.NoMoreFiles, new Smb2QueryDirectoryResponse());
-            }
-
-            bool returnSingleEntry = (request.Flags & Smb2QueryDirectoryFlags.ReturnSingleEntry) != 0;
-            byte[] outputBuffer;
-            int returnedEntryCount;
-            NtStatus bufferStatus = TryBuildDirectoryEnumerationBuffer(
-                openRecord.Backend,
-                request.FileInfoClass,
-                matchingEntries,
-                startIndex,
-                request.OutputBufferLength,
-                returnSingleEntry,
-                out outputBuffer,
-                out returnedEntryCount);
-
-            if (bufferStatus != NtStatus.Success)
-            {
-                return CreateOperationResult(bufferStatus, new Smb2QueryDirectoryResponse());
-            }
-
-            openRecord.DirectoryEnumerationIndex = startIndex + returnedEntryCount;
-            Smb2QueryDirectoryResponse response = new Smb2QueryDirectoryResponse
-            {
-                OutputBuffer = outputBuffer
-            };
-            Smb2QueryDirectoryResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        /// <summary>
-        /// Handle an SMB2 set-info request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Set-info request body.</param>
-        /// <returns>Set-info result.</returns>
-        public OpenCifsServerOperationResult<Smb2SetInfoResponse> HandleSetInfo(ulong sessionId, uint treeId, Smb2SetInfoRequest request)
-        {
-            Smb2SetInfoRequestValidator.Validate(request);
-
-            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-            }
-
-            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
-            {
-                return CreateOperationResult(NtStatus.FileClosed, new Smb2SetInfoResponse());
-            }
-
-            if (openRecord.IsNamedPipeEndpoint)
-            {
-                return CreateOperationResult(NtStatus.NotSupported, new Smb2SetInfoResponse());
-            }
-
-            if (Options.RequestCallbacks?.SetInfoCallback != null)
-            {
-                NtStatus? callbackStatus = Options.RequestCallbacks.SetInfoCallback(new OpenCifsServerSetInfoContext
-                {
-                    SessionId = sessionId,
-                    TreeId = treeId,
-                    ShareName = openRecord.ShareName,
-                    FullPath = openRecord.FullPath,
-                    Request = request
-                });
-
-                if (callbackStatus.HasValue && callbackStatus.Value != NtStatus.Success)
-                {
-                    return CreateOperationResult(callbackStatus.Value, new Smb2SetInfoResponse());
-                }
-            }
-
-            try
-            {
-                switch (request.FileInfoClass)
-                {
-                    case FileInformationClass.BasicInformation:
-                        if (!CanWriteAttributes(openRecord.DesiredAccess))
-                        {
-                            return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-                        }
-
-                        FileBasicInformation basicInformation = FileBasicInformation.ReadFrom(request.Buffer);
-
-                        NtStatus basicInformationStatus = ApplyFileBasicInformation(openRecord, basicInformation, out FileNotifyChangeFilter basicInformationFilter);
-
-                        if (basicInformationStatus != NtStatus.Success)
-                        {
-                            return CreateOperationResult(basicInformationStatus, new Smb2SetInfoResponse());
-                        }
-
-                        PublishModifiedNotification(openRecord.FullPath, basicInformationFilter);
-
-                        break;
-                    case FileInformationClass.AllocationInformation:
-                        if (!CanWriteData(openRecord.DesiredAccess))
-                        {
-                            return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-                        }
-
-                        if (openRecord.IsDirectory || openRecord.Stream == null)
-                        {
-                            return CreateOperationResult(NtStatus.InvalidParameter, new Smb2SetInfoResponse());
-                        }
-
-                        ApplyFileAllocationInformation(openRecord, FileAllocationInformation.ReadFrom(request.Buffer));
-                        break;
-                    case FileInformationClass.EndOfFileInformation:
-                        if (!CanWriteData(openRecord.DesiredAccess))
-                        {
-                            return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-                        }
-
-                        if (openRecord.IsDirectory || openRecord.Stream == null)
-                        {
-                            return CreateOperationResult(NtStatus.InvalidParameter, new Smb2SetInfoResponse());
-                        }
-
-                        ApplyFileEndOfFileInformation(openRecord, FileEndOfFileInformation.ReadFrom(request.Buffer));
-                        break;
-                    case FileInformationClass.DispositionInformation:
-                        if (!CanDelete(openRecord.DesiredAccess))
-                        {
-                            return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-                        }
-
-                        FileDispositionInformation dispositionInformation = FileDispositionInformation.ReadFrom(request.Buffer);
-                        NtStatus dispositionStatus = ApplyDeletePendingState(openRecord, dispositionInformation.DeletePending);
-
-                        if (dispositionStatus != NtStatus.Success)
-                        {
-                            return CreateOperationResult(dispositionStatus, new Smb2SetInfoResponse());
-                        }
-
-                        break;
-                    case FileInformationClass.RenameInformation:
-                        if (!CanDelete(openRecord.DesiredAccess))
-                        {
-                            return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-                        }
-
-                        OpenCifsServerOperationResult<Smb2SetInfoResponse>? renameResult = TryApplyRenameInformation(openRecord, FileRenameInformationType2.ReadFrom(request.Buffer));
-
-                        if (renameResult != null)
-                        {
-                            return renameResult;
-                        }
-
-                        break;
-                    default:
-                        return CreateOperationResult(NtStatus.NotSupported, new Smb2SetInfoResponse());
-                }
-            }
-            catch (ProtocolEncodingException)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2SetInfoResponse());
-            }
-            catch (ArgumentOutOfRangeException)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2SetInfoResponse());
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-            }
-            catch (IOException)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-            }
-
-            Smb2SetInfoResponse response = new Smb2SetInfoResponse();
-            Smb2SetInfoResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
-        /// <summary>
-        /// Handle an SMB2 tree-disconnect request.
-        /// </summary>
-        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
-        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
-        /// <param name="request">Tree-disconnect request body.</param>
-        /// <returns>Operation result.</returns>
-        public OpenCifsServerOperationResult<Smb2TreeDisconnectResponse> HandleTreeDisconnect(ulong sessionId, uint treeId, Smb2TreeDisconnectRequest request)
-        {
-            Smb2TreeDisconnectRequestValidator.Validate(request);
-
-            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
-            {
-                return new OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>
-                {
-                    Status = NtStatus.AccessDenied,
-                    Response = new Smb2TreeDisconnectResponse()
-                };
-            }
-
-            if (!sessionRecord.Trees.TryGetValue(treeId, out ServerTreeRecord? treeRecord) || treeRecord == null)
-            {
-                return new OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>
-                {
-                    Status = NtStatus.ObjectNameNotFound,
-                    Response = new Smb2TreeDisconnectResponse()
-                };
-            }
-
-            CleanupTreeOpenRecords(sessionRecord, treeId);
-            treeRecord.State.Disconnect();
-            treeRecord.State.Dispose();
-            sessionRecord.Trees.Remove(treeId);
-
-            Smb2TreeDisconnectResponse response = new Smb2TreeDisconnectResponse();
-            Smb2TreeDisconnectResponseValidator.Validate(response);
-            return new OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>
-            {
-                Status = NtStatus.Success,
-                Response = response
-            };
         }
 
         private OpenCifsServerSessionSetupResult BeginSessionSetup(Smb2SessionSetupRequest request)
@@ -4696,7 +2310,7 @@ namespace OpenCIFS.Server
             };
         }
 
-        private Smb2CompoundPacketEntry HandleCompoundRequestEntry(Smb2CompoundPacketEntry requestEntry)
+        private async Task<Smb2CompoundPacketEntry> HandleCompoundRequestEntryAsync(Smb2CompoundPacketEntry requestEntry, CancellationToken cancellationToken)
         {
             Smb2Command command = requestEntry.Header.Command;
             long startTimestamp = Stopwatch.GetTimestamp();
@@ -4704,7 +2318,7 @@ namespace OpenCIFS.Server
 
             try
             {
-                Smb2CompoundPacketEntry responseEntry = HandleCompoundRequestEntryCore(requestEntry);
+                Smb2CompoundPacketEntry responseEntry = await HandleCompoundRequestEntryCoreAsync(requestEntry, cancellationToken).ConfigureAwait(false);
                 OpenCifsServerTelemetry.CompleteCommand(command, responseEntry.Header.Status, startTimestamp, activity);
                 return responseEntry;
             }
@@ -4719,7 +2333,7 @@ namespace OpenCIFS.Server
             }
         }
 
-        private Smb2CompoundPacketEntry HandleCompoundRequestEntryCore(Smb2CompoundPacketEntry requestEntry)
+        private async Task<Smb2CompoundPacketEntry> HandleCompoundRequestEntryCoreAsync(Smb2CompoundPacketEntry requestEntry, CancellationToken cancellationToken)
         {
             Smb2Header requestHeader = requestEntry.Header;
             byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(requestHeader.Command, requestEntry.Payload);
@@ -4760,7 +2374,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.Logoff:
                     Smb2LogoffRequest logoffRequest = Smb2LogoffRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Logoff, expectedSessionId: requestHeader.SessionId);
-                    OpenCifsServerOperationResult<Smb2LogoffResponse> logoffResult = HandleLogoff(requestHeader.SessionId, logoffRequest);
+                    OpenCifsServerOperationResult<Smb2LogoffResponse> logoffResult = await HandleLogoffAsync(requestHeader.SessionId, logoffRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, logoffResult.Status, sessionId: requestHeader.SessionId),
                         logoffResult.Response.ToByteArray());
@@ -4781,7 +2395,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.TreeDisconnect:
                     Smb2TreeDisconnectRequest treeDisconnectRequest = Smb2TreeDisconnectRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.TreeDisconnect, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2TreeDisconnectResponse> treeDisconnectResult = HandleTreeDisconnect(requestHeader.SessionId, requestHeader.TreeId, treeDisconnectRequest);
+                    OpenCifsServerOperationResult<Smb2TreeDisconnectResponse> treeDisconnectResult = await HandleTreeDisconnectAsync(requestHeader.SessionId, requestHeader.TreeId, treeDisconnectRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, treeDisconnectResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         treeDisconnectResult.Response.ToByteArray());
@@ -4804,7 +2418,7 @@ namespace OpenCIFS.Server
                         createRequest.ShareAccess.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) +
                         ".");
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Create, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2CreateResponse> createResult = HandleCreate(requestHeader.SessionId, requestHeader.TreeId, createRequest);
+                    OpenCifsServerOperationResult<Smb2CreateResponse> createResult = await HandleCreateAsync(requestHeader.SessionId, requestHeader.TreeId, createRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, createResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         createResult.Response.ToByteArray());
@@ -4812,7 +2426,7 @@ namespace OpenCIFS.Server
                     Smb2ReadRequest readRequest = Smb2ReadRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Read, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
                     ValidateReadWriteCreditCharge(requestHeader, readRequest.Length, nameof(requestHeader));
-                    OpenCifsServerOperationResult<Smb2ReadResponse> readResult = HandleRead(requestHeader.SessionId, requestHeader.TreeId, readRequest);
+                    OpenCifsServerOperationResult<Smb2ReadResponse> readResult = await HandleReadAsync(requestHeader.SessionId, requestHeader.TreeId, readRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, readResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         readResult.Response.ToByteArray());
@@ -4820,21 +2434,21 @@ namespace OpenCIFS.Server
                     Smb2WriteRequest writeRequest = Smb2WriteRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Write, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
                     ValidateReadWriteCreditCharge(requestHeader, checked((uint)writeRequest.DataBuffer.Length), nameof(requestHeader));
-                    OpenCifsServerOperationResult<Smb2WriteResponse> writeResult = HandleWrite(requestHeader.SessionId, requestHeader.TreeId, writeRequest);
+                    OpenCifsServerOperationResult<Smb2WriteResponse> writeResult = await HandleWriteAsync(requestHeader.SessionId, requestHeader.TreeId, writeRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, writeResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         writeResult.Response.ToByteArray());
                 case Smb2Command.Flush:
                     Smb2FlushRequest flushRequest = Smb2FlushRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Flush, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2FlushResponse> flushResult = HandleFlush(requestHeader.SessionId, requestHeader.TreeId, flushRequest);
+                    OpenCifsServerOperationResult<Smb2FlushResponse> flushResult = await HandleFlushAsync(requestHeader.SessionId, requestHeader.TreeId, flushRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, flushResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         flushResult.Response.ToByteArray());
                 case Smb2Command.Close:
                     Smb2CloseRequest closeRequest = Smb2CloseRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Close, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = HandleClose(requestHeader.SessionId, requestHeader.TreeId, closeRequest);
+                    OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = await HandleCloseAsync(requestHeader.SessionId, requestHeader.TreeId, closeRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, closeResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         closeResult.Response.ToByteArray());
@@ -4871,7 +2485,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.Ioctl:
                     Smb2IoctlRequest ioctlRequest = Smb2IoctlRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Ioctl, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2IoctlResponse> ioctlResult = HandleIoctl(requestHeader.SessionId, requestHeader.TreeId, ioctlRequest);
+                    OpenCifsServerOperationResult<Smb2IoctlResponse> ioctlResult = await HandleIoctlAsync(requestHeader.SessionId, requestHeader.TreeId, ioctlRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, ioctlResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         ioctlResult.Response.ToByteArray());
@@ -4894,21 +2508,21 @@ namespace OpenCIFS.Server
                         queryInfoRequest.Flags.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) +
                         ".");
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.QueryInfo, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2QueryInfoResponse> queryInfoResult = HandleQueryInfo(requestHeader.SessionId, requestHeader.TreeId, queryInfoRequest);
+                    OpenCifsServerOperationResult<Smb2QueryInfoResponse> queryInfoResult = await HandleQueryInfoAsync(requestHeader.SessionId, requestHeader.TreeId, queryInfoRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, queryInfoResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         queryInfoResult.Response.ToByteArray());
                 case Smb2Command.SetInfo:
                     Smb2SetInfoRequest setInfoRequest = Smb2SetInfoRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.SetInfo, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2SetInfoResponse> setInfoResult = HandleSetInfo(requestHeader.SessionId, requestHeader.TreeId, setInfoRequest);
+                    OpenCifsServerOperationResult<Smb2SetInfoResponse> setInfoResult = await HandleSetInfoAsync(requestHeader.SessionId, requestHeader.TreeId, setInfoRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, setInfoResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         setInfoResult.Response.ToByteArray());
                 case Smb2Command.QueryDirectory:
                     Smb2QueryDirectoryRequest queryDirectoryRequest = Smb2QueryDirectoryRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.QueryDirectory, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> queryDirectoryResult = HandleQueryDirectory(requestHeader.SessionId, requestHeader.TreeId, queryDirectoryRequest);
+                    OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> queryDirectoryResult = await HandleQueryDirectoryAsync(requestHeader.SessionId, requestHeader.TreeId, queryDirectoryRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, queryDirectoryResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         queryDirectoryResult.Response.ToByteArray());
@@ -4917,20 +2531,20 @@ namespace OpenCIFS.Server
             }
         }
 
-        private Smb2CompoundPacket HandleRelatedCompoundRequestPacket(Smb2CompoundPacket requestPacket)
+        private async Task<Smb2CompoundPacket> HandleRelatedCompoundRequestPacketAsync(Smb2CompoundPacket requestPacket, CancellationToken cancellationToken)
         {
             List<Smb2CompoundPacketEntry> responseEntries = new List<Smb2CompoundPacketEntry>(requestPacket.Entries.Count);
             RelatedCompoundContext context = new RelatedCompoundContext();
 
             for (int index = 0; index < requestPacket.Entries.Count; index++)
             {
-                responseEntries.Add(HandleRelatedCompoundRequestEntry(requestPacket.Entries[index], context, isFirstEntry: index == 0));
+                responseEntries.Add(await HandleRelatedCompoundRequestEntryAsync(requestPacket.Entries[index], context, index == 0, cancellationToken).ConfigureAwait(false));
             }
 
             return new Smb2CompoundPacket(responseEntries);
         }
 
-        private Smb2CompoundPacketEntry HandleRelatedCompoundRequestEntry(Smb2CompoundPacketEntry requestEntry, RelatedCompoundContext context, bool isFirstEntry)
+        private async Task<Smb2CompoundPacketEntry> HandleRelatedCompoundRequestEntryAsync(Smb2CompoundPacketEntry requestEntry, RelatedCompoundContext context, bool isFirstEntry, CancellationToken cancellationToken)
         {
             Smb2Command command = requestEntry.Header.Command;
             long startTimestamp = Stopwatch.GetTimestamp();
@@ -4938,7 +2552,7 @@ namespace OpenCIFS.Server
 
             try
             {
-                Smb2CompoundPacketEntry responseEntry = HandleRelatedCompoundRequestEntryCore(requestEntry, context, isFirstEntry);
+                Smb2CompoundPacketEntry responseEntry = await HandleRelatedCompoundRequestEntryCoreAsync(requestEntry, context, isFirstEntry, cancellationToken).ConfigureAwait(false);
                 OpenCifsServerTelemetry.CompleteCommand(command, responseEntry.Header.Status, startTimestamp, activity);
                 return responseEntry;
             }
@@ -4953,7 +2567,7 @@ namespace OpenCIFS.Server
             }
         }
 
-        private Smb2CompoundPacketEntry HandleRelatedCompoundRequestEntryCore(Smb2CompoundPacketEntry requestEntry, RelatedCompoundContext context, bool isFirstEntry)
+        private async Task<Smb2CompoundPacketEntry> HandleRelatedCompoundRequestEntryCoreAsync(Smb2CompoundPacketEntry requestEntry, RelatedCompoundContext context, bool isFirstEntry, CancellationToken cancellationToken)
         {
             Smb2Header requestHeader = requestEntry.Header;
             byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(requestHeader.Command, requestEntry.Payload);
@@ -5030,7 +2644,7 @@ namespace OpenCIFS.Server
                 {
                     ValidateAndAcceptRequestHeader(effectiveHeader, Smb2Command.TreeDisconnect, expectedSessionId: effectiveHeader.SessionId, expectedTreeId: effectiveHeader.TreeId, allowedRequestFlags: isFirstEntry ? Smb2HeaderFlags.None : Smb2HeaderFlags.RelatedOperations);
                     Smb2TreeDisconnectRequest treeDisconnectRequest = Smb2TreeDisconnectRequest.ReadFrom(trimmedPayload);
-                    OpenCifsServerOperationResult<Smb2TreeDisconnectResponse> treeDisconnectResult = HandleTreeDisconnect(effectiveHeader.SessionId, effectiveHeader.TreeId, treeDisconnectRequest);
+                    OpenCifsServerOperationResult<Smb2TreeDisconnectResponse> treeDisconnectResult = await HandleTreeDisconnectAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, treeDisconnectRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: treeDisconnectResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5049,7 +2663,7 @@ namespace OpenCIFS.Server
                 {
                     ValidateAndAcceptRequestHeader(effectiveHeader, Smb2Command.Create, expectedSessionId: effectiveHeader.SessionId, expectedTreeId: effectiveHeader.TreeId, allowedRequestFlags: isFirstEntry ? Smb2HeaderFlags.None : Smb2HeaderFlags.RelatedOperations);
                     Smb2CreateRequest createRequest = Smb2CreateRequest.ReadFrom(trimmedPayload);
-                    OpenCifsServerOperationResult<Smb2CreateResponse> createResult = HandleCreate(effectiveHeader.SessionId, effectiveHeader.TreeId, createRequest);
+                    OpenCifsServerOperationResult<Smb2CreateResponse> createResult = await HandleCreateAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, createRequest, cancellationToken).ConfigureAwait(false);
                     bool hasGeneratedFileId = createResult.Status == NtStatus.Success && (createResult.Response.PersistentFileId != 0 || createResult.Response.VolatileFileId != 0);
                     context.Update(
                         status: createResult.Status,
@@ -5077,7 +2691,7 @@ namespace OpenCIFS.Server
                     ValidateReadWriteCreditCharge(effectiveHeader, checked((uint)writeRequest.DataBuffer.Length), nameof(effectiveHeader));
                     writeRequest.PersistentFileId = persistentFileId;
                     writeRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2WriteResponse> writeResult = HandleWrite(effectiveHeader.SessionId, effectiveHeader.TreeId, writeRequest);
+                    OpenCifsServerOperationResult<Smb2WriteResponse> writeResult = await HandleWriteAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, writeRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: writeResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5103,7 +2717,7 @@ namespace OpenCIFS.Server
                     Smb2FlushRequest flushRequest = Smb2FlushRequest.ReadFrom(trimmedPayload);
                     flushRequest.PersistentFileId = persistentFileId;
                     flushRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2FlushResponse> flushResult = HandleFlush(effectiveHeader.SessionId, effectiveHeader.TreeId, flushRequest);
+                    OpenCifsServerOperationResult<Smb2FlushResponse> flushResult = await HandleFlushAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, flushRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: flushResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5130,7 +2744,7 @@ namespace OpenCIFS.Server
                     ValidateReadWriteCreditCharge(effectiveHeader, readRequest.Length, nameof(effectiveHeader));
                     readRequest.PersistentFileId = persistentFileId;
                     readRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2ReadResponse> readResult = HandleRead(effectiveHeader.SessionId, effectiveHeader.TreeId, readRequest);
+                    OpenCifsServerOperationResult<Smb2ReadResponse> readResult = await HandleReadAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, readRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: readResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5156,7 +2770,7 @@ namespace OpenCIFS.Server
                     Smb2CloseRequest closeRequest = Smb2CloseRequest.ReadFrom(trimmedPayload);
                     closeRequest.PersistentFileId = persistentFileId;
                     closeRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = HandleClose(effectiveHeader.SessionId, effectiveHeader.TreeId, closeRequest);
+                    OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = await HandleCloseAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, closeRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: closeResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5208,7 +2822,7 @@ namespace OpenCIFS.Server
                     Smb2QueryInfoRequest queryInfoRequest = Smb2QueryInfoRequest.ReadFrom(trimmedPayload);
                     queryInfoRequest.PersistentFileId = persistentFileId;
                     queryInfoRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2QueryInfoResponse> queryInfoResult = HandleQueryInfo(effectiveHeader.SessionId, effectiveHeader.TreeId, queryInfoRequest);
+                    OpenCifsServerOperationResult<Smb2QueryInfoResponse> queryInfoResult = await HandleQueryInfoAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, queryInfoRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: queryInfoResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5234,7 +2848,7 @@ namespace OpenCIFS.Server
                     Smb2SetInfoRequest setInfoRequest = Smb2SetInfoRequest.ReadFrom(trimmedPayload);
                     setInfoRequest.PersistentFileId = persistentFileId;
                     setInfoRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2SetInfoResponse> setInfoResult = HandleSetInfo(effectiveHeader.SessionId, effectiveHeader.TreeId, setInfoRequest);
+                    OpenCifsServerOperationResult<Smb2SetInfoResponse> setInfoResult = await HandleSetInfoAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, setInfoRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: setInfoResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5260,7 +2874,7 @@ namespace OpenCIFS.Server
                     Smb2QueryDirectoryRequest queryDirectoryRequest = Smb2QueryDirectoryRequest.ReadFrom(trimmedPayload);
                     queryDirectoryRequest.PersistentFileId = persistentFileId;
                     queryDirectoryRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> queryDirectoryResult = HandleQueryDirectory(effectiveHeader.SessionId, effectiveHeader.TreeId, queryDirectoryRequest);
+                    OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> queryDirectoryResult = await HandleQueryDirectoryAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, queryDirectoryRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: queryDirectoryResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5314,7 +2928,7 @@ namespace OpenCIFS.Server
 
                     ioctlRequest.PersistentFileId = persistentFileId;
                     ioctlRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2IoctlResponse> ioctlResult = HandleIoctl(effectiveHeader.SessionId, effectiveHeader.TreeId, ioctlRequest);
+                    OpenCifsServerOperationResult<Smb2IoctlResponse> ioctlResult = await HandleIoctlAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, ioctlRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: ioctlResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -5623,24 +3237,6 @@ namespace OpenCIFS.Server
             }
         }
 
-        private void CleanupSessionRecord(ServerSessionRecord sessionRecord)
-        {
-            List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
-
-            for (int index = 0; index < volatileFileIds.Count; index++)
-            {
-                CloseOpenRecord(sessionRecord, volatileFileIds[index]);
-            }
-
-            foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
-            {
-                treeRecord.State.Dispose();
-            }
-
-            sessionRecord.Trees.Clear();
-            sessionRecord.State.Dispose();
-        }
-
         private static Smb2IoctlResponse CreateIoctlResponse(Smb2IoctlRequest request)
         {
             Smb2IoctlResponse response = new Smb2IoctlResponse
@@ -5940,52 +3536,6 @@ namespace OpenCIFS.Server
             return true;
         }
 
-        private void CleanupTreeOpenRecords(ServerSessionRecord sessionRecord, uint treeId)
-        {
-            List<ulong> volatileFileIds = new List<ulong>();
-
-            foreach (KeyValuePair<ulong, ServerOpenRecord> entry in sessionRecord.Opens)
-            {
-                if (entry.Value.TreeId == treeId)
-                {
-                    volatileFileIds.Add(entry.Key);
-                }
-            }
-
-            for (int index = 0; index < volatileFileIds.Count; index++)
-            {
-                CloseOpenRecord(sessionRecord, volatileFileIds[index]);
-            }
-        }
-
-        private void CloseOpenRecord(ServerSessionRecord sessionRecord, ulong volatileFileId)
-        {
-            if (sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord))
-            {
-                string fullPath = openRecord.FullPath;
-                bool deletePending = openRecord.State.IsDeletePending;
-                bool isDirectory = openRecord.IsDirectory;
-                OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
-                QueueCancelledChangeNotifyResponsesForOpen(volatileFileId);
-                openRecord.Dispose();
-                sessionRecord.Opens.Remove(volatileFileId);
-
-                if (leaseRecord != null)
-                {
-                    leaseRecord.OpenCount = Math.Max(0, leaseRecord.OpenCount - 1);
-                    _SharedState.RemoveLeaseRecordIfUnused(leaseRecord);
-                }
-
-                if (deletePending && !HasOpenRecordsForPath(fullPath))
-                {
-                    if (DeleteBackingObjectIfPresent(openRecord.Backend, fullPath))
-                    {
-                        PublishNameChangeNotification(fullPath, isDirectory, FileNotifyAction.Removed);
-                    }
-                }
-            }
-        }
-
         private NtStatus ApplyByteRangeLocks(ServerOpenRecord openRecord, IReadOnlyList<Smb2LockElement> lockElements)
         {
             List<ServerByteRangeLock> pendingAdds = new List<ServerByteRangeLock>();
@@ -6045,7 +3595,7 @@ namespace OpenCIFS.Server
                 return true;
             }
 
-            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForPath(openRecord.FullPath))
+            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForFile(openRecord))
             {
                 if (!RangesOverlap(offset, endOffset, byteRangeLock.Offset, byteRangeLock.EndOffset))
                 {
@@ -6058,7 +3608,7 @@ namespace OpenCIFS.Server
                 }
             }
 
-            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForPath(openRecord.FullPath))
+            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForFile(openRecord))
             {
                 if (!TryGetRangeEnd(detachedLock.Offset, detachedLock.Length, out ulong detachedEndOffset))
                 {
@@ -6082,7 +3632,7 @@ namespace OpenCIFS.Server
                 return true;
             }
 
-            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForPath(openRecord.FullPath))
+            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForFile(openRecord))
             {
                 if (!RangesOverlap(offset, endOffset, byteRangeLock.Offset, byteRangeLock.EndOffset))
                 {
@@ -6095,7 +3645,7 @@ namespace OpenCIFS.Server
                 }
             }
 
-            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForPath(openRecord.FullPath))
+            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForFile(openRecord))
             {
                 if (!TryGetRangeEnd(detachedLock.Offset, detachedLock.Length, out ulong detachedEndOffset))
                 {
@@ -6163,7 +3713,7 @@ namespace OpenCIFS.Server
                 return true;
             }
 
-            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForPath(openRecord.FullPath))
+            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForFile(openRecord))
             {
                 if (ContainsLockReference(pendingRemovals, byteRangeLock))
                 {
@@ -6181,7 +3731,7 @@ namespace OpenCIFS.Server
                 }
             }
 
-            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForPath(openRecord.FullPath))
+            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForFile(openRecord))
             {
                 if (!TryGetRangeEnd(detachedLock.Offset, detachedLock.Length, out ulong detachedEndOffset))
                 {
@@ -6215,48 +3765,6 @@ namespace OpenCIFS.Server
             }
 
             return false;
-        }
-
-        private IEnumerable<ServerByteRangeLock> EnumerateLocksForPath(string fullPath)
-        {
-            foreach (OpenCifsServerHost host in _SharedState.Hosts)
-            {
-                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
-                {
-                    foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
-                    {
-                        if (!string.Equals(openRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
-
-                        for (int index = 0; index < openRecord.Locks.Count; index++)
-                        {
-                            yield return openRecord.Locks[index];
-                        }
-                    }
-                }
-            }
-        }
-
-        private IEnumerable<OpenCifsServerDetachedByteRangeLock> EnumerateDetachedLocksForPath(string fullPath)
-        {
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
-
-                if (!string.Equals(durableOpenRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                for (int lockIndex = 0; lockIndex < durableOpenRecord.Locks.Count; lockIndex++)
-                {
-                    yield return durableOpenRecord.Locks[lockIndex];
-                }
-            }
         }
 
         private static bool ContainsLockReference(IReadOnlyList<ServerByteRangeLock> locks, ServerByteRangeLock candidate)
@@ -6295,485 +3803,6 @@ namespace OpenCIFS.Server
             return leftStart < rightEnd && rightStart < leftEnd;
         }
 
-        private NtStatus ApplyFileBasicInformation(ServerOpenRecord openRecord, FileBasicInformation information, out FileNotifyChangeFilter changeNotifyFilter)
-        {
-            changeNotifyFilter = FileNotifyChangeFilter.None;
-            bool explicitChangeTimeApplied = false;
-            bool mutatedCreationTime = false;
-            bool mutatedAccessTime = false;
-            bool mutatedWriteTime = false;
-            bool mutatedAttributes = false;
-
-            if (information.ChangeTime != 0)
-            {
-                if (IsEnableStickyFileTimeDirective(information.ChangeTime))
-                {
-                    openRecord.SuppressChangeTimeUpdates = false;
-                }
-                else
-                {
-                    openRecord.SuppressChangeTimeUpdates = true;
-
-                    if (ShouldApplyExplicitFileTime(information.ChangeTime))
-                    {
-                        if (!TrySetTrackedFileTime(openRecord.Backend, openRecord.FullPath, FileTimeField.Change, information.ChangeTime))
-                        {
-                            return NtStatus.InvalidParameter;
-                        }
-
-                        explicitChangeTimeApplied = true;
-                    }
-                }
-            }
-
-            if (ShouldApplyExplicitFileTime(information.CreationTime))
-            {
-                if (!TrySetTrackedFileTime(openRecord.Backend, openRecord.FullPath, FileTimeField.Creation, information.CreationTime))
-                {
-                    return NtStatus.InvalidParameter;
-                }
-
-                mutatedCreationTime = true;
-            }
-
-            if (information.LastAccessTime != 0)
-            {
-                if (IsEnableStickyFileTimeDirective(information.LastAccessTime))
-                {
-                    openRecord.SuppressAccessTimeUpdates = false;
-                }
-                else
-                {
-                    openRecord.SuppressAccessTimeUpdates = true;
-
-                    if (ShouldApplyExplicitFileTime(information.LastAccessTime))
-                    {
-                        if (!TrySetTrackedFileTime(openRecord.Backend, openRecord.FullPath, FileTimeField.LastAccess, information.LastAccessTime))
-                        {
-                            return NtStatus.InvalidParameter;
-                        }
-
-                        mutatedAccessTime = true;
-                    }
-                }
-            }
-
-            if (information.LastWriteTime != 0)
-            {
-                if (IsEnableStickyFileTimeDirective(information.LastWriteTime))
-                {
-                    openRecord.SuppressModificationTimeUpdates = false;
-                }
-                else
-                {
-                    openRecord.SuppressModificationTimeUpdates = true;
-
-                    if (ShouldApplyExplicitFileTime(information.LastWriteTime))
-                    {
-                        if (!TrySetTrackedFileTime(openRecord.Backend, openRecord.FullPath, FileTimeField.LastWrite, information.LastWriteTime))
-                        {
-                            return NtStatus.InvalidParameter;
-                        }
-
-                        mutatedWriteTime = true;
-                    }
-                }
-            }
-
-            if (information.FileAttributes != ProtocolFileAttributes.None)
-            {
-                openRecord.Backend.SetAttributes(openRecord.FullPath, MapFileAttributes(information.FileAttributes));
-                mutatedAttributes = true;
-            }
-
-            if (!explicitChangeTimeApplied &&
-                !openRecord.SuppressChangeTimeUpdates &&
-                (mutatedCreationTime || mutatedAccessTime || mutatedWriteTime || mutatedAttributes))
-            {
-                SetTrackedChangeTime(openRecord.Backend, openRecord.FullPath, ToFileTimeUtc(DateTimeOffset.UtcNow));
-            }
-
-            if (mutatedCreationTime)
-            {
-                changeNotifyFilter |= FileNotifyChangeFilter.Creation;
-            }
-
-            if (mutatedAccessTime)
-            {
-                changeNotifyFilter |= FileNotifyChangeFilter.LastAccess;
-            }
-
-            if (mutatedWriteTime)
-            {
-                changeNotifyFilter |= FileNotifyChangeFilter.LastWrite;
-            }
-
-            if (mutatedAttributes)
-            {
-                changeNotifyFilter |= FileNotifyChangeFilter.Attributes;
-            }
-
-            return NtStatus.Success;
-        }
-
-        private void ApplyFileAllocationInformation(ServerOpenRecord openRecord, FileAllocationInformation information)
-        {
-            if (openRecord.Stream == null)
-            {
-                throw new InvalidOperationException("A file stream is required for FILE_ALLOCATION_INFORMATION.");
-            }
-
-            ulong endOfFile = unchecked((ulong)Math.Max(0L, openRecord.Stream.Length));
-            SetDeclaredAllocationSize(openRecord.FullPath, information.AllocationSize, endOfFile);
-            PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size | NoteTimestampMutation(openRecord, updateChange: true));
-        }
-
-        private void ApplyFileEndOfFileInformation(ServerOpenRecord openRecord, FileEndOfFileInformation information)
-        {
-            if (openRecord.Stream == null)
-            {
-                throw new InvalidOperationException("A file stream is required for FILE_END_OF_FILE_INFORMATION.");
-            }
-
-            openRecord.Stream.SetLength(checked((long)information.EndOfFile));
-            EnsureDeclaredAllocationSize(openRecord.FullPath, information.EndOfFile);
-            PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size | NoteTimestampMutation(openRecord, updateLastWrite: true, updateChange: true));
-        }
-
-        private NtStatus ApplyDeletePendingState(ServerOpenRecord openRecord, bool deletePending)
-        {
-            if (!deletePending)
-            {
-                SetDeletePendingForPath(openRecord.FullPath, deletePending: false);
-                return NtStatus.Success;
-            }
-
-            SystemFileAttributes existingAttributes;
-
-            try
-            {
-                existingAttributes = openRecord.Backend.GetAttributes(openRecord.FullPath);
-            }
-            catch (DirectoryNotFoundException)
-            {
-                return NtStatus.ObjectNameNotFound;
-            }
-            catch (FileNotFoundException)
-            {
-                return NtStatus.ObjectNameNotFound;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return NtStatus.AccessDenied;
-            }
-            catch (IOException)
-            {
-                return NtStatus.AccessDenied;
-            }
-
-            if ((existingAttributes & SystemFileAttributes.ReadOnly) != 0)
-            {
-                return NtStatus.CannotDelete;
-            }
-
-            if (openRecord.IsDirectory)
-            {
-                try
-                {
-                    int childCount;
-
-                    using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageEnumerate))
-                    {
-                        childCount = openRecord.Backend.EnumerateFileSystemInfos(openRecord.FullPath).Count;
-                        storage.Succeed();
-                    }
-
-                    if (childCount != 0)
-                    {
-                        return NtStatus.DirectoryNotEmpty;
-                    }
-                }
-                catch (DirectoryNotFoundException)
-                {
-                    return NtStatus.ObjectNameNotFound;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    return NtStatus.AccessDenied;
-                }
-                catch (IOException)
-                {
-                    return NtStatus.AccessDenied;
-                }
-            }
-
-            SetDeletePendingForPath(openRecord.FullPath, deletePending: true);
-            return NtStatus.Success;
-        }
-
-        private OpenCifsServerOperationResult<Smb2SetInfoResponse>? TryApplyRenameInformation(ServerOpenRecord openRecord, FileRenameInformationType2 information)
-        {
-            if (openRecord.State.IsDeletePending)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-            }
-
-            if (!TryResolveRenameDestinationFullPath(openRecord, information, out string normalizedPath, out string? destinationFullPath, out NtStatus destinationPathStatus) || destinationFullPath == null)
-            {
-                return CreateOperationResult(destinationPathStatus, new Smb2SetInfoResponse());
-            }
-
-            string? destinationParent = Path.GetDirectoryName(destinationFullPath);
-
-            if (string.IsNullOrEmpty(destinationParent) || !openRecord.Backend.DirectoryExists(destinationParent))
-            {
-                return CreateOperationResult(NtStatus.ObjectPathNotFound, new Smb2SetInfoResponse());
-            }
-
-            if (openRecord.Backend.DirectoryExists(destinationFullPath))
-            {
-                return CreateOperationResult(NtStatus.ObjectNameCollision, new Smb2SetInfoResponse());
-            }
-
-            if (openRecord.IsDirectory && HasOtherOpenRecordsWithinDirectory(openRecord.FullPath, openRecord.State.VolatileFileId))
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-            }
-
-            if (string.Equals(openRecord.FullPath, destinationFullPath, StringComparison.OrdinalIgnoreCase))
-            {
-                UpdateOpenRecordsForRename(openRecord.FullPath, destinationFullPath, normalizedPath);
-                NoteTimestampMutation(openRecord, updateChange: true);
-                return null;
-            }
-
-            bool destinationExists = openRecord.Backend.FileExists(destinationFullPath);
-
-            if (destinationExists && !information.ReplaceIfExists)
-            {
-                return CreateOperationResult(NtStatus.ObjectNameCollision, new Smb2SetInfoResponse());
-            }
-
-            if (destinationExists && HasOpenRecordsForPath(destinationFullPath))
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2SetInfoResponse());
-            }
-
-            if (destinationExists)
-            {
-                DeleteBackingObjectIfPresent(openRecord.Backend, destinationFullPath);
-            }
-
-            string sourceFullPath = openRecord.FullPath;
-
-            if (openRecord.IsDirectory)
-            {
-                using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageRename))
-                {
-                    openRecord.Backend.Move(sourceFullPath, destinationFullPath, isDirectory: true);
-                    storage.Succeed();
-                }
-                MoveDeclaredAllocationSizesForDirectoryRename(sourceFullPath, destinationFullPath);
-                MoveTrackedFileTimestampsForDirectoryRename(sourceFullPath, destinationFullPath);
-            }
-            else
-            {
-                using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageRename))
-                {
-                    openRecord.Backend.Move(sourceFullPath, destinationFullPath, isDirectory: false);
-                    storage.Succeed();
-                }
-                MoveDeclaredAllocationSize(sourceFullPath, destinationFullPath);
-                MoveTrackedFileTimestamp(sourceFullPath, destinationFullPath);
-            }
-
-            UpdateOpenRecordsForRename(sourceFullPath, destinationFullPath, normalizedPath);
-            NoteTimestampMutation(openRecord, updateChange: true);
-            PublishRenameNotification(sourceFullPath, destinationFullPath, openRecord.IsDirectory);
-            return null;
-        }
-
-        private bool TryResolveRenameDestinationFullPath(
-            ServerOpenRecord sourceOpenRecord,
-            FileRenameInformationType2 information,
-            out string normalizedPath,
-            out string? destinationFullPath,
-            out NtStatus status)
-        {
-            normalizedPath = NormalizeRenamePath(information.FileName);
-            destinationFullPath = null;
-
-            if (information.RootDirectory == 0)
-            {
-                return TryResolveShareFilePath(sourceOpenRecord.ShareRootPath, normalizedPath, out destinationFullPath, out status);
-            }
-
-            if (!_Sessions.TryGetValue(sourceOpenRecord.SessionId, out ServerSessionRecord? sessionRecord) ||
-                sessionRecord == null ||
-                !sessionRecord.Opens.TryGetValue(information.RootDirectory, out ServerOpenRecord? rootDirectoryOpenRecord) ||
-                rootDirectoryOpenRecord == null ||
-                rootDirectoryOpenRecord.TreeId != sourceOpenRecord.TreeId ||
-                !rootDirectoryOpenRecord.IsDirectory)
-            {
-                status = NtStatus.InvalidParameter;
-                return false;
-            }
-
-            string rootRelativePath = rootDirectoryOpenRecord.State.Path == "\\"
-                ? string.Empty
-                : rootDirectoryOpenRecord.State.Path.Replace('/', '\\').Trim('\\');
-            string combinedRelativePath = string.IsNullOrEmpty(rootRelativePath)
-                ? normalizedPath
-                : rootRelativePath + "\\" + normalizedPath;
-            return TryResolveShareFilePath(sourceOpenRecord.ShareRootPath, combinedRelativePath, out destinationFullPath, out status);
-        }
-
-        private bool TryValidateCreateOpenSemantics(string fullPath, uint desiredAccess, uint shareAccess, out NtStatus status)
-        {
-            if (HasDeletePendingConflict(fullPath))
-            {
-                status = NtStatus.DeletePending;
-                return false;
-            }
-
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForPath(fullPath);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                if (matchingOpens[index].State.IsDeletePending)
-                {
-                    status = NtStatus.DeletePending;
-                    return false;
-                }
-            }
-
-            bool requestRead = CanReadData(desiredAccess);
-            bool requestWrite = CanWrite(desiredAccess);
-            bool requestDelete = CanDelete(desiredAccess);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                ServerOpenRecord openRecord = matchingOpens[index];
-
-                if (requestRead && (openRecord.ShareAccess & FileShareRead) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (requestWrite && (openRecord.ShareAccess & FileShareWrite) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (requestDelete && (openRecord.ShareAccess & FileShareDelete) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (openRecord.CanReadData && (shareAccess & FileShareRead) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (openRecord.CanWrite && (shareAccess & FileShareWrite) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (openRecord.CanDelete && (shareAccess & FileShareDelete) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
-
-                if (!string.Equals(durableOpenRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (durableOpenRecord.IsDeletePending)
-                {
-                    status = NtStatus.DeletePending;
-                    return false;
-                }
-
-                if (requestRead && (durableOpenRecord.ShareAccess & FileShareRead) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (requestWrite && (durableOpenRecord.ShareAccess & FileShareWrite) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (requestDelete && (durableOpenRecord.ShareAccess & FileShareDelete) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (durableOpenRecord.CanReadData && (shareAccess & FileShareRead) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (durableOpenRecord.CanWrite && (shareAccess & FileShareWrite) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-
-                if (durableOpenRecord.CanDelete && (shareAccess & FileShareDelete) == 0)
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-            }
-
-            status = NtStatus.Success;
-            return true;
-        }
-
-        private Smb2OplockLevel DetermineGrantedCreateOplockLevel(Smb2CreateRequest request, bool isDirectoryRequest, string fullPath)
-        {
-            if (isDirectoryRequest)
-            {
-                return Smb2OplockLevel.None;
-            }
-
-            if (request.RequestedOplockLevel == Smb2OplockLevel.Batch)
-            {
-                return HasOpenRecordsForPath(fullPath)
-                    ? Smb2OplockLevel.None
-                    : Smb2OplockLevel.Batch;
-            }
-
-            if (request.RequestedOplockLevel == Smb2OplockLevel.Exclusive)
-            {
-                return HasOpenRecordsForPath(fullPath)
-                    ? Smb2OplockLevel.None
-                    : Smb2OplockLevel.Exclusive;
-            }
-
-            return Smb2OplockLevel.None;
-        }
-
         private static Smb2LeaseState NormalizeLeaseState(Smb2LeaseState leaseState)
         {
             return leaseState & (Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching);
@@ -6782,82 +3811,6 @@ namespace OpenCIFS.Server
         private static bool LeaseStateSupportsDurableReconnect(Smb2LeaseState leaseState)
         {
             return (NormalizeLeaseState(leaseState) & Smb2LeaseState.HandleCaching) != 0;
-        }
-
-        private Smb2LeaseState DetermineGrantedCreateLeaseState(string fullPath, OpenCifsServerLeaseRecord? existingLeaseRecord, Smb2LeaseState requestedLeaseState)
-        {
-            Smb2LeaseState normalizedRequestedState = NormalizeLeaseState(requestedLeaseState);
-
-            if (existingLeaseRecord != null)
-            {
-                if (existingLeaseRecord.IsBreaking)
-                {
-                    return existingLeaseRecord.LeaseState;
-                }
-
-                if (HasConflictingOpenForLease(fullPath, existingLeaseRecord))
-                {
-                    return Smb2LeaseState.None;
-                }
-
-                return normalizedRequestedState == Smb2LeaseState.None
-                    ? existingLeaseRecord.LeaseState
-                    : normalizedRequestedState;
-            }
-
-            return HasConflictingOpenForLease(fullPath, excludedLeaseRecord: null)
-                ? Smb2LeaseState.None
-                : normalizedRequestedState;
-        }
-
-        private bool HasConflictingOpenForLease(string fullPath, OpenCifsServerLeaseRecord? excludedLeaseRecord)
-        {
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForPath(fullPath);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                ServerOpenRecord openRecord = matchingOpens[index];
-
-                if (excludedLeaseRecord != null &&
-                    ReferenceEquals(openRecord.LeaseRecord, excludedLeaseRecord))
-                {
-                    continue;
-                }
-
-                return true;
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                if (string.Equals(detachedDurableOpens[index].FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private void QueueOplockBreakNotificationsForConflictingOpens(string fullPath, ServerOpenRecord excludedOpenRecord)
-        {
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForPath(fullPath);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                ServerOpenRecord openRecord = matchingOpens[index];
-
-                if (ReferenceEquals(openRecord, excludedOpenRecord) ||
-                    openRecord.IsDirectory ||
-                    (openRecord.GrantedOplockLevel != Smb2OplockLevel.Exclusive && openRecord.GrantedOplockLevel != Smb2OplockLevel.Batch) ||
-                    openRecord.IsOplockBreakInProgress)
-                {
-                    continue;
-                }
-
-                QueueOplockBreakNotification(openRecord, Smb2OplockLevel.None);
-            }
         }
 
         private void QueueOplockBreakNotification(ServerOpenRecord openRecord, Smb2OplockLevel newOplockLevel)
@@ -6877,30 +3830,6 @@ namespace OpenCIFS.Server
                 Header = openRecord.OwnerHost.CreateOplockBreakNotificationHeader(openRecord),
                 Payload = notification.ToByteArray()
             }, OpenCifsServerTelemetry.AsyncKindOplockBreak);
-        }
-
-        private void QueueLeaseBreakNotificationsForConflictingOpens(string fullPath, ServerOpenRecord excludedOpenRecord)
-        {
-            HashSet<OpenCifsServerLeaseRecord> dispatchedLeases = new HashSet<OpenCifsServerLeaseRecord>();
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForPath(fullPath);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                ServerOpenRecord openRecord = matchingOpens[index];
-                OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
-
-                if (leaseRecord == null ||
-                    ReferenceEquals(openRecord, excludedOpenRecord) ||
-                    ReferenceEquals(leaseRecord, excludedOpenRecord.LeaseRecord) ||
-                    leaseRecord.LeaseState == Smb2LeaseState.None ||
-                    leaseRecord.IsBreaking ||
-                    !dispatchedLeases.Add(leaseRecord))
-                {
-                    continue;
-                }
-
-                QueueLeaseBreakNotification(openRecord, leaseRecord, Smb2LeaseState.None);
-            }
         }
 
         private void QueueLeaseBreakNotification(ServerOpenRecord openRecord, OpenCifsServerLeaseRecord leaseRecord, Smb2LeaseState newLeaseState)
@@ -6927,941 +3856,24 @@ namespace OpenCIFS.Server
             }, OpenCifsServerTelemetry.AsyncKindLeaseBreak);
         }
 
-        private bool HasDeletePendingConflict(string fullPath)
-        {
-            foreach (OpenCifsServerHost host in _SharedState.Hosts)
-            {
-                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
-                {
-                    foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
-                    {
-                        if (!openRecord.State.IsDeletePending)
-                        {
-                            continue;
-                        }
-
-                        if (string.Equals(openRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return true;
-                        }
-
-                        if (openRecord.IsDirectory && IsPathDescendantOf(fullPath, openRecord.FullPath))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
-
-                if (!durableOpenRecord.IsDeletePending)
-                {
-                    continue;
-                }
-
-                if (string.Equals(durableOpenRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool IsPathDescendantOf(string fullPath, string directoryPath)
-        {
-            if (string.IsNullOrEmpty(fullPath) || string.IsNullOrEmpty(directoryPath))
-            {
-                return false;
-            }
-
-            string directoryPrefix = directoryPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
-                ? directoryPath
-                : directoryPath + Path.DirectorySeparatorChar;
-            return fullPath.StartsWith(directoryPrefix, StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool TryCreateBackingDirectory(OpenCifsServerShareBackend backend, string fullPath, out NtStatus status)
-        {
-            try
-            {
-                using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageCreateDirectory))
-                {
-                    backend.CreateDirectory(fullPath);
-                    storage.Succeed();
-                }
-                status = NtStatus.Success;
-                return true;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                status = NtStatus.AccessDenied;
-                return false;
-            }
-            catch (IOException)
-            {
-                status = NtStatus.AccessDenied;
-                return false;
-            }
-        }
-
-        private bool TryResolveShareFilePath(string shareRootPath, string relativePath, out string? fullPath, out NtStatus status, bool allowShareRoot = false)
-        {
-            fullPath = null;
-
-            if (string.IsNullOrWhiteSpace(shareRootPath))
-            {
-                status = NtStatus.ObjectPathNotFound;
-                return false;
-            }
-
-            string shareRoot;
-
-            try
-            {
-                shareRoot = Path.GetFullPath(shareRootPath);
-            }
-            catch (Exception)
-            {
-                status = NtStatus.ObjectPathNotFound;
-                return false;
-            }
-
-            string normalizedRelativePath = relativePath.Trim().Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar).Trim(Path.DirectorySeparatorChar);
-
-            if (normalizedRelativePath.Length == 0)
-            {
-                if (!allowShareRoot)
-                {
-                    status = NtStatus.InvalidParameter;
-                    return false;
-                }
-
-                fullPath = shareRoot;
-                status = NtStatus.Success;
-                return true;
-            }
-
-            string candidatePath;
-
-            try
-            {
-                candidatePath = Path.GetFullPath(Path.Combine(shareRoot, normalizedRelativePath));
-            }
-            catch (Exception)
-            {
-                status = NtStatus.ObjectPathNotFound;
-                return false;
-            }
-
-            string rootedPrefix = shareRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
-                ? shareRoot
-                : shareRoot + Path.DirectorySeparatorChar;
-
-            if (!candidatePath.StartsWith(rootedPrefix, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(candidatePath, shareRoot, StringComparison.OrdinalIgnoreCase))
-            {
-                status = NtStatus.ObjectPathNotFound;
-                return false;
-            }
-
-            fullPath = candidatePath;
-            status = NtStatus.Success;
-            return true;
-        }
-
-        private static bool IsShareRootOpenRequest(Smb2CreateRequest request)
-        {
-            return request.Name.Length == 0 &&
-                (request.CreateOptions & Smb2CreateOptions.NonDirectoryFile) == 0 &&
-                (request.CreateDisposition == Smb2CreateDisposition.Open || request.CreateDisposition == Smb2CreateDisposition.OpenIf);
-        }
-
-        private void EnsureDeclaredAllocationSize(string fullPath, ulong endOfFile)
-        {
-            if (_DeclaredAllocationSizes.TryGetValue(fullPath, out ulong allocationSize) && allocationSize >= endOfFile)
-            {
-                return;
-            }
-
-            _DeclaredAllocationSizes[fullPath] = endOfFile;
-        }
-
-        private void SetDeclaredAllocationSize(string fullPath, ulong requestedAllocationSize, ulong endOfFile)
-        {
-            _DeclaredAllocationSizes[fullPath] = Math.Max(requestedAllocationSize, endOfFile);
-        }
-
-        private void MoveDeclaredAllocationSize(string oldFullPath, string newFullPath)
-        {
-            if (_DeclaredAllocationSizes.TryGetValue(oldFullPath, out ulong allocationSize))
-            {
-                _DeclaredAllocationSizes.Remove(oldFullPath);
-                _DeclaredAllocationSizes[newFullPath] = allocationSize;
-            }
-        }
-
-        private void MoveDeclaredAllocationSizesForDirectoryRename(string oldDirectoryFullPath, string newDirectoryFullPath)
-        {
-            string oldPrefix = oldDirectoryFullPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
-                ? oldDirectoryFullPath
-                : oldDirectoryFullPath + Path.DirectorySeparatorChar;
-            string newPrefix = newDirectoryFullPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
-                ? newDirectoryFullPath
-                : newDirectoryFullPath + Path.DirectorySeparatorChar;
-
-            List<KeyValuePair<string, ulong>> movedEntries = new List<KeyValuePair<string, ulong>>();
-
-            foreach (KeyValuePair<string, ulong> entry in _DeclaredAllocationSizes)
-            {
-                if (entry.Key.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    string suffix = entry.Key.Substring(oldPrefix.Length);
-                    movedEntries.Add(new KeyValuePair<string, ulong>(newPrefix + suffix, entry.Value));
-                }
-            }
-
-            for (int index = movedEntries.Count - 1; index >= 0; index--)
-            {
-                string suffix = movedEntries[index].Key.Substring(newPrefix.Length);
-                _DeclaredAllocationSizes.Remove(oldPrefix + suffix);
-            }
-
-            for (int index = 0; index < movedEntries.Count; index++)
-            {
-                _DeclaredAllocationSizes[movedEntries[index].Key] = movedEntries[index].Value;
-            }
-        }
-
-        private void RemoveDeclaredAllocationSize(string fullPath)
-        {
-            _DeclaredAllocationSizes.Remove(fullPath);
-        }
-
-        private bool TrySetTrackedFileTime(OpenCifsServerShareBackend backend, string fullPath, FileTimeField field, ulong fileTime)
-        {
-            if (!TryConvertFileTimeToUtcDateTime(fileTime, out DateTime utcValue))
-            {
-                return false;
-            }
-
-            TrackedFileTimestamps timestamps = GetOrCreateTrackedFileTimestamps(backend, fullPath);
-
-            switch (field)
-            {
-                case FileTimeField.Creation:
-                    SetCreationTimeUtc(backend, fullPath, utcValue);
-                    timestamps.CreationTime = fileTime;
-                    break;
-                case FileTimeField.LastAccess:
-                    SetLastAccessTimeUtc(backend, fullPath, utcValue);
-                    timestamps.LastAccessTime = fileTime;
-                    break;
-                case FileTimeField.LastWrite:
-                    SetLastWriteTimeUtc(backend, fullPath, utcValue);
-                    timestamps.LastWriteTime = fileTime;
-                    break;
-                case FileTimeField.Change:
-                    timestamps.ChangeTime = fileTime;
-                    break;
-                default:
-                    throw new InvalidOperationException("Unknown file time field.");
-            }
-
-            _TrackedFileTimestamps[fullPath] = timestamps;
-            return true;
-        }
-
-        private FileNotifyChangeFilter NoteTimestampMutation(ServerOpenRecord openRecord, bool updateLastAccess = false, bool updateLastWrite = false, bool updateChange = false)
-        {
-            if ((updateLastAccess && openRecord.SuppressAccessTimeUpdates) ||
-                !updateLastAccess)
-            {
-                updateLastAccess = false;
-            }
-
-            if ((updateLastWrite && openRecord.SuppressModificationTimeUpdates) ||
-                !updateLastWrite)
-            {
-                updateLastWrite = false;
-            }
-
-            if ((updateChange && openRecord.SuppressChangeTimeUpdates) ||
-                !updateChange)
-            {
-                updateChange = false;
-            }
-
-            if (!updateLastAccess && !updateLastWrite && !updateChange)
-            {
-                return FileNotifyChangeFilter.None;
-            }
-
-            ulong currentTime = ToFileTimeUtc(DateTimeOffset.UtcNow);
-            TrackedFileTimestamps timestamps = GetOrCreateTrackedFileTimestamps(openRecord.Backend, openRecord.FullPath);
-            FileNotifyChangeFilter changeNotifyFilter = FileNotifyChangeFilter.None;
-
-            if (updateLastAccess)
-            {
-                SetOpenLastAccessTimeUtc(openRecord, DateTime.FromFileTimeUtc(unchecked((long)currentTime)));
-                timestamps.LastAccessTime = currentTime;
-                changeNotifyFilter |= FileNotifyChangeFilter.LastAccess;
-            }
-
-            if (updateLastWrite)
-            {
-                SetOpenLastWriteTimeUtc(openRecord, DateTime.FromFileTimeUtc(unchecked((long)currentTime)));
-                timestamps.LastWriteTime = currentTime;
-                changeNotifyFilter |= FileNotifyChangeFilter.LastWrite;
-            }
-
-            if (updateChange)
-            {
-                timestamps.ChangeTime = currentTime;
-            }
-
-            _TrackedFileTimestamps[openRecord.FullPath] = timestamps;
-            return changeNotifyFilter;
-        }
-
-        private static void SetOpenLastWriteTimeUtc(ServerOpenRecord openRecord, DateTime utcValue)
-        {
-            // Stamp the time through the handle that wrote the data. NTFS treats a time set on a handle as explicitly
-            // set for that handle and does not overwrite it with its own clock when the handle is later flushed or
-            // closed. Setting it through a separate path-based handle (as before) let NTFS replace it at close, so the
-            // time on disk drifted from the tracked value that clients had already observed.
-            if (!TrySetTimeThroughOpenHandle(openRecord, utcValue, lastWrite: true))
-            {
-                SetLastWriteTimeUtc(openRecord.Backend, openRecord.FullPath, utcValue);
-            }
-        }
-
-        private static void SetOpenLastAccessTimeUtc(ServerOpenRecord openRecord, DateTime utcValue)
-        {
-            if (!TrySetTimeThroughOpenHandle(openRecord, utcValue, lastWrite: false))
-            {
-                SetLastAccessTimeUtc(openRecord.Backend, openRecord.FullPath, utcValue);
-            }
-        }
-
-        private static bool TrySetTimeThroughOpenHandle(ServerOpenRecord openRecord, DateTime utcValue, bool lastWrite)
-        {
-            FileStream? stream = openRecord.Stream;
-
-            if (stream == null || !stream.CanWrite || stream.SafeFileHandle.IsClosed)
-            {
-                // Read-only handles lack FILE_WRITE_ATTRIBUTES; fall back to the backend's path-based setter.
-                return false;
-            }
-
-            try
-            {
-                if (lastWrite)
-                {
-                    File.SetLastWriteTimeUtc(stream.SafeFileHandle, utcValue);
-                }
-                else
-                {
-                    File.SetLastAccessTimeUtc(stream.SafeFileHandle, utcValue);
-                }
-
-                return true;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return false;
-            }
-            catch (IOException)
-            {
-                return false;
-            }
-            catch (PlatformNotSupportedException)
-            {
-                return false;
-            }
-        }
-
-        private void SetTrackedChangeTime(OpenCifsServerShareBackend backend, string fullPath, ulong fileTime)
-        {
-            TrackedFileTimestamps timestamps = GetOrCreateTrackedFileTimestamps(backend, fullPath);
-            timestamps.ChangeTime = fileTime;
-            _TrackedFileTimestamps[fullPath] = timestamps;
-        }
-
-        private TrackedFileTimestamps GetOrCreateTrackedFileTimestamps(OpenCifsServerShareBackend backend, string fullPath)
-        {
-            if (_TrackedFileTimestamps.TryGetValue(fullPath, out TrackedFileTimestamps timestamps))
-            {
-                return timestamps;
-            }
-
-            timestamps = ReadActualTrackedFileTimestamps(backend, fullPath);
-            _TrackedFileTimestamps[fullPath] = timestamps;
-            return timestamps;
-        }
-
-        private TrackedFileTimestamps ReadActualTrackedFileTimestamps(OpenCifsServerShareBackend backend, string fullPath)
-        {
-            if (backend.DirectoryExists(fullPath))
-            {
-                DirectoryInfo directoryInfo;
-                using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageStat))
-                {
-                    directoryInfo = (DirectoryInfo)backend.GetFileSystemInfo(fullPath);
-                    storage.Succeed();
-                }
-                directoryInfo.Refresh();
-                ulong creationTime = unchecked((ulong)directoryInfo.CreationTimeUtc.ToFileTimeUtc());
-                ulong lastAccessTime = unchecked((ulong)directoryInfo.LastAccessTimeUtc.ToFileTimeUtc());
-                ulong lastWriteTime = unchecked((ulong)directoryInfo.LastWriteTimeUtc.ToFileTimeUtc());
-                return new TrackedFileTimestamps
-                {
-                    CreationTime = creationTime,
-                    LastAccessTime = lastAccessTime,
-                    LastWriteTime = lastWriteTime,
-                    ChangeTime = lastWriteTime
-                };
-            }
-
-            FileInfo fileInfo;
-            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageStat))
-            {
-                fileInfo = (FileInfo)backend.GetFileSystemInfo(fullPath);
-                storage.Succeed();
-            }
-            fileInfo.Refresh();
-            ulong fileTimeCreation = fileInfo.Exists ? unchecked((ulong)fileInfo.CreationTimeUtc.ToFileTimeUtc()) : 0;
-            ulong fileTimeAccess = fileInfo.Exists ? unchecked((ulong)fileInfo.LastAccessTimeUtc.ToFileTimeUtc()) : 0;
-            ulong fileTimeWrite = fileInfo.Exists ? unchecked((ulong)fileInfo.LastWriteTimeUtc.ToFileTimeUtc()) : 0;
-            return new TrackedFileTimestamps
-            {
-                CreationTime = fileTimeCreation,
-                LastAccessTime = fileTimeAccess,
-                LastWriteTime = fileTimeWrite,
-                ChangeTime = fileTimeWrite
-            };
-        }
-
-        private void MoveTrackedFileTimestamp(string oldFullPath, string newFullPath)
-        {
-            if (_TrackedFileTimestamps.TryGetValue(oldFullPath, out TrackedFileTimestamps timestamps))
-            {
-                _TrackedFileTimestamps.Remove(oldFullPath);
-                _TrackedFileTimestamps[newFullPath] = timestamps;
-            }
-        }
-
-        private void MoveTrackedFileTimestampsForDirectoryRename(string oldDirectoryFullPath, string newDirectoryFullPath)
-        {
-            MoveTrackedFileTimestamp(oldDirectoryFullPath, newDirectoryFullPath);
-
-            string oldPrefix = oldDirectoryFullPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
-                ? oldDirectoryFullPath
-                : oldDirectoryFullPath + Path.DirectorySeparatorChar;
-            string newPrefix = newDirectoryFullPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
-                ? newDirectoryFullPath
-                : newDirectoryFullPath + Path.DirectorySeparatorChar;
-
-            List<KeyValuePair<string, TrackedFileTimestamps>> movedEntries = new List<KeyValuePair<string, TrackedFileTimestamps>>();
-
-            foreach (KeyValuePair<string, TrackedFileTimestamps> entry in _TrackedFileTimestamps)
-            {
-                if (entry.Key.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    string suffix = entry.Key.Substring(oldPrefix.Length);
-                    movedEntries.Add(new KeyValuePair<string, TrackedFileTimestamps>(newPrefix + suffix, entry.Value));
-                }
-            }
-
-            for (int index = movedEntries.Count - 1; index >= 0; index--)
-            {
-                string suffix = movedEntries[index].Key.Substring(newPrefix.Length);
-                _TrackedFileTimestamps.Remove(oldPrefix + suffix);
-            }
-
-            for (int index = 0; index < movedEntries.Count; index++)
-            {
-                _TrackedFileTimestamps[movedEntries[index].Key] = movedEntries[index].Value;
-            }
-        }
-
-        private void RemoveTrackedFileTimestamp(string fullPath)
-        {
-            _TrackedFileTimestamps.Remove(fullPath);
-        }
-
-        private List<ServerOpenRecord> GetOpenRecordsForPath(string fullPath)
-        {
-            List<ServerOpenRecord> matchingOpens = new List<ServerOpenRecord>();
-
-            foreach (OpenCifsServerHost host in _SharedState.Hosts)
-            {
-                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
-                {
-                    foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
-                    {
-                        if (string.Equals(openRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                        {
-                            matchingOpens.Add(openRecord);
-                        }
-                    }
-                }
-            }
-
-            return matchingOpens;
-        }
-
-        private bool HasOpenRecordsForPath(string fullPath)
-        {
-            foreach (OpenCifsServerHost host in _SharedState.Hosts)
-            {
-                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
-                {
-                    foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
-                    {
-                        if (string.Equals(openRecord.FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                if (string.Equals(detachedDurableOpens[index].FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private bool HasOtherOpenRecordsWithinDirectory(string directoryFullPath, ulong excludedVolatileFileId)
-        {
-            foreach (OpenCifsServerHost host in _SharedState.Hosts)
-            {
-                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
-                {
-                    foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
-                    {
-                        if (openRecord.State.VolatileFileId == excludedVolatileFileId)
-                        {
-                            continue;
-                        }
-
-                        if (string.Equals(openRecord.FullPath, directoryFullPath, StringComparison.OrdinalIgnoreCase) ||
-                            IsPathDescendantOf(openRecord.FullPath, directoryFullPath))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
-
-                if (string.Equals(durableOpenRecord.FullPath, directoryFullPath, StringComparison.OrdinalIgnoreCase) ||
-                    IsPathDescendantOf(durableOpenRecord.FullPath, directoryFullPath))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private void MarkDeletePendingForPath(string fullPath)
-        {
-            SetDeletePendingForPath(fullPath, deletePending: true);
-        }
-
-        private void SetDeletePendingForPath(string fullPath, bool deletePending)
-        {
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForPath(fullPath);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                matchingOpens[index].State.SetDeletePending(deletePending);
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                if (string.Equals(detachedDurableOpens[index].FullPath, fullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    detachedDurableOpens[index].IsDeletePending = deletePending;
-                }
-            }
-        }
-
-        private void UpdateOpenRecordsForRename(string oldFullPath, string newFullPath, string newRelativePath)
-        {
-            foreach (OpenCifsServerHost host in _SharedState.Hosts)
-            {
-                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
-                {
-                    foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
-                    {
-                        if (string.Equals(openRecord.FullPath, oldFullPath, StringComparison.OrdinalIgnoreCase))
-                        {
-                            openRecord.FullPath = newFullPath;
-                            openRecord.State.UpdatePath(newRelativePath);
-                        }
-                    }
-                }
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                if (string.Equals(detachedDurableOpens[index].FullPath, oldFullPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    detachedDurableOpens[index].FullPath = newFullPath;
-                    detachedDurableOpens[index].RelativePath = newRelativePath;
-                }
-            }
-        }
-
-        private bool DeleteBackingObjectIfPresent(OpenCifsServerShareBackend backend, string fullPath)
-        {
-            if (backend.FileExists(fullPath))
-            {
-                try
-                {
-                    backend.SetAttributes(fullPath, SystemFileAttributes.Normal);
-                }
-                catch (FileNotFoundException)
-                {
-                    return false;
-                }
-                catch (DirectoryNotFoundException)
-                {
-                    return false;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
-                catch (IOException)
-                {
-                }
-
-                try
-                {
-                    using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageDelete))
-                    {
-                        backend.DeleteFileIfPresent(fullPath);
-                        storage.Succeed();
-                    }
-                }
-                catch (FileNotFoundException)
-                {
-                    return false;
-                }
-                catch (DirectoryNotFoundException)
-                {
-                    return false;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    return false;
-                }
-                catch (IOException)
-                {
-                    return false;
-                }
-
-                RemoveDeclaredAllocationSize(fullPath);
-                RemoveTrackedFileTimestamp(fullPath);
-                return true;
-            }
-
-            if (backend.DirectoryExists(fullPath))
-            {
-                try
-                {
-                    using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageDelete))
-                    {
-                        backend.DeleteDirectoryIfPresent(fullPath, recursive: false);
-                        storage.Succeed();
-                    }
-                }
-                catch (DirectoryNotFoundException)
-                {
-                    return false;
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    return false;
-                }
-                catch (IOException)
-                {
-                    return false;
-                }
-
-                RemoveDeclaredAllocationSize(fullPath);
-                RemoveTrackedFileTimestamp(fullPath);
-                return true;
-            }
-
-            RemoveDeclaredAllocationSize(fullPath);
-            RemoveTrackedFileTimestamp(fullPath);
-            return false;
-        }
-
-        private FileMetadata BuildFileMetadata(OpenCifsServerShareBackend backend, string fullPath)
-        {
-            TrackedFileTimestamps trackedFileTimestamps = GetOrCreateTrackedFileTimestamps(backend, fullPath);
-
-            if (backend.DirectoryExists(fullPath))
-            {
-                DirectoryInfo directoryInfo;
-                using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageStat))
-                {
-                    directoryInfo = (DirectoryInfo)backend.GetFileSystemInfo(fullPath);
-                    storage.Succeed();
-                }
-                directoryInfo.Refresh();
-                return new FileMetadata
-                {
-                    CreationTime = trackedFileTimestamps.CreationTime,
-                    LastAccessTime = trackedFileTimestamps.LastAccessTime,
-                    LastWriteTime = trackedFileTimestamps.LastWriteTime,
-                    ChangeTime = trackedFileTimestamps.ChangeTime,
-                    AllocationSize = 0,
-                    EndOfFile = 0,
-                    FileAttributes = MapFileAttributes(directoryInfo.Attributes)
-                };
-            }
-
-            FileInfo fileInfo;
-            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageStat))
-            {
-                fileInfo = (FileInfo)backend.GetFileSystemInfo(fullPath);
-                storage.Succeed();
-            }
-            fileInfo.Refresh();
-            long endOfFile = fileInfo.Exists ? fileInfo.Length : 0;
-            ulong effectiveEndOfFile = unchecked((ulong)Math.Max(0L, endOfFile));
-            ulong allocationSize = effectiveEndOfFile;
-
-            if (_DeclaredAllocationSizes.TryGetValue(fullPath, out ulong declaredAllocationSize))
-            {
-                allocationSize = Math.Max(declaredAllocationSize, effectiveEndOfFile);
-            }
-
-            return new FileMetadata
-            {
-                CreationTime = trackedFileTimestamps.CreationTime,
-                LastAccessTime = trackedFileTimestamps.LastAccessTime,
-                LastWriteTime = trackedFileTimestamps.LastWriteTime,
-                ChangeTime = trackedFileTimestamps.ChangeTime,
-                AllocationSize = allocationSize,
-                EndOfFile = effectiveEndOfFile,
-                FileAttributes = MapFileAttributes(fileInfo.Exists ? fileInfo.Attributes : SystemFileAttributes.Normal)
-            };
-        }
-
-        private static SystemFileAttributes NormalizeCreateFileAttributes(ProtocolFileAttributes attributes)
-        {
-            const ProtocolFileAttributes directlySettableAttributes =
-                ProtocolFileAttributes.ReadOnly |
-                ProtocolFileAttributes.Hidden |
-                ProtocolFileAttributes.System |
-                ProtocolFileAttributes.Archive |
-                ProtocolFileAttributes.Temporary |
-                ProtocolFileAttributes.Offline |
-                ProtocolFileAttributes.NotContentIndexed;
-
-            ProtocolFileAttributes normalizedAttributes = attributes & directlySettableAttributes;
-            normalizedAttributes |= ProtocolFileAttributes.Archive;
-            return MapFileAttributes(normalizedAttributes);
-        }
-
-        private static ProtocolFileAttributes MapFileAttributes(SystemFileAttributes attributes)
-        {
-            ProtocolFileAttributes mappedAttributes = ProtocolFileAttributes.None;
-
-            if ((attributes & SystemFileAttributes.ReadOnly) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.ReadOnly;
-            }
-
-            if ((attributes & SystemFileAttributes.Hidden) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.Hidden;
-            }
-
-            if ((attributes & SystemFileAttributes.System) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.System;
-            }
-
-            if ((attributes & SystemFileAttributes.Directory) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.Directory;
-            }
-
-            if ((attributes & SystemFileAttributes.Archive) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.Archive;
-            }
-
-            if ((attributes & SystemFileAttributes.Temporary) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.Temporary;
-            }
-
-            if ((attributes & SystemFileAttributes.SparseFile) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.SparseFile;
-            }
-
-            if ((attributes & SystemFileAttributes.ReparsePoint) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.ReparsePoint;
-            }
-
-            if ((attributes & SystemFileAttributes.Compressed) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.Compressed;
-            }
-
-            if ((attributes & SystemFileAttributes.Offline) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.Offline;
-            }
-
-            if ((attributes & SystemFileAttributes.NotContentIndexed) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.NotContentIndexed;
-            }
-
-            if ((attributes & SystemFileAttributes.Encrypted) != 0)
-            {
-                mappedAttributes |= ProtocolFileAttributes.Encrypted;
-            }
-
-            return mappedAttributes == ProtocolFileAttributes.None ? ProtocolFileAttributes.Normal : mappedAttributes;
-        }
-
-        private static SystemFileAttributes MapFileAttributes(ProtocolFileAttributes attributes)
-        {
-            if (attributes == ProtocolFileAttributes.None || attributes == ProtocolFileAttributes.Normal)
-            {
-                return SystemFileAttributes.Normal;
-            }
-
-            SystemFileAttributes mappedAttributes = 0;
-
-            if ((attributes & ProtocolFileAttributes.ReadOnly) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.ReadOnly;
-            }
-
-            if ((attributes & ProtocolFileAttributes.Hidden) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.Hidden;
-            }
-
-            if ((attributes & ProtocolFileAttributes.System) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.System;
-            }
-
-            if ((attributes & ProtocolFileAttributes.Archive) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.Archive;
-            }
-
-            if ((attributes & ProtocolFileAttributes.Temporary) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.Temporary;
-            }
-
-            if ((attributes & ProtocolFileAttributes.SparseFile) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.SparseFile;
-            }
-
-            if ((attributes & ProtocolFileAttributes.ReparsePoint) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.ReparsePoint;
-            }
-
-            if ((attributes & ProtocolFileAttributes.Compressed) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.Compressed;
-            }
-
-            if ((attributes & ProtocolFileAttributes.Offline) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.Offline;
-            }
-
-            if ((attributes & ProtocolFileAttributes.NotContentIndexed) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.NotContentIndexed;
-            }
-
-            if ((attributes & ProtocolFileAttributes.Encrypted) != 0)
-            {
-                mappedAttributes |= SystemFileAttributes.Encrypted;
-            }
-
-            return mappedAttributes == 0 ? SystemFileAttributes.Normal : mappedAttributes;
-        }
-
-        private static FileAccess DetermineFileAccess(uint desiredAccess)
-        {
-            bool canRead = CanReadData(desiredAccess);
-            bool canWrite = CanWriteData(desiredAccess);
-
-            if (canRead && canWrite)
-            {
-                return FileAccess.ReadWrite;
-            }
-
-            if (canWrite)
-            {
-                return FileAccess.Write;
-            }
-
-            return FileAccess.Read;
-        }
-
         private static bool CanReadData(uint desiredAccess)
         {
-            return (desiredAccess & (GenericRead | FileReadData)) != 0;
+            return (desiredAccess & (GenericAll | MaximumAllowed | GenericRead | FileReadData)) != 0;
         }
 
         private static bool CanRead(uint desiredAccess)
         {
-            return (desiredAccess & (GenericRead | FileReadData | FileReadAttributes)) != 0;
+            return (desiredAccess & (GenericAll | MaximumAllowed | GenericRead | GenericExecute | FileReadData | FileReadAttributes)) != 0;
         }
 
         private static bool CanReadAttributes(uint desiredAccess)
         {
-            return (desiredAccess & (GenericRead | FileReadAttributes)) != 0;
+            return (desiredAccess & (GenericAll | MaximumAllowed | GenericRead | GenericExecute | FileReadAttributes)) != 0;
         }
 
         private static bool CanListDirectory(uint desiredAccess)
         {
-            return (desiredAccess & (GenericRead | FileReadData)) != 0;
+            return (desiredAccess & (GenericAll | MaximumAllowed | GenericRead | FileReadData)) != 0;
         }
 
         private void PublishNameChangeNotification(string fullPath, bool isDirectory, FileNotifyAction action)
@@ -7887,45 +3899,6 @@ namespace OpenCIFS.Server
                 Action = FileNotifyAction.Modified,
                 Filter = filter
             });
-        }
-
-        private void PublishRenameNotification(string oldFullPath, string newFullPath, bool isDirectory)
-        {
-            FileNotifyChangeFilter filter = isDirectory ? FileNotifyChangeFilter.DirName : FileNotifyChangeFilter.FileName;
-            string? oldParent = Path.GetDirectoryName(oldFullPath);
-            string? newParent = Path.GetDirectoryName(newFullPath);
-
-            if (string.Equals(oldParent, newParent, StringComparison.OrdinalIgnoreCase))
-            {
-                PublishChangeNotifyEvents(
-                    new ChangeNotifyEvent
-                    {
-                        FullPath = oldFullPath,
-                        Action = FileNotifyAction.RenamedOldName,
-                        Filter = filter
-                    },
-                    new ChangeNotifyEvent
-                    {
-                        FullPath = newFullPath,
-                        Action = FileNotifyAction.RenamedNewName,
-                        Filter = filter
-                    });
-                return;
-            }
-
-            PublishChangeNotifyEvents(
-                new ChangeNotifyEvent
-                {
-                    FullPath = oldFullPath,
-                    Action = FileNotifyAction.Removed,
-                    Filter = filter
-                },
-                new ChangeNotifyEvent
-                {
-                    FullPath = newFullPath,
-                    Action = FileNotifyAction.Added,
-                    Filter = filter
-                });
         }
 
         private void PublishChangeNotifyEvents(params ChangeNotifyEvent[] events)
@@ -8068,61 +4041,24 @@ namespace OpenCIFS.Server
             }
         }
 
-        private static bool TryGetChangeNotifyRelativePath(PendingChangeNotifySubscription subscription, string fullPath, out string? relativePath)
-        {
-            relativePath = null;
-
-            if (string.IsNullOrEmpty(fullPath) || string.IsNullOrEmpty(subscription.DirectoryFullPath))
-            {
-                return false;
-            }
-
-            if (subscription.WatchTree)
-            {
-                string directoryPrefix = subscription.DirectoryFullPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
-                    ? subscription.DirectoryFullPath
-                    : subscription.DirectoryFullPath + Path.DirectorySeparatorChar;
-
-                if (!fullPath.StartsWith(directoryPrefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-
-                // FILE_NOTIFY_INFORMATION names are SMB paths, which always use backslash separators regardless of the
-                // host operating system that backs the share.
-                relativePath = fullPath.Substring(directoryPrefix.Length).Replace(Path.DirectorySeparatorChar, '\\');
-                return relativePath.Length != 0;
-            }
-
-            string? parentDirectory = Path.GetDirectoryName(fullPath);
-
-            if (!string.Equals(parentDirectory, subscription.DirectoryFullPath, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            relativePath = Path.GetFileName(fullPath);
-            return !string.IsNullOrEmpty(relativePath);
-        }
-
         private static bool CanWrite(uint desiredAccess)
         {
-            return (desiredAccess & (GenericWrite | FileWriteData | FileAppendData | FileWriteAttributes)) != 0;
+            return (desiredAccess & (GenericAll | MaximumAllowed | GenericWrite | FileWriteData | FileAppendData | FileWriteAttributes)) != 0;
         }
 
         private static bool CanWriteAttributes(uint desiredAccess)
         {
-            return (desiredAccess & (GenericWrite | FileWriteAttributes)) != 0;
+            return (desiredAccess & (GenericAll | MaximumAllowed | GenericWrite | FileWriteAttributes)) != 0;
         }
 
         private static bool CanWriteData(uint desiredAccess)
         {
-            return (desiredAccess & (GenericWrite | FileWriteData | FileAppendData)) != 0;
+            return (desiredAccess & (GenericAll | MaximumAllowed | GenericWrite | FileWriteData | FileAppendData)) != 0;
         }
 
         private static bool CanDelete(uint desiredAccess)
         {
-            return (desiredAccess & DeleteAccess) != 0;
+            return (desiredAccess & (GenericAll | MaximumAllowed | DeleteAccess)) != 0;
         }
 
         private static bool ShouldApplyExplicitFileTime(ulong value)
@@ -8158,331 +4094,6 @@ namespace OpenCIFS.Server
                 utcValue = default;
                 return false;
             }
-        }
-
-        private static void SetCreationTimeUtc(OpenCifsServerShareBackend backend, string fullPath, DateTime utcValue)
-        {
-            backend.SetCreationTimeUtc(fullPath, utcValue, backend.DirectoryExists(fullPath));
-        }
-
-        private static void SetLastAccessTimeUtc(OpenCifsServerShareBackend backend, string fullPath, DateTime utcValue)
-        {
-            backend.SetLastAccessTimeUtc(fullPath, utcValue, backend.DirectoryExists(fullPath));
-        }
-
-        private static void SetLastWriteTimeUtc(OpenCifsServerShareBackend backend, string fullPath, DateTime utcValue)
-        {
-            backend.SetLastWriteTimeUtc(fullPath, utcValue, backend.DirectoryExists(fullPath));
-        }
-
-        private static string NormalizeDirectorySearchPattern(string pattern)
-        {
-            if (string.IsNullOrEmpty(pattern))
-            {
-                return "*";
-            }
-
-            if (pattern.IndexOfAny(new char[] { '\\', '/' }) >= 0)
-            {
-                throw new ProtocolValidationException("The query-directory search pattern must not contain path separators.", nameof(pattern));
-            }
-
-            return pattern;
-        }
-
-        private List<FileSystemInfo> EnumerateMatchingDirectoryEntries(OpenCifsServerShareBackend backend, string fullPath, string pattern)
-        {
-            List<FileSystemInfo> matches = new List<FileSystemInfo>();
-            string normalizedPattern = NormalizeDirectorySearchPattern(pattern);
-
-            IReadOnlyList<FileSystemInfo> children;
-            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageEnumerate))
-            {
-                children = backend.EnumerateFileSystemInfos(fullPath);
-                storage.Succeed();
-            }
-
-            for (int index = 0; index < children.Count; index++)
-            {
-                FileSystemInfo child = children[index];
-
-                if (FileSystemName.MatchesSimpleExpression(normalizedPattern, child.Name, ignoreCase: true))
-                {
-                    matches.Add(child);
-                }
-            }
-
-            matches.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
-            return matches;
-        }
-
-        private NtStatus TryBuildDirectoryEnumerationBuffer(
-            OpenCifsServerShareBackend backend,
-            FileInformationClass informationClass,
-            IReadOnlyList<FileSystemInfo> matchingEntries,
-            int startIndex,
-            uint outputBufferLength,
-            bool returnSingleEntry,
-            out byte[] outputBuffer,
-            out int returnedEntryCount)
-        {
-            outputBuffer = Array.Empty<byte>();
-            returnedEntryCount = 0;
-
-            switch (informationClass)
-            {
-                case FileInformationClass.DirectoryInformation:
-                {
-                    List<FileDirectoryInformationEntry> entries = new List<FileDirectoryInformationEntry>();
-
-                    for (int index = startIndex; index < matchingEntries.Count; index++)
-                    {
-                        entries.Add(CreateDirectoryInformationEntry(backend, matchingEntries[index]));
-                        byte[] candidateBuffer = FileDirectoryInformationEntry.EncodeEntries(entries);
-
-                        if (candidateBuffer.Length > outputBufferLength)
-                        {
-                            if (entries.Count == 1)
-                            {
-                                return NtStatus.InfoLengthMismatch;
-                            }
-
-                            entries.RemoveAt(entries.Count - 1);
-                            break;
-                        }
-
-                        outputBuffer = candidateBuffer;
-                        returnedEntryCount = entries.Count;
-
-                        if (returnSingleEntry)
-                        {
-                            break;
-                        }
-                    }
-
-                    return returnedEntryCount == 0 ? NtStatus.InfoLengthMismatch : NtStatus.Success;
-                }
-                case FileInformationClass.FullDirectoryInformation:
-                {
-                    List<FileFullDirectoryInformationEntry> entries = new List<FileFullDirectoryInformationEntry>();
-
-                    for (int index = startIndex; index < matchingEntries.Count; index++)
-                    {
-                        entries.Add(CreateFullDirectoryInformationEntry(backend, matchingEntries[index]));
-                        byte[] candidateBuffer = FileFullDirectoryInformationEntry.EncodeEntries(entries);
-
-                        if (candidateBuffer.Length > outputBufferLength)
-                        {
-                            if (entries.Count == 1)
-                            {
-                                return NtStatus.InfoLengthMismatch;
-                            }
-
-                            entries.RemoveAt(entries.Count - 1);
-                            break;
-                        }
-
-                        outputBuffer = candidateBuffer;
-                        returnedEntryCount = entries.Count;
-
-                        if (returnSingleEntry)
-                        {
-                            break;
-                        }
-                    }
-
-                    return returnedEntryCount == 0 ? NtStatus.InfoLengthMismatch : NtStatus.Success;
-                }
-                case FileInformationClass.BothDirectoryInformation:
-                {
-                    List<FileBothDirectoryInformationEntry> entries = new List<FileBothDirectoryInformationEntry>();
-
-                    for (int index = startIndex; index < matchingEntries.Count; index++)
-                    {
-                        entries.Add(CreateBothDirectoryInformationEntry(backend, matchingEntries[index]));
-                        byte[] candidateBuffer = FileBothDirectoryInformationEntry.EncodeEntries(entries);
-
-                        if (candidateBuffer.Length > outputBufferLength)
-                        {
-                            if (entries.Count == 1)
-                            {
-                                return NtStatus.InfoLengthMismatch;
-                            }
-
-                            entries.RemoveAt(entries.Count - 1);
-                            break;
-                        }
-
-                        outputBuffer = candidateBuffer;
-                        returnedEntryCount = entries.Count;
-
-                        if (returnSingleEntry)
-                        {
-                            break;
-                        }
-                    }
-
-                    return returnedEntryCount == 0 ? NtStatus.InfoLengthMismatch : NtStatus.Success;
-                }
-                case FileInformationClass.IdBothDirectoryInformation:
-                {
-                    List<FileIdBothDirectoryInformationEntry> entries = new List<FileIdBothDirectoryInformationEntry>();
-
-                    for (int index = startIndex; index < matchingEntries.Count; index++)
-                    {
-                        entries.Add(CreateIdBothDirectoryInformationEntry(backend, matchingEntries[index]));
-                        byte[] candidateBuffer = FileIdBothDirectoryInformationEntry.EncodeEntries(entries);
-
-                        if (candidateBuffer.Length > outputBufferLength)
-                        {
-                            if (entries.Count == 1)
-                            {
-                                return NtStatus.InfoLengthMismatch;
-                            }
-
-                            entries.RemoveAt(entries.Count - 1);
-                            break;
-                        }
-
-                        outputBuffer = candidateBuffer;
-                        returnedEntryCount = entries.Count;
-
-                        if (returnSingleEntry)
-                        {
-                            break;
-                        }
-                    }
-
-                    return returnedEntryCount == 0 ? NtStatus.InfoLengthMismatch : NtStatus.Success;
-                }
-                case FileInformationClass.IdFullDirectoryInformation:
-                {
-                    List<FileIdFullDirectoryInformationEntry> entries = new List<FileIdFullDirectoryInformationEntry>();
-
-                    for (int index = startIndex; index < matchingEntries.Count; index++)
-                    {
-                        entries.Add(CreateIdFullDirectoryInformationEntry(backend, matchingEntries[index]));
-                        byte[] candidateBuffer = FileIdFullDirectoryInformationEntry.EncodeEntries(entries);
-
-                        if (candidateBuffer.Length > outputBufferLength)
-                        {
-                            if (entries.Count == 1)
-                            {
-                                return NtStatus.InfoLengthMismatch;
-                            }
-
-                            entries.RemoveAt(entries.Count - 1);
-                            break;
-                        }
-
-                        outputBuffer = candidateBuffer;
-                        returnedEntryCount = entries.Count;
-
-                        if (returnSingleEntry)
-                        {
-                            break;
-                        }
-                    }
-
-                    return returnedEntryCount == 0 ? NtStatus.InfoLengthMismatch : NtStatus.Success;
-                }
-                default:
-                    return NtStatus.InvalidInfoClass;
-            }
-        }
-
-        private FileDirectoryInformationEntry CreateDirectoryInformationEntry(OpenCifsServerShareBackend backend, FileSystemInfo fileSystemInfo)
-        {
-            FileMetadata metadata = BuildFileMetadata(backend, fileSystemInfo.FullName);
-            return new FileDirectoryInformationEntry
-            {
-                FileIndex = 0,
-                CreationTime = metadata.CreationTime,
-                LastAccessTime = metadata.LastAccessTime,
-                LastWriteTime = metadata.LastWriteTime,
-                ChangeTime = metadata.ChangeTime,
-                EndOfFile = metadata.EndOfFile,
-                AllocationSize = metadata.AllocationSize,
-                FileAttributes = metadata.FileAttributes,
-                FileName = fileSystemInfo.Name
-            };
-        }
-
-        private FileFullDirectoryInformationEntry CreateFullDirectoryInformationEntry(OpenCifsServerShareBackend backend, FileSystemInfo fileSystemInfo)
-        {
-            FileMetadata metadata = BuildFileMetadata(backend, fileSystemInfo.FullName);
-            return new FileFullDirectoryInformationEntry
-            {
-                FileIndex = 0,
-                CreationTime = metadata.CreationTime,
-                LastAccessTime = metadata.LastAccessTime,
-                LastWriteTime = metadata.LastWriteTime,
-                ChangeTime = metadata.ChangeTime,
-                EndOfFile = metadata.EndOfFile,
-                AllocationSize = metadata.AllocationSize,
-                FileAttributes = metadata.FileAttributes,
-                EaSize = 0,
-                FileName = fileSystemInfo.Name
-            };
-        }
-
-        private FileBothDirectoryInformationEntry CreateBothDirectoryInformationEntry(OpenCifsServerShareBackend backend, FileSystemInfo fileSystemInfo)
-        {
-            FileMetadata metadata = BuildFileMetadata(backend, fileSystemInfo.FullName);
-            return new FileBothDirectoryInformationEntry
-            {
-                FileIndex = 0,
-                CreationTime = metadata.CreationTime,
-                LastAccessTime = metadata.LastAccessTime,
-                LastWriteTime = metadata.LastWriteTime,
-                ChangeTime = metadata.ChangeTime,
-                EndOfFile = metadata.EndOfFile,
-                AllocationSize = metadata.AllocationSize,
-                FileAttributes = metadata.FileAttributes,
-                EaSize = 0,
-                ShortName = string.Empty,
-                FileName = fileSystemInfo.Name
-            };
-        }
-
-        private FileIdBothDirectoryInformationEntry CreateIdBothDirectoryInformationEntry(OpenCifsServerShareBackend backend, FileSystemInfo fileSystemInfo)
-        {
-            FileMetadata metadata = BuildFileMetadata(backend, fileSystemInfo.FullName);
-            return new FileIdBothDirectoryInformationEntry
-            {
-                FileIndex = 0,
-                CreationTime = metadata.CreationTime,
-                LastAccessTime = metadata.LastAccessTime,
-                LastWriteTime = metadata.LastWriteTime,
-                ChangeTime = metadata.ChangeTime,
-                EndOfFile = metadata.EndOfFile,
-                AllocationSize = metadata.AllocationSize,
-                FileAttributes = metadata.FileAttributes,
-                EaSize = 0,
-                ShortName = string.Empty,
-                FileId = 0,
-                FileName = fileSystemInfo.Name
-            };
-        }
-
-        private FileIdFullDirectoryInformationEntry CreateIdFullDirectoryInformationEntry(OpenCifsServerShareBackend backend, FileSystemInfo fileSystemInfo)
-        {
-            FileMetadata metadata = BuildFileMetadata(backend, fileSystemInfo.FullName);
-            return new FileIdFullDirectoryInformationEntry
-            {
-                FileIndex = 0,
-                CreationTime = metadata.CreationTime,
-                LastAccessTime = metadata.LastAccessTime,
-                LastWriteTime = metadata.LastWriteTime,
-                ChangeTime = metadata.ChangeTime,
-                EndOfFile = metadata.EndOfFile,
-                AllocationSize = metadata.AllocationSize,
-                FileAttributes = metadata.FileAttributes,
-                EaSize = 0,
-                Reserved = 0,
-                FileId = 0,
-                FileName = fileSystemInfo.Name
-            };
         }
 
         private static bool ValidateAuthenticateTokenTargetInfo(OpenCifsNtlmAuthenticateToken authenticateToken, string expectedServerName, string expectedUserDomain)
@@ -8705,158 +4316,6 @@ namespace OpenCIFS.Server
             }
 
             return request.FileInfoClass.ToString();
-        }
-
-        private bool TryGetEffectiveShare(string shareName, out RegisteredShareRecord? shareRecord)
-        {
-            if (_RegisteredShares.TryGetValue(shareName, out shareRecord))
-            {
-                return true;
-            }
-
-            if (ShouldExposeIpcShare() && string.Equals(shareName, IpcShareName, StringComparison.OrdinalIgnoreCase))
-            {
-                shareRecord = CreateNamedPipeShareRecord();
-                return true;
-            }
-
-            if (_RegisteredShares.Count == 0 && string.Equals(shareName, Options.ShareName, StringComparison.OrdinalIgnoreCase))
-            {
-                shareRecord = NormalizeRegisteredShare(new OpenCifsServerFileSystemShare
-                {
-                    ShareName = Options.ShareName,
-                    RootPath = Options.SharePath,
-                    CreateRootIfMissing = true
-                });
-                return true;
-            }
-
-            shareRecord = null;
-            return false;
-        }
-
-        private RegisteredShareRecord CreateNamedPipeShareRecord()
-        {
-            return new RegisteredShareRecord
-            {
-                ShareName = IpcShareName,
-                RootPath = NamedPipePseudoRootPath,
-                Backend = null!,
-                IsNamedPipeShare = true
-            };
-        }
-
-        private static RegisteredShareRecord NormalizeRegisteredShare(OpenCifsServerShareBackend share)
-        {
-            share.Validate();
-
-            string rootPath;
-
-            try
-            {
-                rootPath = Path.GetFullPath(share.RootPath);
-            }
-            catch (Exception exception)
-            {
-                throw new ArgumentException("RootPath could not be resolved to a filesystem location.", nameof(share), exception);
-            }
-
-            if (share.CreateRootIfMissing)
-            {
-                Directory.CreateDirectory(rootPath);
-            }
-
-            return new RegisteredShareRecord
-            {
-                ShareName = share.ShareName,
-                RootPath = rootPath,
-                Backend = share.Clone(),
-                IsNamedPipeShare = false
-            };
-        }
-
-        private OpenCifsServerShareInfo CreateIpcShareInfo()
-        {
-            return CreateShareInfo(
-                IpcShareName,
-                NamedPipePseudoRootPath,
-                createRootIfMissing: false,
-                nameof(OpenCifsServerNamedPipeEndpoint),
-                isImplicitOptionsShare: false,
-                new OpenCifsServerShareCapabilities
-                {
-                    SupportsFiles = false,
-                    SupportsDirectories = false,
-                    SupportsMetadata = false,
-                    SupportsLocking = false,
-                    SupportsNotifications = false,
-                    SupportsNamedStreams = false
-                });
-        }
-
-        private static OpenCifsServerShareInfo CreateImplicitOptionsShareInfo(OpenCifsServerOptions options)
-        {
-            return CreateShareInfo(
-                options.ShareName,
-                ResolveShareRootPath(options.SharePath),
-                createRootIfMissing: true,
-                nameof(OpenCifsServerFileSystemShare),
-                isImplicitOptionsShare: true,
-                new OpenCifsServerShareCapabilities
-                {
-                    SupportsFiles = true,
-                    SupportsDirectories = true,
-                    SupportsMetadata = true,
-                    SupportsLocking = true,
-                    SupportsNotifications = true,
-                    SupportsNamedStreams = false
-                });
-        }
-
-        private static OpenCifsServerShareInfo CreateShareInfo(
-            string shareName,
-            string rootPath,
-            bool createRootIfMissing,
-            string backendKind,
-            bool isImplicitOptionsShare,
-            OpenCifsServerShareCapabilities capabilities)
-        {
-            return new OpenCifsServerShareInfo(
-                shareName,
-                rootPath,
-                createRootIfMissing,
-                backendKind,
-                isImplicitOptionsShare,
-                capabilities);
-        }
-
-        private static string ResolveShareRootPath(string rootPath)
-        {
-            try
-            {
-                return Path.GetFullPath(rootPath);
-            }
-            catch (Exception exception)
-            {
-                throw new ArgumentException("RootPath could not be resolved to a filesystem location.", nameof(rootPath), exception);
-            }
-        }
-
-        private static string NormalizeRenamePath(string path)
-        {
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                throw new ProtocolEncodingException("The FILE_RENAME_INFORMATION_TYPE_2 path cannot be null or whitespace.");
-            }
-
-            string normalizedPath = path.Trim().Replace('/', '\\').Trim('\\');
-
-            if (normalizedPath.Length == 0)
-            {
-                throw new ProtocolEncodingException("The FILE_RENAME_INFORMATION_TYPE_2 path must resolve to a non-empty relative path.");
-            }
-
-            return normalizedPath;
         }
 
         private static ulong ToFileTimeUtc(DateTimeOffset value)
@@ -9271,7 +4730,7 @@ namespace OpenCIFS.Server
             public bool EncryptData { get; set; }
         }
 
-        private sealed class ServerOpenRecord : IDisposable
+        private sealed class ServerOpenRecord
         {
             public OpenCifsServerHost OwnerHost { get; set; } = null!;
 
@@ -9281,9 +4740,15 @@ namespace OpenCIFS.Server
 
             public string ShareName { get; set; } = string.Empty;
 
-            public string ShareRootPath { get; set; } = string.Empty;
+            public IOpenCifsFileSystem? FileSystem { get; set; }
 
-            public OpenCifsServerShareBackend Backend { get; set; } = null!;
+            public IOpenCifsFileHandle? Handle { get; set; }
+
+            public OpenCifsServerCallerContext? CallerContext { get; set; }
+
+            public ulong FileId { get; set; }
+
+            public string RelativePath { get; set; } = string.Empty;
 
             public string FullPath { get; set; } = string.Empty;
 
@@ -9315,13 +4780,9 @@ namespace OpenCIFS.Server
 
             public OpenCifsServerLeaseRecord? LeaseRecord { get; set; }
 
-            public string? DirectoryEnumerationPattern { get; set; }
-
-            public int DirectoryEnumerationIndex { get; set; }
+            public OpenCifsServerDirectoryCursor? DirectoryCursor { get; set; }
 
             public List<ServerByteRangeLock> Locks { get; } = new List<ServerByteRangeLock>();
-
-            public FileStream? Stream { get; set; }
 
             public OpenState State { get; set; } = null!;
 
@@ -9330,23 +4791,17 @@ namespace OpenCIFS.Server
             public bool SuppressModificationTimeUpdates { get; set; }
 
             public bool SuppressChangeTimeUpdates { get; set; }
-
-            public void Dispose()
-            {
-                Stream?.Dispose();
-                State.Dispose();
-            }
         }
 
         private sealed class RegisteredShareRecord
         {
             public string ShareName { get; set; } = string.Empty;
 
-            public string RootPath { get; set; } = string.Empty;
-
-            public OpenCifsServerShareBackend Backend { get; set; } = null!;
+            public IOpenCifsFileSystem? FileSystem { get; set; }
 
             public bool IsNamedPipeShare { get; set; }
+
+            public bool IsImplicitOptionsShare { get; set; }
         }
 
         private sealed class DfsReferralMatch
@@ -9366,9 +4821,7 @@ namespace OpenCIFS.Server
 
             public string ShareName { get; set; } = string.Empty;
 
-            public string ShareRootPath { get; set; } = string.Empty;
-
-            public OpenCifsServerShareBackend Backend { get; set; } = null!;
+            public IOpenCifsFileSystem? FileSystem { get; set; }
 
             public bool IsNamedPipeShare { get; set; }
         }
@@ -9408,6 +4861,8 @@ namespace OpenCIFS.Server
 
             public string DirectoryFullPath { get; set; } = string.Empty;
 
+            public bool IsCaseSensitive { get; set; }
+
             public bool WatchTree { get; set; }
 
             public FileNotifyChangeFilter CompletionFilter { get; set; } = FileNotifyChangeFilter.None;
@@ -9429,6 +4884,27 @@ namespace OpenCIFS.Server
             public FileNotifyAction Action;
 
             public FileNotifyChangeFilter Filter;
+        }
+
+        private struct FileMetadata
+        {
+            public ulong CreationTime;
+
+            public ulong LastAccessTime;
+
+            public ulong LastWriteTime;
+
+            public ulong ChangeTime;
+
+            public ulong AllocationSize;
+
+            public ulong EndOfFile;
+
+            public ProtocolFileAttributes FileAttributes;
+
+            public uint NumberOfLinks;
+
+            public uint ReparseTag;
         }
 
         private sealed class RelatedCompoundContext
@@ -9465,36 +4941,5 @@ namespace OpenCIFS.Server
             }
         }
 
-        private struct FileMetadata
-        {
-            public ulong CreationTime;
-
-            public ulong LastAccessTime;
-
-            public ulong LastWriteTime;
-
-            public ulong ChangeTime;
-
-            public ulong AllocationSize;
-
-            public ulong EndOfFile;
-
-            public ProtocolFileAttributes FileAttributes;
-        }
-
-        private struct VolumeCapacitySnapshot
-        {
-            public ulong TotalAllocationUnits;
-
-            public ulong AvailableAllocationUnits;
-        }
-
-        private enum FileTimeField
-        {
-            Creation,
-            LastAccess,
-            LastWrite,
-            Change
-        }
     }
 }

@@ -2,7 +2,7 @@ namespace OpenCIFS.Server
 {
     using System;
     using System.Collections.Generic;
-    using System.IO;
+    using System.Threading;
 
     /// <summary>
     /// Shared server-wide state used by connection-scoped direct-TCP hosts.
@@ -20,6 +20,12 @@ namespace OpenCIFS.Server
         internal object SyncRoot { get; } = new object();
 
         /// <summary>
+        /// Gate that serializes request dispatch across every connection-scoped host sharing this state. Requests await
+        /// it instead of holding a monitor so that file-system calls can be asynchronous.
+        /// </summary>
+        internal SemaphoreSlim DispatchGate { get; } = new SemaphoreSlim(1, 1);
+
+        /// <summary>
         /// Detached durable opens awaiting reconnect. Callers must hold <see cref="SyncRoot" />.
         /// </summary>
         internal long TelemetryDetachedDurableOpenCount
@@ -29,11 +35,6 @@ namespace OpenCIFS.Server
                 return _DetachedDurableOpens.Count;
             }
         }
-
-        /// <summary>
-        /// Server-wide tracked file timestamps keyed by full backing path, shared by every connection-scoped host.
-        /// </summary>
-        internal Dictionary<string, TrackedFileTimestamps> TrackedFileTimestamps { get; } = new Dictionary<string, TrackedFileTimestamps>(StringComparer.OrdinalIgnoreCase);
 
         internal IReadOnlyCollection<OpenCifsServerHost> Hosts
         {
@@ -203,6 +204,53 @@ namespace OpenCIFS.Server
             }
         }
 
+        /// <summary>
+        /// Remove and return detached durable opens whose timeout elapsed. Their lease bookkeeping is already released;
+        /// the caller closes their file-system handles (and deletes delete-pending files) outside the lock.
+        /// </summary>
+        /// <returns>Expired detached opens, possibly empty.</returns>
+        internal void QueueHandleRelease(OpenCifsServerDurableOpenRecord record)
+        {
+            lock (SyncRoot)
+            {
+                _ExpiredDurableOpens.Add(record);
+            }
+        }
+
+        internal List<OpenCifsServerDurableOpenRecord> TakeExpiredDetachedDurableOpens()
+        {
+            lock (SyncRoot)
+            {
+                PruneExpiredDetachedDurableOpens_NoLock(DateTimeOffset.UtcNow);
+                List<OpenCifsServerDurableOpenRecord> expired = new List<OpenCifsServerDurableOpenRecord>(_ExpiredDurableOpens);
+                _ExpiredDurableOpens.Clear();
+                return expired;
+            }
+        }
+
+        /// <summary>
+        /// Get the file system behind the implicit options share, creating it once per shared state so every connection
+        /// uses the same instance.
+        /// </summary>
+        /// <param name="rootPath">Local root path from the options.</param>
+        /// <returns>Local file system.</returns>
+        internal IOpenCifsFileSystem GetOrCreateImplicitFileSystem(string rootPath)
+        {
+            lock (SyncRoot)
+            {
+                if (_ImplicitFileSystem == null || !string.Equals(_ImplicitFileSystemRoot, rootPath, StringComparison.Ordinal))
+                {
+                    _ImplicitFileSystem = new OpenCifsServerLocalFileSystem(rootPath, createRootIfMissing: true);
+                    _ImplicitFileSystemRoot = rootPath;
+                }
+
+                return _ImplicitFileSystem;
+            }
+        }
+
+        private readonly List<OpenCifsServerDurableOpenRecord> _ExpiredDurableOpens = new List<OpenCifsServerDurableOpenRecord>();
+        private IOpenCifsFileSystem? _ImplicitFileSystem;
+        private string? _ImplicitFileSystemRoot;
         private readonly HashSet<OpenCifsServerHost> _Hosts = new HashSet<OpenCifsServerHost>();
         private readonly Dictionary<ulong, OpenCifsServerDurableOpenRecord> _DetachedDurableOpens = new Dictionary<ulong, OpenCifsServerDurableOpenRecord>();
         private readonly Dictionary<string, OpenCifsServerLeaseRecord> _LeaseRecords = new Dictionary<string, OpenCifsServerLeaseRecord>(StringComparer.Ordinal);
@@ -252,51 +300,7 @@ namespace OpenCIFS.Server
                 }
             }
 
-            durableOpenRecord.Dispose();
-
-            if (!durableOpenRecord.IsDeletePending)
-            {
-                return;
-            }
-
-            try
-            {
-                if (durableOpenRecord.Backend.FileExists(durableOpenRecord.FullPath))
-                {
-                    try
-                    {
-                        durableOpenRecord.Backend.SetAttributes(durableOpenRecord.FullPath, FileAttributes.Normal);
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                    }
-                    catch (IOException)
-                    {
-                    }
-
-                    using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageDelete))
-                    {
-                        durableOpenRecord.Backend.DeleteFileIfPresent(durableOpenRecord.FullPath);
-                        storage.Succeed();
-                    }
-                    return;
-                }
-
-                if (durableOpenRecord.Backend.DirectoryExists(durableOpenRecord.FullPath))
-                {
-                    using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageDelete))
-                    {
-                        durableOpenRecord.Backend.DeleteDirectoryIfPresent(durableOpenRecord.FullPath, recursive: false);
-                        storage.Succeed();
-                    }
-                }
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-            catch (IOException)
-            {
-            }
+            _ExpiredDurableOpens.Add(durableOpenRecord);
         }
 
         private static string GetLeaseRecordKey(Guid clientGuid, byte[] leaseKey)

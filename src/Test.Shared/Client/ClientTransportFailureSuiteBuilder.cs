@@ -341,12 +341,7 @@ namespace OpenCIFS.Client.Tests.Shared
                     BindAddress = "127.0.0.1",
                     BindPort = port
                 });
-                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                {
-                    ShareName = TestEnvironmentDefaults.DefaultShareName,
-                    RootPath = sharePath,
-                    CreateRootIfMissing = true
-                });
+                builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
                 builder.AddAccount(new OpenCifsServerAccount
                 {
                     UserName = TestEnvironmentDefaults.DefaultUserName,

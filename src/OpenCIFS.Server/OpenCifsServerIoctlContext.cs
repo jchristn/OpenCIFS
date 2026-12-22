@@ -23,9 +23,10 @@ namespace OpenCIFS.Server
         public string? ShareName { get; set; }
 
         /// <summary>
-        /// Backing filesystem path when the request is open-scoped.
+        /// Share-relative path of the target, using backslash separators; empty for the share root. <c>null</c> when the request has no open.
+        /// Default value: <c>null</c>.
         /// </summary>
-        public string? FullPath { get; set; }
+        public string? Path { get; set; }
 
         /// <summary>
         /// Parsed SMB2 IOCTL request body.

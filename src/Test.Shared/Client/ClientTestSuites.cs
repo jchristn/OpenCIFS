@@ -6576,12 +6576,7 @@
                 MaximumDialect = dialect,
                 RequireEncryptionForSmb3 = dialect < SmbDialect.Smb30
             });
-            builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-            {
-                ShareName = TestEnvironmentDefaults.DefaultShareName,
-                RootPath = "SampleShare",
-                CreateRootIfMissing = true
-            });
+            builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem("SampleShare", true)));
             builder.AddAccount(new OpenCifsServerAccount
             {
                 UserName = TestEnvironmentDefaults.DefaultUserName,
@@ -6756,12 +6751,7 @@
             options.EnableSmb311Preview = enableSmb311Preview;
 
             OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
-            builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-            {
-                ShareName = TestEnvironmentDefaults.DefaultShareName,
-                RootPath = sharePath,
-                CreateRootIfMissing = true
-            });
+            builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
             builder.AddAccount(new OpenCifsServerAccount
             {
                 UserName = TestEnvironmentDefaults.DefaultUserName,

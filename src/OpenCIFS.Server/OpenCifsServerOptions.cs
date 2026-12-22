@@ -203,6 +203,31 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// Most directory entries the server asks a share's file system for in one
+        /// <see cref="IOpenCifsFileSystem.EnumerateDirectoryAsync" /> call while answering QUERY_DIRECTORY.
+        /// Default value: <c>256</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>65536</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int DirectoryEnumerationPageSize
+        {
+            get
+            {
+                return _DirectoryEnumerationPageSize;
+            }
+            set
+            {
+                if (value < 1 || value > 65536)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(DirectoryEnumerationPageSize), "DirectoryEnumerationPageSize must be between 1 and 65536.");
+                }
+
+                _DirectoryEnumerationPageSize = value;
+            }
+        }
+
+        /// <summary>
         /// Optional request-callback surface for application-controlled operations.
         /// Default value: <c>null</c>.
         /// </summary>
@@ -235,6 +260,7 @@ namespace OpenCIFS.Server
         private string _BindAddress = "127.0.0.1";
         private int _BindPort = 4450;
         private int _MaximumCredits = 64;
+        private int _DirectoryEnumerationPageSize = 256;
         private string _ShareName = "share";
         private string _SharePath = "SampleShare";
         private OpenCifsAuthenticationMechanism _AuthenticationMechanism = OpenCifsAuthenticationMechanism.Ntlm;

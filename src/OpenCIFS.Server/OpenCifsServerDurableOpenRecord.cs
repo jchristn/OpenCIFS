@@ -2,13 +2,12 @@ namespace OpenCIFS.Server
 {
     using System;
     using System.Collections.Generic;
-    using System.IO;
     using OpenCIFS.Protocol;
 
     /// <summary>
     /// Detached durable-open state preserved across a direct-TCP connection loss.
     /// </summary>
-    internal sealed class OpenCifsServerDurableOpenRecord : IDisposable
+    internal sealed class OpenCifsServerDurableOpenRecord
     {
         public ulong PersistentFileId { get; set; }
 
@@ -26,9 +25,17 @@ namespace OpenCIFS.Server
 
         public string ShareName { get; set; } = string.Empty;
 
-        public string ShareRootPath { get; set; } = string.Empty;
+        public IOpenCifsFileSystem FileSystem { get; set; } = null!;
 
-        public OpenCifsServerShareBackend Backend { get; set; } = null!;
+        public IOpenCifsFileHandle? Handle { get; set; }
+
+        public OpenCifsServerCallerContext? CallerContext { get; set; }
+
+        public ulong FileId { get; set; }
+
+        public bool IsDirectory { get; set; }
+
+        public string ShareRelativePath { get; set; } = string.Empty;
 
         public string FullPath { get; set; } = string.Empty;
 
@@ -64,8 +71,6 @@ namespace OpenCIFS.Server
 
         public List<OpenCifsServerDetachedByteRangeLock> Locks { get; } = new List<OpenCifsServerDetachedByteRangeLock>();
 
-        public FileStream? Stream { get; set; }
-
         public bool IsExpired(DateTimeOffset utcNow)
         {
             if (DurableTimeoutMs == 0)
@@ -74,11 +79,6 @@ namespace OpenCIFS.Server
             }
 
             return utcNow >= DetachedAtUtc.AddMilliseconds(DurableTimeoutMs);
-        }
-
-        public void Dispose()
-        {
-            Stream?.Dispose();
         }
     }
 }

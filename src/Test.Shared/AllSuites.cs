@@ -19,7 +19,8 @@ namespace OpenCIFS.Test.Shared
     {
         /// <summary>
         /// All shared Touchstone suites for the entire OpenCIFS platform, in execution order:
-        /// protocol/core foundations, then server, then client, then in-process interop loopback, then telemetry emission.
+        /// protocol/core foundations, then server, then client, then in-process interop loopback, then telemetry emission,
+        /// then the server and loopback suites again against the in-memory file system.
         /// </summary>
         public static IReadOnlyList<TestSuiteDescriptor> All
         {
@@ -31,6 +32,7 @@ namespace OpenCIFS.Test.Shared
                 suites.AddRange(ClientTestSuites.All);
                 suites.AddRange(InteropTestSuites.All);
                 suites.AddRange(TelemetryTestSuites.All);
+                suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 return suites;
             }
         }

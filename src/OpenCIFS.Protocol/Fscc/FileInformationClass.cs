@@ -61,6 +61,46 @@ namespace OpenCIFS.Protocol
         DispositionInformation = 0x0D,
 
         /// <summary>
+        /// FileNamesInformation ([MS-FSCC] 2.4.33).
+        /// </summary>
+        NamesInformation = 0x0C,
+
+        /// <summary>
+        /// FileAttributeTagInformation ([MS-FSCC] 2.4.6).
+        /// </summary>
+        AttributeTagInformation = 0x23,
+
+        /// <summary>
+        /// FileIdExtdDirectoryInformation ([MS-FSCC] 2.4.24).
+        /// </summary>
+        IdExtdDirectoryInformation = 0x3C,
+
+        /// <summary>
+        /// FileDispositionInformationEx ([MS-FSCC] 2.4.12).
+        /// </summary>
+        DispositionInformationEx = 0x40,
+
+        /// <summary>
+        /// FileId64ExtdDirectoryInformation ([MS-FSCC] 2.4.20).
+        /// </summary>
+        Id64ExtdDirectoryInformation = 0x4E,
+
+        /// <summary>
+        /// FileId64ExtdBothDirectoryInformation ([MS-FSCC] 2.4.19).
+        /// </summary>
+        Id64ExtdBothDirectoryInformation = 0x4F,
+
+        /// <summary>
+        /// FileIdAllExtdDirectoryInformation ([MS-FSCC] 2.4.22).
+        /// </summary>
+        IdAllExtdDirectoryInformation = 0x50,
+
+        /// <summary>
+        /// FileIdAllExtdBothDirectoryInformation ([MS-FSCC] 2.4.21).
+        /// </summary>
+        IdAllExtdBothDirectoryInformation = 0x51,
+
+        /// <summary>
         /// Allocation information.
         /// </summary>
         AllocationInformation = 0x13,

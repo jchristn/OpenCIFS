@@ -56,7 +56,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(Smb2OplockLevel.Batch, firstOpen.Response.OplockLevel, "Expected the initial durable open to receive a batch oplock.");
                                 TestAssertions.Equal(1, Smb2CreateContextCodec.Decode(firstOpen.Response.CreateContexts).Length, "Expected the initial durable open to return a durable response context.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -156,7 +156,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.SequenceEqual(leaseKey, initialLeaseResponse.LeaseKey, "Expected the initial durable lease response to preserve the lease key.");
                                 TestAssertions.Equal(leaseState, initialLeaseResponse.LeaseState, "Expected the initial durable lease response to preserve the granted lease state.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -276,7 +276,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(300000U, initialDurableResponse.Timeout, "Expected the bounded SMB 3.0.2 durable-handle v2 timeout to clamp to the managed default.");
                                 TestAssertions.Equal(Smb2DurableHandleFlags.None, initialDurableResponse.Flags, "Expected the bounded SMB 3.0.2 durable-handle v2 response to stay non-persistent.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -388,7 +388,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     CreateDurableCreateRequest("shared.txt"));
                                 TestAssertions.Equal(NtStatus.Success, firstOpen.Status, "Expected the initial durable open to succeed.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -471,7 +471,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     CreateDurableLeaseCreateRequest("shared.txt", leaseKey, leaseState));
                                 TestAssertions.Equal(NtStatus.Success, firstOpen.Status, "Expected the initial durable lease-backed open to succeed.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -580,7 +580,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     });
                                 TestAssertions.Equal(NtStatus.Success, initialLockResult.Status, "Expected the durable open to acquire its initial exclusive byte-range lock.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
