@@ -9,7 +9,7 @@ param(
     [string]$Domain = "",
     [string]$PeerLabel = "",
     [int]$Port = 0,
-    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302")
+    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302", "Smb311")
 )
 
 $ErrorActionPreference = "Stop"
@@ -73,7 +73,6 @@ function Get-DialectMetadata {
                 DialectId = "smb2002"
                 Label = "SMB 2.0.2"
                 PreferEncryption = $false
-                EnableSmb311Preview = $false
             }
         }
         "Smb21" {
@@ -82,7 +81,6 @@ function Get-DialectMetadata {
                 DialectId = "smb21"
                 Label = "SMB 2.1"
                 PreferEncryption = $false
-                EnableSmb311Preview = $false
             }
         }
         "Smb302" {
@@ -91,7 +89,6 @@ function Get-DialectMetadata {
                 DialectId = "smb302"
                 Label = "SMB 3.0.2"
                 PreferEncryption = $true
-                EnableSmb311Preview = $false
             }
         }
         "Smb311" {
@@ -100,7 +97,6 @@ function Get-DialectMetadata {
                 DialectId = "smb311"
                 Label = "SMB 3.1.1"
                 PreferEncryption = $true
-                EnableSmb311Preview = $true
             }
         }
         default {
@@ -178,11 +174,6 @@ internal static class Program
                 .WithSigningRequired()
                 .WithPreferredEncryption(dialect >= SmbDialect.Smb30);
 
-            if (dialect == SmbDialect.Smb311)
-            {
-                namespaceClientBuilder.WithSmb311Preview();
-            }
-
             OpenCifsResolvedDfsPath firstResolution;
             OpenCifsResolvedDfsPath secondResolution;
             OpenCifsDfsReferral[] referrals;
@@ -242,11 +233,6 @@ internal static class Program
                 .WithDialectRange(dialect, dialect)
                 .WithSigningRequired()
                 .WithPreferredEncryption(dialect >= SmbDialect.Smb30);
-
-            if (dialect == SmbDialect.Smb311)
-            {
-                targetClientBuilder.WithSmb311Preview();
-            }
 
             await using (OpenCifsClient targetClient = targetClientBuilder.Build())
             {

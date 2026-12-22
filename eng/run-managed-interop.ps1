@@ -1,7 +1,7 @@
 param(
     [string]$Configuration = "Debug",
     [string]$Framework = "net8.0",
-    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302")
+    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302", "Smb311")
 )
 
 $ErrorActionPreference = "Stop"
@@ -97,6 +97,14 @@ function Get-DialectMetadata {
                 Dialect = "Smb302"
                 DialectId = "smb302"
                 Label = "SMB 3.0.2"
+                RequireEncryption = $true
+            }
+        }
+        "Smb311" {
+            return [pscustomobject]@{
+                Dialect = "Smb311"
+                DialectId = "smb311"
+                Label = "SMB 3.1.1"
                 RequireEncryption = $true
             }
         }

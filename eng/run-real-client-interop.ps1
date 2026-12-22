@@ -2,16 +2,11 @@ param(
     [string]$Configuration = "Debug",
     [string]$Framework = "net8.0",
     [int]$Port = 0,
-    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302"),
-    [switch]$IncludeSmb311Preview,
+    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302", "Smb311"),
     [int]$LargePayloadLength = 200000
 )
 
 $ErrorActionPreference = "Stop"
-
-if ($IncludeSmb311Preview -and $Dialects -notcontains "Smb311") {
-    $Dialects += "Smb311"
-}
 
 if ($LargePayloadLength -lt 65536) {
     throw "LargePayloadLength must be at least 65536 bytes so the deeper interop path exercises bounded large-I/O behavior."
@@ -115,7 +110,6 @@ function Get-DialectMetadata {
                 Label = "SMB 2.0.2"
                 PythonDialect = "smb2002"
                 RequireEncryptionForSmb3 = $false
-                EnableSmb311Preview = $false
             }
         }
         "Smb21" {
@@ -125,7 +119,6 @@ function Get-DialectMetadata {
                 Label = "SMB 2.1"
                 PythonDialect = "smb21"
                 RequireEncryptionForSmb3 = $false
-                EnableSmb311Preview = $false
             }
         }
         "Smb302" {
@@ -135,7 +128,6 @@ function Get-DialectMetadata {
                 Label = "SMB 3.0.2"
                 PythonDialect = "smb302"
                 RequireEncryptionForSmb3 = $true
-                EnableSmb311Preview = $false
             }
         }
         "Smb311" {
@@ -145,7 +137,6 @@ function Get-DialectMetadata {
                 Label = "SMB 3.1.1"
                 PythonDialect = "smb311"
                 RequireEncryptionForSmb3 = $true
-                EnableSmb311Preview = $true
             }
         }
         default {
@@ -205,7 +196,6 @@ foreach ($dialect in $Dialects) {
         "--allow-anonymous", "false",
         "--enable-smb1", "false",
         "--require-encryption-for-smb3", $dialectMetadata.RequireEncryptionForSmb3.ToString().ToLowerInvariant(),
-        "--enable-smb311-preview", $dialectMetadata.EnableSmb311Preview.ToString().ToLowerInvariant(),
         "--account-username", "alice",
         "--account-domain", "WORKGROUP",
         "--account-password", "Password123!"
