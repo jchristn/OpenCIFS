@@ -139,9 +139,10 @@ namespace OpenCIFS.Compliance.Tests.Shared
         }
 
         /// <summary>
-        /// A second connection to the same server, negotiated at the same dialect and authenticated.
+        /// A second connection to the same server, negotiated at the same dialect and authenticated (as the test account
+        /// unless <paramref name="userName" /> names another).
         /// </summary>
-        internal async Task<ComplianceTreeContext> OpenPeerAsync(CancellationToken cancellationToken, Guid? clientGuid = null)
+        internal async Task<ComplianceTreeContext> OpenPeerAsync(CancellationToken cancellationToken, Guid? clientGuid = null, string userName = ComplianceServer.UserName, string password = ComplianceServer.Password)
         {
             ComplianceConnection connection = await Server.ConnectAsync(cancellationToken).ConfigureAwait(false);
             ComplianceMessage negotiate = await ComplianceSteps.NegotiateAsync(
@@ -153,7 +154,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Dialect == SmbDialect.Smb311 ? ComplianceSteps.DefaultContexts() : null,
                 cancellationToken).ConfigureAwait(false);
             ComplianceAssert.Status(NtStatus.Success, negotiate, "Setup: peer NEGOTIATE");
-            ComplianceSessionSetupOutcome setup = await ComplianceSteps.SessionSetupAsync(connection, cancellationToken).ConfigureAwait(false);
+            ComplianceSessionSetupOutcome setup = await ComplianceSteps.SessionSetupAsync(connection, cancellationToken, userName, password).ConfigureAwait(false);
             ComplianceAssert.Status(NtStatus.Success, setup.Final, "Setup: peer SESSION_SETUP");
             ComplianceMessage tree = await ComplianceSteps.TreeConnectAsync(connection, ComplianceServer.ShareName, cancellationToken).ConfigureAwait(false);
             ComplianceAssert.Status(NtStatus.Success, tree, "Setup: peer TREE_CONNECT");
