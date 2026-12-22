@@ -573,10 +573,13 @@ namespace OpenCIFS.Server
 
         private static bool CanDetachDurableOpen(ServerOpenRecord openRecord)
         {
+            // [MS-SMB2] 3.3.5.9.7 step 6 and 3.3.5.9.12 refuse to reconnect a leased durable open whose lease lost
+            // handle caching, and 3.3.4.7 closes such an open when no connection is left: it is closed, not kept.
             return openRecord.State.IsDurable &&
                 !openRecord.IsDirectory &&
                 !openRecord.IsOplockBreakInProgress &&
-                (openRecord.LeaseRecord == null || !openRecord.LeaseRecord.IsBreaking);
+                (openRecord.LeaseRecord == null ||
+                 (!openRecord.LeaseRecord.IsBreaking && (openRecord.LeaseRecord.LeaseState & Smb2LeaseState.HandleCaching) != 0));
         }
 
         private static uint GetGrantedDurableHandleTimeoutMs(uint requestedTimeoutMs)

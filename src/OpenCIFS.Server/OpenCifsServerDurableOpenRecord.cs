@@ -2,6 +2,7 @@ namespace OpenCIFS.Server
 {
     using System;
     using System.Collections.Generic;
+    using System.Threading.Tasks;
     using OpenCIFS.Protocol;
 
     /// <summary>
@@ -28,6 +29,12 @@ namespace OpenCIFS.Server
         public IOpenCifsFileSystem FileSystem { get; set; } = null!;
 
         public IOpenCifsFileHandle? Handle { get; set; }
+
+        /// <summary>
+        /// Completed once the record is in the detached table. A break that reaches the record between the switch of
+        /// the open's break handler and that moment waits for it, so it can take and release the open.
+        /// </summary>
+        public TaskCompletionSource<bool> Published { get; } = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public OpenCifsServerCallerContext? CallerContext { get; set; }
 
