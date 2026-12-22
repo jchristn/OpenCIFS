@@ -129,7 +129,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ComplianceMessage cleanup = await tree.Connection.ReceiveResponseAsync(messageId, token, others: others).ConfigureAwait(false);
                         ComplianceAssert.Status(NtStatus.NotifyCleanup, cleanup, "CHANGE_NOTIFY pending when the session logs off");
                     }),
-                ComplianceCase.Create(dialect, "Compound.RelatedUnsupportedFsctl", "FSCTL_CREATE_OR_GET_OBJECT_ID related to a CREATE fails with STATUS_INVALID_DEVICE_REQUEST or STATUS_NOT_SUPPORTED, and the related CLOSE after it fails with the same status ([MS-SMB2] 3.3.5.2.7.2, 3.3.5.15; [MS-FSA] 2.1.5.10.1)",
+                ComplianceCase.Create(dialect, "Compound.RelatedUnsupportedFsctl", "FSCTL_CREATE_OR_GET_OBJECT_ID related to a CREATE fails with STATUS_INVALID_DEVICE_REQUEST or STATUS_NOT_SUPPORTED, and the related CLOSE after it fails with the same status but still closes the open ([MS-SMB2] 3.3.5.2.7.2, 3.3.5.15; [MS-FSA] 2.1.5.10.1)",
                     ComplianceCase.Ids("STATUS.IOCTL.UNKNOWN_FSCTL", "FEAT.COMPOUND.RELATED"),
                     async token =>
                     {
@@ -148,7 +148,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                             "FSCTL_CREATE_OR_GET_OBJECT_ID fails with STATUS_INVALID_DEVICE_REQUEST or STATUS_NOT_SUPPORTED; got 0x" + ((uint)responses[1].Status).ToString("X8") + ".");
                         ComplianceAssert.Error(responses[1].Status, responses[2], dialect, "The related CLOSE after the failed IOCTL takes its status ([MS-SMB2] 3.3.5.2.7.2)");
                         ComplianceCreateResponse open = ComplianceCreateResponse.Parse(responses[0].Body);
-                        ComplianceAssert.Status(NtStatus.Success, await tree.CloseAsync(open, token).ConfigureAwait(false), "CLOSE of the open the CREATE generated");
+                        ComplianceAssert.Status(NtStatus.FileClosed, await tree.CloseAsync(open, token).ConfigureAwait(false), "The related CLOSE closed the open the CREATE generated even though it failed");
                     }),
                 ComplianceCase.Create(dialect, "Durable.ReconnectKeepsFilePosition", "A durable reconnect reattaches the existing open, so FilePositionInformation set before the connection was lost reads back the same afterward ([MS-SMB2] 3.3.5.9.7; [MS-FSA] 2.1.5.15.10)",
                     ComplianceCase.Ids("FEAT.DURABLE.V1_RECONNECT"),

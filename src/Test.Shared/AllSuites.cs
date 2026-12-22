@@ -45,6 +45,7 @@
                 suites.Add(ClusterDockerInteropSuite.Create());
                 suites.Add(ServerStressSuite.Create());
                 suites.Add(ServerAbruptDisconnectSuite.Create());
+                suites.Add(ServerFailedChainCloseSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 suites.AddRange(ComplianceTestSuites.All);
                 return suites;
