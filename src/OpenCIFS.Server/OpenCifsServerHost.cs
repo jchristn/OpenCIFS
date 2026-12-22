@@ -74,6 +74,8 @@ namespace OpenCIFS.Server
         private readonly CreditState _Credits = new CreditState();
         private readonly Dictionary<ulong, RequestState> _PendingRequests = new Dictionary<ulong, RequestState>();
         private readonly ConcurrentDictionary<ulong, PendingChangeNotifySubscription> _PendingChangeNotifySubscriptions = new ConcurrentDictionary<ulong, PendingChangeNotifySubscription>();
+        private const int MaxBufferedChangeNotifyBytes = 65536;
+        private readonly ConcurrentDictionary<ulong, ChangeNotifyWatch> _ChangeNotifyWatches = new ConcurrentDictionary<ulong, ChangeNotifyWatch>();
         private readonly ConcurrentQueue<OpenCifsServerAsyncResponse> _ReadyAsyncResponses = new ConcurrentQueue<OpenCifsServerAsyncResponse>();
         private readonly Dictionary<string, RegisteredShareRecord> _RegisteredShares = new Dictionary<string, RegisteredShareRecord>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, OpenCifsServerNamedPipeEndpoint> _NamedPipeEndpoints = new Dictionary<string, OpenCifsServerNamedPipeEndpoint>(StringComparer.OrdinalIgnoreCase);
@@ -1247,8 +1249,7 @@ namespace OpenCIFS.Server
                 }
             }
 
-            Smb2Header interimHeader = CreateInterimAsyncResponseHeader(requestHeader);
-            _PendingChangeNotifySubscriptions[requestHeader.MessageId] = new PendingChangeNotifySubscription
+            PendingChangeNotifySubscription subscription = new PendingChangeNotifySubscription
             {
                 SequenceId = (ulong)Interlocked.Increment(ref _NextChangeNotifySequenceId),
                 MessageId = requestHeader.MessageId,
@@ -1263,13 +1264,41 @@ namespace OpenCIFS.Server
                 OutputBufferLength = request.OutputBufferLength
             };
 
-            Smb2ErrorResponse interimErrorResponse = new Smb2ErrorResponse();
-            Smb2ErrorResponseValidator.Validate(interimErrorResponse);
-            return new OpenCifsServerAsyncResponse
+            // [MS-FSA] 2.1.5.11: the first CHANGE_NOTIFY on an open creates its ChangeNotifyEntry, which then collects
+            // every matching change (2.1.4.1) while no request is pending; the next request returns them at once.
+            ChangeNotifyWatch watch = _ChangeNotifyWatches.GetOrAdd(request.VolatileFileId, _ => new ChangeNotifyWatch());
+
+            lock (watch)
             {
-                Header = interimHeader,
-                Payload = interimErrorResponse.ToByteArray()
-            };
+                watch.Template = subscription;
+
+                if (watch.Buffered.Count != 0 || watch.Overflowed)
+                {
+                    byte[] encodedEntries = watch.Overflowed ? Array.Empty<byte>() : FileNotifyInformation.EncodeEntries(watch.Buffered);
+                    bool enumerateDirectory = watch.Overflowed || request.OutputBufferLength == 0 || encodedEntries.Length > request.OutputBufferLength;
+                    watch.Buffered.Clear();
+                    watch.BufferedBytes = 0;
+                    watch.Overflowed = false;
+                    Smb2ChangeNotifyResponse bufferedResponse = new Smb2ChangeNotifyResponse();
+                    bufferedResponse.OutputBuffer = enumerateDirectory ? Array.Empty<byte>() : encodedEntries;
+                    Smb2ChangeNotifyResponseValidator.Validate(bufferedResponse);
+                    return new OpenCifsServerAsyncResponse
+                    {
+                        Header = CreateResponseHeader(requestHeader, enumerateDirectory ? NtStatus.NotifyEnumDir : NtStatus.Success, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
+                        Payload = bufferedResponse.ToByteArray()
+                    };
+                }
+
+                Smb2Header interimHeader = CreateInterimAsyncResponseHeader(requestHeader);
+                _PendingChangeNotifySubscriptions[requestHeader.MessageId] = subscription;
+                Smb2ErrorResponse interimErrorResponse = new Smb2ErrorResponse();
+                Smb2ErrorResponseValidator.Validate(interimErrorResponse);
+                return new OpenCifsServerAsyncResponse
+                {
+                    Header = interimHeader,
+                    Payload = interimErrorResponse.ToByteArray()
+                };
+            }
         }
 
         /// <summary>
@@ -4891,10 +4920,94 @@ namespace OpenCIFS.Server
 
             List<PendingChangeNotifyDispatchTarget> dispatchableSubscriptions = GetDispatchableChangeNotifySubscriptions();
 
+            HashSet<string> answeredOpens = new HashSet<string>(StringComparer.Ordinal);
+
             for (int index = 0; index < dispatchableSubscriptions.Count; index++)
             {
-                TryQueueChangeNotifyResponse(dispatchableSubscriptions[index], events);
+                PendingChangeNotifyDispatchTarget target = dispatchableSubscriptions[index];
+                answeredOpens.Add(GetChangeNotifyOpenKey(target.OwnerHost, target.Subscription.VolatileFileId));
+                TryQueueChangeNotifyResponse(target, events);
             }
+
+            BufferChangeNotifyEventsForIdleWatches(events, answeredOpens);
+        }
+
+        /// <summary>
+        /// [MS-FSA] 2.1.4.1: a change that matches an open's ChangeNotifyEntry while no CHANGE_NOTIFY is pending on the
+        /// open is kept in its NotifyEventList; past <see cref="MaxBufferedChangeNotifyBytes" /> the list is dropped
+        /// and the next request completes with STATUS_NOTIFY_ENUM_DIR.
+        /// </summary>
+        private void BufferChangeNotifyEventsForIdleWatches(IReadOnlyList<ChangeNotifyEvent> events, HashSet<string> answeredOpens)
+        {
+            foreach (OpenCifsServerHost host in _SharedState.Hosts)
+            {
+                foreach (KeyValuePair<ulong, ChangeNotifyWatch> entry in host._ChangeNotifyWatches)
+                {
+                    ChangeNotifyWatch watch = entry.Value;
+
+                    lock (watch)
+                    {
+                        PendingChangeNotifySubscription? template = watch.Template;
+
+                        if (template == null ||
+                            answeredOpens.Contains(GetChangeNotifyOpenKey(host, entry.Key)) ||
+                            host.HasPendingChangeNotify(entry.Key))
+                        {
+                            continue;
+                        }
+
+                        for (int index = 0; index < events.Count; index++)
+                        {
+                            ChangeNotifyEvent changeEvent = events[index];
+
+                            if ((template.CompletionFilter & changeEvent.Filter) == 0 ||
+                                !TryGetChangeNotifyRelativePath(template, changeEvent.FullPath, out string? relativePath) ||
+                                relativePath == null)
+                            {
+                                continue;
+                            }
+
+                            if (watch.Overflowed)
+                            {
+                                continue;
+                            }
+
+                            watch.BufferedBytes += 12 + (relativePath.Length * 2) + 4;
+
+                            if (watch.BufferedBytes > MaxBufferedChangeNotifyBytes)
+                            {
+                                watch.Overflowed = true;
+                                watch.Buffered.Clear();
+                                continue;
+                            }
+
+                            watch.Buffered.Add(new FileNotifyInformation
+                            {
+                                Action = changeEvent.Action,
+                                FileName = relativePath
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        private static string GetChangeNotifyOpenKey(OpenCifsServerHost host, ulong volatileFileId)
+        {
+            return host._HostId.ToString("N") + ":" + volatileFileId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        private bool HasPendingChangeNotify(ulong volatileFileId)
+        {
+            foreach (PendingChangeNotifySubscription subscription in _PendingChangeNotifySubscriptions.Values)
+            {
+                if (subscription.VolatileFileId == volatileFileId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private List<PendingChangeNotifyDispatchTarget> GetDispatchableChangeNotifySubscriptions()
@@ -4996,6 +5109,8 @@ namespace OpenCIFS.Server
 
         private void QueueCancelledChangeNotifyResponsesForOpen(ulong volatileFileId, bool closedByClient = false)
         {
+            // The open is going away, and its ChangeNotifyEntry with it ([MS-FSA] 2.1.5.4 cleanup).
+            _ChangeNotifyWatches.TryRemove(volatileFileId, out _);
             List<ulong> messageIds = new List<ulong>();
 
             foreach (KeyValuePair<ulong, PendingChangeNotifySubscription> entry in _PendingChangeNotifySubscriptions)
@@ -5983,6 +6098,21 @@ namespace OpenCIFS.Server
             public FileNotifyChangeFilter CompletionFilter { get; set; } = FileNotifyChangeFilter.None;
 
             public uint OutputBufferLength { get; set; }
+        }
+
+        /// <summary>
+        /// The ChangeNotifyEntry of an open ([MS-FSA] 2.1.5.11): the parameters of its latest CHANGE_NOTIFY and the
+        /// changes collected while none is pending.
+        /// </summary>
+        private sealed class ChangeNotifyWatch
+        {
+            public PendingChangeNotifySubscription? Template { get; set; }
+
+            public List<FileNotifyInformation> Buffered { get; } = new List<FileNotifyInformation>();
+
+            public int BufferedBytes { get; set; }
+
+            public bool Overflowed { get; set; }
         }
 
         private sealed class PendingChangeNotifyDispatchTarget
