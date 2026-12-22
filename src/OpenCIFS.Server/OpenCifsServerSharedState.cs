@@ -133,11 +133,14 @@ namespace OpenCIFS.Server
         {
             get
             {
-                List<KeyValuePair<OpenCifsServerHost, long>> entries = new List<KeyValuePair<OpenCifsServerHost, long>>(_Hosts);
-                entries.Sort((left, right) => left.Value.CompareTo(right.Value));
-                List<OpenCifsServerHost> hosts = new List<OpenCifsServerHost>(entries.Count);
+                // ToArray takes a consistent snapshot. Copying through ICollection<T> (new List<T>(dictionary)) reads
+                // Count and then copies, so a connection that registers in between throws ArgumentException and one
+                // that unregisters leaves default entries whose host is null.
+                KeyValuePair<OpenCifsServerHost, long>[] entries = _Hosts.ToArray();
+                Array.Sort(entries, (left, right) => left.Value.CompareTo(right.Value));
+                List<OpenCifsServerHost> hosts = new List<OpenCifsServerHost>(entries.Length);
 
-                for (int index = 0; index < entries.Count; index++)
+                for (int index = 0; index < entries.Length; index++)
                 {
                     hosts.Add(entries[index].Key);
                 }
