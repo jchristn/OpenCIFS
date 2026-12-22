@@ -18,6 +18,7 @@ namespace OpenCIFS.Server
     internal sealed class OpenCifsServerDosAttributeStore
     {
         internal const string AttributeName = "user.DOSATTRIB";
+        internal const string CreationTimeAttributeName = "user.opencifs.creationtime";
 
         internal OpenCifsServerDosAttributeStore()
         {
@@ -104,6 +105,51 @@ namespace OpenCIFS.Server
             {
                 _Fallback[fileId] = attributes;
             }
+        }
+
+        /// <summary>
+        /// Creation time kept for the file on Linux, or <c>null</c> when none is stored (always on other platforms,
+        /// whose file systems keep a birth time).
+        /// </summary>
+        internal DateTime? TryReadCreationTime(string fullPath)
+        {
+            if (!_UseExtendedAttributes || !OperatingSystem.IsLinux())
+            {
+                return null;
+            }
+
+            byte[] buffer = new byte[8];
+            nint length = OpenCifsServerExtendedAttributeNative.GetLinux(fullPath, CreationTimeAttributeName, buffer, (nuint)buffer.Length);
+
+            if (length != buffer.Length)
+            {
+                return null;
+            }
+
+            if (!BitConverter.IsLittleEndian)
+            {
+                Array.Reverse(buffer);
+            }
+
+            long fileTime = BitConverter.ToInt64(buffer, 0);
+            return fileTime > 0 ? DateTime.FromFileTimeUtc(fileTime) : null;
+        }
+
+        internal void WriteCreationTime(string fullPath, DateTime creationTimeUtc)
+        {
+            if (!_UseExtendedAttributes || !OperatingSystem.IsLinux() || creationTimeUtc.ToUniversalTime() < DateTime.FromFileTimeUtc(0))
+            {
+                return;
+            }
+
+            byte[] value = BitConverter.GetBytes(creationTimeUtc.ToUniversalTime().ToFileTimeUtc());
+
+            if (!BitConverter.IsLittleEndian)
+            {
+                Array.Reverse(value);
+            }
+
+            OpenCifsServerExtendedAttributeNative.SetLinux(fullPath, CreationTimeAttributeName, value, (nuint)value.Length, 0);
         }
 
         internal void Forget(ulong fileId)

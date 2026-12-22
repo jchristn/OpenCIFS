@@ -196,7 +196,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 FileDirectoryInformationEntry[] firstEntries = FileDirectoryInformationEntry.DecodeEntries(
                                     client.ApplyQueryDirectoryResult(openState.PersistentFileId, openState.VolatileFileId, firstEnumerationResult.Status, firstEnumerationResult.Response));
                                 TestAssertions.Equal(1, firstEntries.Length, "Expected the first loopback directory enumeration to honor ReturnSingleEntry.");
-                                TestAssertions.Equal(".", firstEntries[0].FileName, "Expected a fresh loopback scan of a subdirectory to start with the \".\" entry ([MS-FSA] 2.1.5.6.3).");
+                                TestAssertions.Equal("alpha.txt", firstEntries[0].FileName, "Unexpected first loopback directory entry.");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> resumedEnumerationResult = server.HandleQueryDirectory(
                                     client.SessionId!.Value,
@@ -208,13 +208,11 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         outputBufferLength: 4096));
                                 FileDirectoryInformationEntry[] resumedEntries = FileDirectoryInformationEntry.DecodeEntries(
                                     client.ApplyQueryDirectoryResult(openState.PersistentFileId, openState.VolatileFileId, resumedEnumerationResult.Status, resumedEnumerationResult.Response));
-                                TestAssertions.Equal(4, resumedEntries.Length, "Expected the resumed loopback directory enumeration to return the remaining entries.");
-                                TestAssertions.Equal("..", resumedEntries[0].FileName, "Expected the loopback \"..\" entry to follow \".\".");
-                                TestAssertions.Equal("alpha.txt", resumedEntries[1].FileName, "Unexpected first named loopback directory entry.");
-                                TestAssertions.Equal("beta.log", resumedEntries[2].FileName, "Unexpected second loopback directory entry.");
-                                TestAssertions.Equal("nested", resumedEntries[3].FileName, "Unexpected final loopback directory entry.");
+                                TestAssertions.Equal(2, resumedEntries.Length, "Expected the resumed loopback directory enumeration to return the remaining entries.");
+                                TestAssertions.Equal("beta.log", resumedEntries[0].FileName, "Unexpected second loopback directory entry.");
+                                TestAssertions.Equal("nested", resumedEntries[1].FileName, "Unexpected final loopback directory entry.");
                                 TestAssertions.True(
-                                    (resumedEntries[3].FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0,
+                                    (resumedEntries[1].FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0,
                                     "Expected loopback directory enumeration to preserve directory attributes.");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> filteredEnumerationResult = server.HandleQueryDirectory(

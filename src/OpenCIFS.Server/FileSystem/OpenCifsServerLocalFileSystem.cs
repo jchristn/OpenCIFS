@@ -122,7 +122,9 @@ namespace OpenCIFS.Server
                         information.VolumeLabel = drive.VolumeLabel ?? string.Empty;
                         information.TotalAllocationUnits = unchecked((ulong)Math.Max(0L, drive.TotalSize / (long)bytesPerAllocationUnit));
                         information.CallerAvailableAllocationUnits = unchecked((ulong)Math.Max(0L, drive.AvailableFreeSpace / (long)bytesPerAllocationUnit));
-                        information.ActualAvailableAllocationUnits = unchecked((ulong)Math.Max(0L, drive.TotalFreeSpace / (long)bytesPerAllocationUnit));
+                        // Space reserved for the superuser is not available to SMB clients either, so both values report
+                        // what this process can allocate.
+                        information.ActualAvailableAllocationUnits = information.CallerAvailableAllocationUnits;
                     }
                 }
                 catch (IOException)
@@ -304,6 +306,7 @@ namespace OpenCIFS.Server
             if (change.CreationTimeUtc.HasValue)
             {
                 SetTime(localHandle, fullPath, change.CreationTimeUtc.Value, TimeField.Creation);
+                _DosAttributes.WriteCreationTime(fullPath, change.CreationTimeUtc.Value);
                 lock (_Sync)
                 {
                     times.CreationTimeUtc = change.CreationTimeUtc.Value;
@@ -602,6 +605,7 @@ namespace OpenCIFS.Server
             if (createAction == Smb2CreateAction.Created)
             {
                 ResetTrackedState(fileId);
+                PinCreationTime(fileId, fullPath, isDirectory: true);
 
                 if (request.FileAttributes != ProtocolFileAttributes.None)
                 {
@@ -702,6 +706,7 @@ namespace OpenCIFS.Server
             if (createAction == Smb2CreateAction.Created)
             {
                 ResetTrackedState(fileId);
+                PinCreationTime(fileId, fullPath, isDirectory: false);
             }
 
             if (createAction != Smb2CreateAction.Opened)
@@ -992,6 +997,21 @@ namespace OpenCIFS.Server
             }
         }
 
+        private void PinCreationTime(ulong fileId, string fullPath, bool isDirectory)
+        {
+            // Linux file systems without a birth time derive "creation" from times that later writes change, so the
+            // value reported for a file this server created is kept alongside the DOS attributes.
+            OpenCifsServerLocalTrackedTimes times = GetOrCreateTrackedTimes(fileId, fullPath, isDirectory);
+            DateTime creationTimeUtc;
+
+            lock (_Sync)
+            {
+                creationTimeUtc = times.CreationTimeUtc;
+            }
+
+            _DosAttributes.WriteCreationTime(fullPath, creationTimeUtc);
+        }
+
         private OpenCifsServerLocalTrackedTimes GetOrCreateTrackedTimes(ulong fileId, string fullPath, bool isDirectory)
         {
             lock (_Sync)
@@ -1007,7 +1027,7 @@ namespace OpenCIFS.Server
 
             if (info.Exists)
             {
-                times.CreationTimeUtc = info.CreationTimeUtc;
+                times.CreationTimeUtc = _DosAttributes.TryReadCreationTime(fullPath) ?? info.CreationTimeUtc;
                 times.LastAccessTimeUtc = info.LastAccessTimeUtc;
                 times.LastWriteTimeUtc = info.LastWriteTimeUtc;
                 times.ChangeTimeUtc = info.LastWriteTimeUtc;

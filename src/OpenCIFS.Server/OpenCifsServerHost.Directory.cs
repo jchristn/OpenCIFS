@@ -241,9 +241,15 @@ namespace OpenCIFS.Server
 
         private async Task QueueDotEntriesAsync(ServerOpenRecord openRecord, OpenCifsServerDirectoryCursor cursor, CancellationToken cancellationToken)
         {
-            // [MS-FSA] 2.1.5.6.3: "." and ".." lead a fresh scan of any directory but the volume root. The share root is
-            // the root of the share's file system, so it has neither. The entries are subject to the search pattern.
-            if (openRecord.RelativePath.Length == 0)
+            // [MS-FSA] 2.1.5.6.3: "." and ".." lead a fresh scan unless the directory is the volume root (the share
+            // root is the root of the share's file system), the pattern is ".", or the pattern contains wildcards and
+            // "." matches it. The entries are then subject to the pattern like any other, so in practice only an
+            // explicit ".." query on a subdirectory returns one. Windows servers also return both for "*"; this server
+            // follows the text.
+            if (openRecord.RelativePath.Length == 0 ||
+                string.Equals(cursor.Pattern, ".", StringComparison.Ordinal) ||
+                (OpenCifsFileNameExpression.ContainsWildcards(cursor.Pattern) &&
+                 OpenCifsFileNameExpression.IsMatch(".", cursor.Pattern, ignoreCase: true)))
             {
                 return;
             }
