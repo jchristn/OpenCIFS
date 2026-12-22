@@ -100,6 +100,22 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         TestAssertions.True(ComplianceReader.U32(change.Body, 4, "OutputBufferLength") > 0, "The response carries FILE_NOTIFY_INFORMATION.");
                         await tree.CloseAsync(folder, token).ConfigureAwait(false);
                     }),
+                ComplianceCase.Create(dialect, "ChangeNotify.WatchedDirectoryDeleted", "When the watched directory becomes delete-pending (another open with FILE_DELETE_ON_CLOSE is closed), the pending CHANGE_NOTIFY completes with STATUS_DELETE_PENDING ([MS-FSA] 2.1.5.4, 2.1.5.15.3)",
+                    ComplianceCase.Ids("CMD.CHANGE_NOTIFY"),
+                    async token =>
+                    {
+                        await using ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
+                        ComplianceCreateResponse folder = await tree.OpenDirectoryAsync("doomed-watch", token).ConfigureAwait(false);
+                        ulong messageId = await tree.Connection.SendAsync(tree.Request(Smb2Command.ChangeNotify, ComplianceRequests.ChangeNotify(folder.PersistentFileId, folder.VolatileFileId, 0, 4096, 0x00000003U)), token).ConfigureAwait(false);
+                        ComplianceAssert.Status(NtStatus.Pending, await tree.Connection.ReceiveResponseAsync(messageId, token, returnInterim: true).ConfigureAwait(false), "Interim response");
+                        await using ComplianceTreeContext peer = await tree.OpenPeerAsync(token).ConfigureAwait(false);
+                        ComplianceMessage doomed = await peer.CreateAsync("doomed-watch", token, desiredAccess: ComplianceRequests.GenericRead | ComplianceRequests.Delete, disposition: ComplianceRequests.DispositionOpenIf, options: ComplianceRequests.OptionDirectoryFile | ComplianceRequests.OptionDeleteOnClose).ConfigureAwait(false);
+                        ComplianceAssert.Status(NtStatus.Success, doomed, "Directory open with FILE_DELETE_ON_CLOSE");
+                        await peer.CloseAsync(ComplianceCreateResponse.Parse(doomed.Body), token).ConfigureAwait(false);
+                        ComplianceMessage completion = await tree.Connection.ReceiveResponseAsync(messageId, token).ConfigureAwait(false);
+                        ComplianceAssert.Error(NtStatus.DeletePending, completion, dialect, "CHANGE_NOTIFY on the delete-pending directory");
+                        await tree.CloseAsync(folder, token).ConfigureAwait(false);
+                    }),
                 ComplianceCase.Create(dialect, "ChangeNotify.LogoffCleanup", "LOGOFF closes the session's opens, so a pending CHANGE_NOTIFY completes with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.6, 3.3.5.10)",
                     ComplianceCase.Ids("STATUS.CHANGE_NOTIFY.NOTIFY_CLEANUP"),
                     async token =>

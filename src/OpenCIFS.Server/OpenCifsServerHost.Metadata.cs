@@ -920,6 +920,11 @@ namespace OpenCIFS.Server
                 // [MS-FSA] 2.1.5.15.3: setting delete-pending breaks other opens' handle caching ([MS-FSA] 2.1.4.12).
                 await BreakForOperationAsync(openRecord, Smb2LeaseState.HandleCaching, cancellationToken).ConfigureAwait(false);
                 await SetSharedDeletePendingAsync(openRecord, deletePending: true, cancellationToken).ConfigureAwait(false);
+
+                if (openRecord.IsDirectory)
+                {
+                    CompleteChangeNotifyForDeletePendingDirectory(openRecord.FullPath);
+                }
             }
 
             return status;

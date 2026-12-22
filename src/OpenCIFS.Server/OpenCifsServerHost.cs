@@ -5168,6 +5168,59 @@ namespace OpenCIFS.Server
             }
         }
 
+        /// <summary>
+        /// [MS-FSA] 2.1.5.15.3 (and the delete-on-close close of 2.1.5.4): once a directory is delete-pending, every
+        /// CHANGE_NOTIFY pending on it completes with STATUS_DELETE_PENDING, on whichever connection it waits.
+        /// </summary>
+        private void CompleteChangeNotifyForDeletePendingDirectory(string directoryFullPath)
+        {
+            foreach (OpenCifsServerHost host in _SharedState.Hosts)
+            {
+                List<PendingChangeNotifySubscription> matches = new List<PendingChangeNotifySubscription>();
+
+                foreach (PendingChangeNotifySubscription subscription in host._PendingChangeNotifySubscriptions.Values)
+                {
+                    StringComparison comparison = subscription.IsCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+                    if (string.Equals(subscription.DirectoryFullPath, directoryFullPath, comparison))
+                    {
+                        matches.Add(subscription);
+                    }
+                }
+
+                for (int index = 0; index < matches.Count; index++)
+                {
+                    ulong messageId = matches[index].MessageId;
+
+                    if (!host._PendingChangeNotifySubscriptions.TryRemove(messageId, out _))
+                    {
+                        continue;
+                    }
+
+                    Smb2Header? requestHeader;
+
+                    lock (host._ConnectionSync)
+                    {
+                        if (!host._PendingRequests.TryGetValue(messageId, out RequestState? requestState) || requestState == null || requestState.Header == null)
+                        {
+                            continue;
+                        }
+
+                        requestState.Cancel();
+                        requestHeader = requestState.Header;
+                    }
+
+                    Smb2ErrorResponse deletePendingResponse = new Smb2ErrorResponse();
+                    Smb2ErrorResponseValidator.Validate(deletePendingResponse);
+                    host.EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
+                    {
+                        Header = host.CreateResponseHeader(requestHeader, NtStatus.DeletePending, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
+                        Payload = deletePendingResponse.ToByteArray()
+                    }, OpenCifsServerTelemetry.AsyncKindChangeNotify);
+                }
+            }
+        }
+
         private static bool CanWrite(uint desiredAccess)
         {
             return (desiredAccess & (GenericAll | MaximumAllowed | GenericWrite | FileWriteData | FileAppendData | FileWriteAttributes)) != 0;

@@ -1011,6 +1011,11 @@ namespace OpenCIFS.Server
 
                 bool deleteNow = await RemoveSharedOpenAsync(openRecord.SharedOpenId, openRecord.FileKey, openRecord.DeleteOnClose).ConfigureAwait(false);
 
+                if (openRecord.DeleteOnClose && openRecord.IsDirectory)
+                {
+                    CompleteChangeNotifyForDeletePendingDirectory(openRecord.FullPath);
+                }
+
                 if (openRecord.FileSystem == null || openRecord.Handle == null)
                 {
                     return;
