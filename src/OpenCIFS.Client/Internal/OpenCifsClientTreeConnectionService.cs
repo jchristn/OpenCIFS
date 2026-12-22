@@ -1,4 +1,4 @@
-namespace OpenCIFS.Client
+﻿namespace OpenCIFS.Client
 {
     using System;
     using System.Threading;
@@ -116,7 +116,8 @@ namespace OpenCIFS.Client
         {
             OpenCifsClientSession session = _GetSession();
             Smb2Header requestHeader = session.CreateRequestHeader(Smb2Command.Ioctl, treeId, sessionId: session.SessionId!.Value);
-            Smb2IoctlRequest request = session.CreateValidateNegotiateInfoRequest(maxOutputResponse: 256);
+            // [MS-SMB2] 3.2.5.5: MaxOutputResponse is the size of the VALIDATE_NEGOTIATE_INFO response (2.2.32.6), 24.
+            Smb2IoctlRequest request = session.CreateValidateNegotiateInfoRequest(maxOutputResponse: 24);
             OpenCifsClientRequestResponse responseEnvelope = await _SendSingleRequestAsync(requestHeader, request.ToByteArray(), cancellationToken).ConfigureAwait(false);
             Smb2Header responseHeader = responseEnvelope.ResponseHeader;
             byte[] responsePayload = responseEnvelope.ResponsePayload;

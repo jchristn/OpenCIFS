@@ -3062,7 +3062,8 @@
         private async Task ValidateSecureNegotiateCoreAsync(uint treeId, CancellationToken cancellationToken)
         {
             Smb2Header requestHeader = _Session.CreateRequestHeader(Smb2Command.Ioctl, treeId, sessionId: _Session.SessionId!.Value);
-            Smb2IoctlRequest request = _Session.CreateValidateNegotiateInfoRequest(maxOutputResponse: 256);
+            // [MS-SMB2] 3.2.5.5: MaxOutputResponse is the size of the VALIDATE_NEGOTIATE_INFO response (2.2.32.6), 24.
+            Smb2IoctlRequest request = _Session.CreateValidateNegotiateInfoRequest(maxOutputResponse: 24);
             (Smb2Header responseHeader, byte[] responsePayload) = await SendSingleRequestAsync(requestHeader, request.ToByteArray(), cancellationToken).ConfigureAwait(false);
             _Session.ApplyValidateNegotiateInfoResult(
                 responseHeader.Status,
