@@ -129,7 +129,7 @@ Entries per category (failure entries, then `exclude` entries, which are all NOT
 | 3.0.2 | 58 | 23 | 10 | 4 | 0 |
 | 3.1.1 | 91 | 25 | 0 | 4 | 0 |
 
-Results of that run outside the files: `smb2.durable-open.lease` (failure) at 3.0.2. See Intermittent results.
+Results of that run outside the files: `smb2.durable-open.lease` (failure) at 3.0.2, since fixed. See Intermittent results.
 
 2.0.2 runs fewer results because `smb2.lease` and `smb2.durable-v2-open` are excluded there, and 2.1 because `smb2.durable-v2-open` is. Skipped results are subtests smbtorture itself skips (a capability the server does not advertise, or a dialect the test needs). 3.1.1 lists more NOT-ADVERTISED entries because most `smb2.session.bind_negative_*` tests (multichannel) need 3.1.1 and are skipped below it, and the notify hangs (SMBTORTURE-LIMITATION) only happen below 3.1.1.
 
@@ -193,17 +193,31 @@ affected dialect, instead of being listed:
 
 ### Intermittent results
 
-Two results depend on how two of the client's connections interleave at the server, and are not listed (a run where
-they fail reports them as unexpected failures):
+`smb2.durable-open.lease` failed intermittently at 3.0.2 (RH granted where the test expects RHW; 34 of 60 runs in two
+loops on the tip above). The test drops the connection of a durable RHW-lease open and at once opens the file from a
+second client with an RHW lease of its own. When the write break reached the open while or after it was detached, the
+server kept RH, so the second client got RH. [MS-SMB2] 3.3.4.7 says otherwise: with no connection among the lease's
+opens and none with the lease's ClientGuid, the notification cannot be sent, so Lease.Held becomes FALSE and the break
+completes with NONE. The server now does that and releases the open, which cannot be reconnected without handle
+caching (3.3.5.9.7). The test then passed 60 of 60 runs in a row at 3.0.2, and 50 of 50 at each of 2.1, 3.0 and 3.1.1.
+`Durable-DetachedLeaseBreak` covers it.
 
-- `smb2.notify.rmdir3` (seen once, at 3.0, as a hang). The test sends CHANGE_NOTIFY on one connection and the
-  delete-on-close RMDIR on another without waiting. When the RMDIR is processed first, the open the NOTIFY names never
-  had a ChangeNotifyEntry, and [MS-FSA] 2.1.5.11 completes a NOTIFY with STATUS_DELETE_PENDING only when that open's own
-  ChangeNotifyDirectoryMarkedDeleted is set (by the deleting open, 2.1.5.1.2.1 and 2.1.5.14.3), so it waits.
-- `smb2.durable-open.lease` (seen once, at 3.0.2, RH granted where the test expects RHW). The first connection's FIN and
-  the second connection's CREATE arrive together; when the W break reaches the durable open while it is being detached,
-  the open keeps an RH lease, which [MS-SMB2] 3.3.4.7 keeps for reconnect, so the second open gets RH. When the detach
-  completes first, the test passes.
+One result depends on how two of the client's connections interleave at the server, and is not listed (a run where it
+fails reports it as an unexpected failure):
+
+- `smb2.notify.rmdir3` (a hang, about 1 in 100 runs at 2.0.2; 0 in 270 runs at 2.1, 3.0, 3.0.2 and 3.1.1). The test
+  sends CHANGE_NOTIFY on one connection, then, without waiting for it, opens the directory on a second connection,
+  sets delete-on-close and closes. Samba's client writes the NOTIFY first (`tevent_queue_add_optimize_empty` writes at
+  once on an idle connection), and in passing runs the server registers it a median of 36 microseconds after it arrives,
+  before the second connection's CREATE. A server built with timestamps at each stage showed, in the two runs out of 200
+  that hung, the NOTIFY reaching the request loop 1.0 and 1.1 ms after the second connection's CREATE and after its
+  SET_INFO had already marked the directory delete-pending. In the order the server saw, the open the NOTIFY names
+  never had a ChangeNotifyEntry when the directory was marked, and [MS-FSA] 2.1.5.11 completes a NOTIFY with
+  STATUS_DELETE_PENDING only when that open's own ChangeNotifyDirectoryMarkedDeleted is set (by the deleting open,
+  2.1.5.1.2.1 and 2.1.5.14.3), so the NOTIFY waits and smbtorture, which sets no timeout on it, waits forever.
+  [MS-SMB2] defines no order between requests on different connections (3.3.5.2), so this is the test depending on
+  timing, not a state race in the server. Running tcpdump in the server's network namespace changes the timing enough
+  that no run hung in 450 tries, so there is no packet trace of a failing run.
 
 ### Notify hangs below 3.1.1
 
