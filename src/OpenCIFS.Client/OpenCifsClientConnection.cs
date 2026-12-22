@@ -2605,8 +2605,25 @@
             try
             {
                 // DisposeAsync has no cancellation token; DisconnectTimeoutMs bounds the TREE_DISCONNECT and LOGOFF
-                // exchange so disposal never waits on a server that does not answer.
-                await DisconnectWithinTimeoutAsync(CancellationToken.None).ConfigureAwait(false);
+                // exchange so disposal never waits on a server that does not answer. A request write that cannot
+                // complete (the peer stopped reading) does not observe that bound, so past twice the timeout the
+                // transport is closed under it, which fails the write.
+                Task disconnect = DisconnectWithinTimeoutAsync(CancellationToken.None);
+                TimeSpan bound = TimeSpan.FromMilliseconds(2.0 * Options.DisconnectTimeoutMs);
+
+                if (await Task.WhenAny(disconnect, Task.Delay(bound)).ConfigureAwait(false) != disconnect)
+                {
+                    await ResetTransportAsync().ConfigureAwait(false);
+
+                    if (await Task.WhenAny(disconnect, Task.Delay(bound)).ConfigureAwait(false) != disconnect)
+                    {
+                        _ = disconnect.ContinueWith(task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                        ResetSession();
+                        return;
+                    }
+                }
+
+                await disconnect.ConfigureAwait(false);
             }
             catch
             {
