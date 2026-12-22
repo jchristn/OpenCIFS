@@ -273,8 +273,9 @@ namespace OpenCIFS.Protocol
 
                 response.NegotiateContextData = buffer.Slice(relativeNegotiateContextOffset).ToArray();
             }
-            else if (!carriesSmb311Shape && securityBufferLength == 0 && reader.RemainingBytes != 0)
+            else if (!carriesSmb311Shape && securityBufferLength == 0 && reader.RemainingBytes > 1)
             {
+                // [MS-SMB2] 2.2.4: StructureSize 65 counts a one-byte Buffer, so one pad byte is accepted.
                 throw new ProtocolEncodingException("The SMB2 negotiate response contains trailing bytes without a security buffer length.");
             }
 
