@@ -102,6 +102,32 @@
         public bool IsSigningRequired { get; private set; }
 
         /// <summary>
+        /// Cipher the server selected in the SMB 3.1.1 ENCRYPTION_CAPABILITIES response context ([MS-SMB2] 2.2.4.1.2).
+        /// <c>null</c> before negotiation, for dialects other than SMB 3.1.1, and when the server found no common
+        /// cipher (cipher 0).
+        /// </summary>
+        public SmbCipherAlgorithmId? NegotiatedCipher
+        {
+            get
+            {
+                return NegotiatedDialect == SmbDialect.Smb311 && _Smb311CipherNegotiated ? _NegotiatedCipher : null;
+            }
+        }
+
+        /// <summary>
+        /// Signing algorithm in use for the negotiated dialect: HMAC-SHA256 for SMB 2.x, AES-CMAC for SMB 3.0 and
+        /// 3.0.2, and for SMB 3.1.1 the algorithm from the SIGNING_CAPABILITIES response context (AES-CMAC when the
+        /// server sent none). <c>null</c> before negotiation.
+        /// </summary>
+        public SigningAlgorithmId? NegotiatedSigningAlgorithm
+        {
+            get
+            {
+                return NegotiatedDialect.HasValue ? GetNegotiatedSigningAlgorithm() : null;
+            }
+        }
+
+        /// <summary>
         /// Whether the authenticated session currently requires SMB3 encryption.
         /// </summary>
         public bool IsSessionEncryptionRequired
