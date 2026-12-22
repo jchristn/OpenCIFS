@@ -440,6 +440,14 @@ namespace OpenCIFS.Server
                             }
                         }
 
+                        // [MS-SMB2] 3.3.5.9.11: a V2 request that changes the lease state increments Lease.Epoch. The
+                        // epoch of a version 2 lease counts every state change (2.2.14.2.11), so a V1 request that
+                        // promotes it increments it too.
+                        if ((openRecord.LeaseRequestIsVersion2 || leaseRecord.Version == 2) && granted != leaseRecord.LeaseState)
+                        {
+                            leaseRecord.Epoch = unchecked((ushort)(leaseRecord.Epoch + 1));
+                        }
+
                         leaseRecord.LeaseState = granted;
                         leaseRecord.PendingBreakLeaseState = granted;
                     }
@@ -754,8 +762,24 @@ namespace OpenCIFS.Server
                     return new OpenCifsSharedBreakResult(openRecord.SharedOpenId, OpenCifsSharedBreakOutcome.NotNeeded, newState);
                 }
 
-                ServerOpenRecord notifyThrough = FindLiveLeaseOpen(leaseRecord) ?? openRecord;
-                notifyThrough.OwnerHost.QueueLeaseBreakNotification(notifyThrough, leaseRecord, current, newState, acknowledgmentRequired: started != null);
+                ushort newEpoch = 0;
+
+                lock (leaseRecord)
+                {
+                    // [MS-SMB2] 3.3.4.7: for a version 2 lease NewEpoch is Lease.Epoch + 1 and becomes Lease.Epoch;
+                    // otherwise it is zero.
+                    if (leaseRecord.Version == 2)
+                    {
+                        leaseRecord.Epoch = unchecked((ushort)(leaseRecord.Epoch + 1));
+                        newEpoch = leaseRecord.Epoch;
+                    }
+                }
+
+                ServerOpenRecord liveOpen = FindLiveLeaseOpen(leaseRecord) ?? openRecord;
+                OpenCifsServerHost notifyHost = liveOpen.OwnerHost;
+                ulong notifySessionId = liveOpen.SessionId;
+                SelectLeaseBreakConnection(leaseRecord.ClientGuid, ref notifyHost, ref notifySessionId);
+                notifyHost.QueueLeaseBreakNotification(notifySessionId, leaseRecord, current, newState, newEpoch, acknowledgmentRequired: started != null);
 
                 if (started == null)
                 {
@@ -856,6 +880,41 @@ namespace OpenCIFS.Server
             catch (TimeoutException)
             {
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.4.7: a lease break goes out on the first available connection whose ClientGuid is the lease's,
+        /// which is the oldest connection of this instance that still has an authenticated session. Keeps the given
+        /// connection when no such connection is found.
+        /// </summary>
+        private void SelectLeaseBreakConnection(Guid clientGuid, ref OpenCifsServerHost host, ref ulong sessionId)
+        {
+            IReadOnlyList<OpenCifsServerHost> hosts = _SharedState.Hosts;
+
+            for (int index = 0; index < hosts.Count; index++)
+            {
+                OpenCifsServerHost candidate = hosts[index];
+
+                if (candidate._NegotiatedClientGuid != clientGuid)
+                {
+                    continue;
+                }
+
+                if (ReferenceEquals(candidate, host))
+                {
+                    return;
+                }
+
+                foreach (KeyValuePair<ulong, ServerSessionRecord> entry in candidate._Sessions)
+                {
+                    if (entry.Value.State.IsAuthenticated)
+                    {
+                        host = candidate;
+                        sessionId = entry.Key;
+                        return;
+                    }
+                }
             }
         }
 

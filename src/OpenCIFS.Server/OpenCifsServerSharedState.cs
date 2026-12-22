@@ -120,11 +120,23 @@ namespace OpenCIFS.Server
             return _LocalVolumeIds.GetValue(fileSystem, _ => new LocalVolumeId("local-" + Guid.NewGuid().ToString("N"))).Value;
         }
 
-        internal IReadOnlyCollection<OpenCifsServerHost> Hosts
+        /// <summary>
+        /// Hosts (connections) of this instance in the order they were registered, oldest first.
+        /// </summary>
+        internal IReadOnlyList<OpenCifsServerHost> Hosts
         {
             get
             {
-                return (IReadOnlyCollection<OpenCifsServerHost>)_Hosts.Keys;
+                List<KeyValuePair<OpenCifsServerHost, long>> entries = new List<KeyValuePair<OpenCifsServerHost, long>>(_Hosts);
+                entries.Sort((left, right) => left.Value.CompareTo(right.Value));
+                List<OpenCifsServerHost> hosts = new List<OpenCifsServerHost>(entries.Count);
+
+                for (int index = 0; index < entries.Count; index++)
+                {
+                    hosts.Add(entries[index].Key);
+                }
+
+                return hosts;
             }
         }
 
@@ -232,7 +244,7 @@ namespace OpenCIFS.Server
         internal void RegisterHost(OpenCifsServerHost host)
         {
             ArgumentNullException.ThrowIfNull(host);
-            _Hosts.TryAdd(host, 0);
+            _Hosts.TryAdd(host, Interlocked.Increment(ref _NextHostSequence));
         }
 
         internal void UnregisterHost(OpenCifsServerHost host)
@@ -318,11 +330,27 @@ namespace OpenCIFS.Server
         /// <summary>
         /// Count one more open of a lease, creating the lease record when it does not exist.
         /// </summary>
-        internal OpenCifsServerLeaseRecord AttachLeaseOpen(Guid clientGuid, byte[] leaseKey, string fullPath)
+        internal OpenCifsServerLeaseRecord AttachLeaseOpen(Guid clientGuid, OpenCifsServerLeaseRequest leaseRequest, string fullPath)
         {
+            ArgumentNullException.ThrowIfNull(leaseRequest);
+
             lock (_Sync)
             {
-                OpenCifsServerLeaseRecord leaseRecord = GetOrAddLeaseRecord(clientGuid, leaseKey, fullPath);
+                bool created = !_LeaseRecords.ContainsKey(GetLeaseRecordKey(clientGuid, leaseRequest.LeaseKey));
+                OpenCifsServerLeaseRecord leaseRecord = GetOrAddLeaseRecord(clientGuid, leaseRequest.LeaseKey, fullPath);
+
+                if (created)
+                {
+                    // [MS-SMB2] 3.3.5.9.8, 3.3.5.9.11: a new lease takes its version, epoch, and parent lease key from
+                    // the request that creates it; later requests with the same key do not change them.
+                    lock (leaseRecord)
+                    {
+                        leaseRecord.Version = leaseRequest.IsVersion2 ? 2 : 1;
+                        leaseRecord.Epoch = leaseRequest.IsVersion2 ? leaseRequest.Epoch : (ushort)0;
+                        leaseRecord.ParentLeaseKey = leaseRequest.ParentLeaseKey == null ? null : (byte[])leaseRequest.ParentLeaseKey.Clone();
+                    }
+                }
+
                 leaseRecord.OpenCount++;
                 return leaseRecord;
             }
@@ -630,7 +658,9 @@ namespace OpenCIFS.Server
         private readonly CancellationTokenSource _Fenced = new CancellationTokenSource();
         private readonly BreakHandler _BreakHandler;
         private readonly List<OpenCifsServerDurableOpenRecord> _ExpiredDurableOpens = new List<OpenCifsServerDurableOpenRecord>();
-        private readonly ConcurrentDictionary<OpenCifsServerHost, byte> _Hosts = new ConcurrentDictionary<OpenCifsServerHost, byte>();
+        private readonly ConcurrentDictionary<OpenCifsServerHost, long> _Hosts = new ConcurrentDictionary<OpenCifsServerHost, long>();
+
+        private long _NextHostSequence;
         private readonly Dictionary<ulong, OpenCifsServerDurableOpenRecord> _DetachedDurableOpens = new Dictionary<ulong, OpenCifsServerDurableOpenRecord>();
         private readonly Dictionary<string, OpenCifsServerLeaseRecord> _LeaseRecords = new Dictionary<string, OpenCifsServerLeaseRecord>(StringComparer.Ordinal);
         private static readonly ConditionalWeakTable<IOpenCifsFileSystem, LocalVolumeId> _LocalVolumeIds = new ConditionalWeakTable<IOpenCifsFileSystem, LocalVolumeId>();
