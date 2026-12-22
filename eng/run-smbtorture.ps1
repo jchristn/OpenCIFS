@@ -155,6 +155,11 @@ function Get-ResultName {
         return $trimmed
     }
 
+    # A single subtest run directly (-Tests smb2.notify.rmdir1) reports only its own name (rmdir1).
+    if ($Suite.Split(".").Count -ge 3 -and $Suite.EndsWith("." + $trimmed)) {
+        return $Suite
+    }
+
     return "$Suite.$trimmed"
 }
 
