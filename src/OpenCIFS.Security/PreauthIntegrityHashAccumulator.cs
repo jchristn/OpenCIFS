@@ -50,6 +50,19 @@ namespace OpenCIFS.Security
         }
 
         /// <summary>
+        /// Create an independent copy of the accumulator in its current state, as when a new session's
+        /// <c>Session.PreauthIntegrityHashValue</c> is initialized from <c>Connection.PreauthIntegrityHashValue</c>
+        /// ([MS-SMB2] 3.3.5.5.1).
+        /// </summary>
+        /// <returns>The copy.</returns>
+        public PreauthIntegrityHashAccumulator Clone()
+        {
+            PreauthIntegrityHashAccumulator clone = new PreauthIntegrityHashAccumulator(AlgorithmId);
+            clone._CurrentHash = CurrentHash;
+            return clone;
+        }
+
+        /// <summary>
         /// Reset the accumulator to its initial zero transcript state.
         /// </summary>
         public void Reset()

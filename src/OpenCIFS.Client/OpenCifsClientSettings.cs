@@ -20,7 +20,6 @@ namespace OpenCIFS.Client
         /// <param name="connectTimeoutMs">Connection timeout in milliseconds.</param>
         /// <param name="dfsSiteName">Optional DFS site name for bounded DFS referral requests.</param>
         /// <param name="dfsReferralCacheCapacity">Maximum DFS referral entries retained in the bounded cache.</param>
-        /// <param name="enableSmb311Preview">Whether the bounded SMB 3.1.1 preview slice is enabled.</param>
         public OpenCifsClientSettings(
             string serverName,
             int serverPort = 445,
@@ -30,8 +29,7 @@ namespace OpenCIFS.Client
             bool preferEncryption = true,
             int connectTimeoutMs = 30000,
             string? dfsSiteName = null,
-            int dfsReferralCacheCapacity = 128,
-            bool enableSmb311Preview = false)
+            int dfsReferralCacheCapacity = 128)
         {
             if (string.IsNullOrWhiteSpace(serverName))
             {
@@ -52,7 +50,6 @@ namespace OpenCIFS.Client
             ConnectTimeoutMs = Math.Clamp(connectTimeoutMs, 1000, 300000);
             DfsSiteName = dfsSiteName ?? string.Empty;
             DfsReferralCacheCapacity = Math.Clamp(dfsReferralCacheCapacity, 1, 65535);
-            EnableSmb311Preview = enableSmb311Preview;
         }
 
         /// <summary>
@@ -100,11 +97,6 @@ namespace OpenCIFS.Client
         /// </summary>
         public int DfsReferralCacheCapacity { get; }
 
-        /// <summary>
-        /// Whether the bounded SMB 3.1.1 preview slice is enabled.
-        /// </summary>
-        public bool EnableSmb311Preview { get; }
-
         internal OpenCifsClientOptions ToOptions()
         {
             return new OpenCifsClientOptions
@@ -117,8 +109,7 @@ namespace OpenCIFS.Client
                 PreferEncryption = PreferEncryption,
                 ConnectTimeoutMs = ConnectTimeoutMs,
                 DfsSiteName = DfsSiteName,
-                DfsReferralCacheCapacity = DfsReferralCacheCapacity,
-                EnableSmb311Preview = EnableSmb311Preview
+                DfsReferralCacheCapacity = DfsReferralCacheCapacity
             };
         }
     }

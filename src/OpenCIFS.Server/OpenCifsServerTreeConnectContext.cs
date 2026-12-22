@@ -28,5 +28,12 @@ namespace OpenCIFS.Server
         /// Parsed SMB2 tree-connect request body.
         /// </summary>
         public Smb2TreeConnectRequest Request { get; set; } = new Smb2TreeConnectRequest();
+
+        /// <summary>
+        /// Identity of the session: user, domain, guest and anonymous flags, authentication mechanism, and whether the
+        /// session has a session key. Set by the server for every callback invocation; <c>null</c> only when the
+        /// context is constructed by application code.
+        /// </summary>
+        public OpenCifsServerSessionIdentity? Identity { get; set; }
     }
 }

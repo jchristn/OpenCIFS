@@ -272,7 +272,7 @@ namespace OpenCIFS.Server.Tests.Shared
                             Smb2SessionSetupRequest badPasswordRequest = CreateAuthenticateSessionSetupRequest("alice", "WORKGROUP", "WrongPassword!", challengeResult);
                             OpenCifsServerSessionSetupResult failedAuthenticationResult = host.HandleSessionSetup(challengeResult.SessionId, badPasswordRequest);
 
-                            TestAssertions.Equal(NtStatus.AccessDenied, failedAuthenticationResult.Status, "Expected the server to reject an invalid password.");
+                            TestAssertions.Equal(NtStatus.LogonFailure, failedAuthenticationResult.Status, "Expected the server to reject an invalid password with STATUS_LOGON_FAILURE.");
 
                             OpenCifsServerTreeConnectResult postFailureTreeConnectResult = host.HandleTreeConnect(
                                 challengeResult.SessionId,

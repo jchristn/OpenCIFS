@@ -56,8 +56,12 @@ failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server
   FileInternalInformation reports, and the server uses it to decide whether two opens refer to the same file. Two
   files never share an identifier while either exists. Identifiers of the two shipped implementations are not kept
   across a restart of the process.
-- **Caller.** Every call takes an `OpenCifsServerCallerContext` (session, tree, share, user, domain, guest and
-  anonymous flags, client end point, dialect, signing and encryption) and a `CancellationToken`.
+- **Caller.** Every call takes an `OpenCifsServerCallerContext` and a `CancellationToken`. The context carries the
+  session, tree and share, the client end point and dialect, and from the session's `OpenCifsServerSessionIdentity`
+  (see `docs/smb311-and-authentication.md`) the user, domain, guest and anonymous state, `AuthenticationMechanism`
+  and the identity itself (workstation, resolver principal). `IsSigned` and `IsEncrypted` describe the request being
+  served: whether it carried a verified signature ([MS-SMB2] 3.3.5.2.4) or arrived in a TRANSFORM_HEADER
+  ([MS-SMB2] 3.3.5.2.1.1). An encrypted request is not signed.
 - **Capabilities** (`OpenCifsFileSystemCapabilities`) are read on every request and must not change while the file
   system is registered: `IsCaseSensitive`, `PreservesCase`, `SupportsUnicodeNames`, `SupportsNamedStreams`,
   `SupportsPersistentAcls`, `SupportsOpenByFileId`, `SupportsLocking`, `SupportsNotifications`. They drive

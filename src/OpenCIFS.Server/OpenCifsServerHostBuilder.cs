@@ -282,15 +282,21 @@
                 MinimumDialect = options.MinimumDialect,
                 MaximumDialect = options.MaximumDialect,
                 RequireSigning = options.RequireSigning,
+                AuthenticationMechanism = options.AuthenticationMechanism,
                 RequireNtlmV2 = options.RequireNtlmV2,
                 AllowAnonymous = options.AllowAnonymous,
+                AllowGuest = options.AllowGuest,
+                GuestUserName = options.GuestUserName,
+                MapUnknownUsersToGuest = options.MapUnknownUsersToGuest,
+                CredentialResolver = options.CredentialResolver,
                 EnableSmb1 = options.EnableSmb1,
                 RequireEncryptionForSmb3 = options.RequireEncryptionForSmb3,
+                EncryptionCiphers = options.EncryptionCiphers,
+                SigningAlgorithms = options.SigningAlgorithms,
                 MaximumCredits = options.MaximumCredits,
                 DirectoryEnumerationPageSize = options.DirectoryEnumerationPageSize,
                 RequestCallbacks = options.RequestCallbacks,
-                DiagnosticLogger = options.DiagnosticLogger,
-                EnableSmb311Preview = options.EnableSmb311Preview
+                DiagnosticLogger = options.DiagnosticLogger
             };
         }
 
@@ -354,12 +360,12 @@
                 throw new ArgumentNullException(nameof(account), "Account cannot be null.");
             }
 
-            return new OpenCifsServerAccount
+            if (!account.HasCredential)
             {
-                UserName = account.UserName,
-                UserDomain = account.UserDomain,
-                Password = account.Password
-            };
+                throw new ArgumentException("The account '" + account.UserName + "' has neither a Password nor an NtHash.", nameof(account));
+            }
+
+            return account.Clone();
         }
 
         internal static OpenCifsServerShareInfo[] CopyAvailableShares(IReadOnlyList<OpenCifsServerShareInfo> shares)

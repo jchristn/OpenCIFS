@@ -551,7 +551,6 @@ $sampleServerArguments = @(
     "--allow-anonymous", "false",
     "--enable-smb1", "false",
     "--require-encryption-for-smb3", $requirePrivacy.ToString().ToLowerInvariant(),
-    "--enable-smb311-preview", ($Dialect -eq "Smb311").ToString().ToLowerInvariant(),
     "--account-username", "alice",
     "--account-domain", "WORKGROUP",
     "--account-password", "Password123!"

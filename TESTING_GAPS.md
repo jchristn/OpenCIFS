@@ -25,7 +25,7 @@ Gaps:
 - Coverage is bounded smoke/deeper-smoke, not a broad command-by-command interoperability matrix.
 - The harness artifacts now record external durable-handle v2 outcome or skip data, and the 2026-05-15 Bookworm and Trixie Samba artifacts now document a bounded unsupported durable-handle v2 outcome rather than leaving the area unclassified.
 - Advanced SMB 3.x outcome reporting is now present in the external harness artifacts, and the 2026-05-15 Bookworm and Trixie reruns now show passing oplock and lease outcomes while durable-handle v2 remains unsupported on the checked-in Samba peers.
-- SMB 3.1.1 external coverage is preview-only through `-IncludeSmb311Preview` and is not part of the default release-gated evidence.
+- SMB 3.1.1 is on by default and in the default interop lanes. The `Security-DockerInterop` Touchstone suite covers smbclient, mount.cifs, Python smbprotocol, and Samba smbd at SMB 3.1.1. The Windows lanes have not yet been rerun at SMB 3.1.1.
 - The release validator still only requires `smb2002`, `smb21`, and `smb302` for external interop artifacts.
 
 ## 2. OpenCIFS client against an OpenCIFS server
@@ -64,7 +64,7 @@ Gaps:
 - SMB 2.0.2 remains host-policy-blocked on the current WSL2/Docker Desktop kernel before any OpenCIFS traffic reaches the server: both `Sample.OpenCifsServer` and Samba `smbd` produce the same Linux kernel diagnostic, `vers=2.0 mount not permitted when legacy dialects disabled`, so oldest-dialect Linux-kernel evidence still needs a host that permits `vers=2.0` mounts.
 - Coverage is bounded smoke/deeper-smoke, not a broad command-by-command interoperability matrix.
 - The harness artifacts now record external durable-handle v2 and broader SMB 3.x outcome or skip data. For the bounded Samba-client lane, the 2026-05-15 Bookworm and Trixie reruns now record explicit SMB 3.x skip reasons because `smbclient` does not surface reconnect tokens or break notifications through this workflow, while the reciprocal `OpenCIFS.Client -> Samba` artifacts now document a bounded unsupported durable-handle v2 outcome.
-- SMB 3.1.1 external coverage is preview-only through `-IncludeSmb311Preview` and is not part of the default release-gated evidence.
+- SMB 3.1.1 is on by default and in the default interop lanes. The `Security-DockerInterop` Touchstone suite covers smbclient, mount.cifs, Python smbprotocol, and Samba smbd at SMB 3.1.1. The Windows lanes have not yet been rerun at SMB 3.1.1.
 
 ## 4. OpenCIFS server against an OpenCIFS client
 
@@ -104,15 +104,13 @@ Impact:
 Impact:
 - A release-validator run for 2026-05-15 can now pass once the docs and artifacts remain in sync, but freshness will drift again unless recurring external interop automation is brought online.
 
-### SMB 3.1.1 preview coverage is intentionally opt-in
+### SMB 3.1.1 interop coverage
 
-- `eng/run-real-client-interop.ps1`, `eng/run-samba-interop.ps1`, and `eng/run-windows-client-interop.ps1` default to SMB 2.0.2, SMB 2.1, and SMB 3.0.2.
-- Those scripts can include SMB 3.1.1 only when called with `-IncludeSmb311Preview`.
-- `eng/run-nightly-interop.ps1` explicitly passes `-IncludeSmb311Preview` so the nightly lane can continue exercising preview coverage.
-- `eng/validate-release-artifacts.ps1` intentionally requires only `smb2002`, `smb21`, and `smb302` for release artifacts.
+- `eng/run-real-client-interop.ps1`, `eng/run-samba-interop.ps1`, `eng/run-windows-client-interop.ps1`, and the other dialect-matrix scripts default to SMB 2.0.2, SMB 2.1, SMB 3.0.2, and SMB 3.1.1.
+- `eng/validate-release-artifacts.ps1` requires `smb2002`, `smb21`, `smb302`, and `smb311` runs in release artifacts.
 
 Impact:
-- SMB 3.1.1 external interop remains preview evidence, not a release-gated interoperability claim.
+- Release artifacts must be regenerated with SMB 3.1.1 runs before the release validator passes again.
 
 ### Windows server interoperability is still missing
 
@@ -146,7 +144,7 @@ Impact:
 
 - The external Python, Samba, and Windows harness artifacts now record structured advanced SMB 3.x durable-handle v2 or skip data, and the 2026-05-15 Bookworm and Trixie Samba reruns now show passing SMB 3.0.2 oplock and lease outcomes plus a documented unsupported durable-handle v2 outcome: the peer grants reconnect state, but detached competing-open lock semantics are not preserved and reconnect create returns `STATUS_OBJECT_NAME_NOT_FOUND`.
 - Broader SMB 3.x nightly or external coverage remains backlog.
-- SMB 3.1.1 external interop remains backlog and is still preview-only.
+- SMB 3.1.1 Windows-client and Windows-server interop has not been rerun since SMB 3.1.1 became the default.
 
 Impact:
 - Advanced reconnect, lease, and modern SMB 3.x behavior is now classified in the checked-in external evidence, but durable-handle v2 still lacks an external passing peer.

@@ -102,7 +102,7 @@ namespace OpenCIFS.Client.Tests.Shared
                             TestAssertions.Equal((uint)FsctlCode.ValidateNegotiateInfo, validateNegotiateRequest.CtlCode, "Unexpected secure-negotiate FSCTL code.");
                             TestAssertions.Equal(UInt64.MaxValue, validateNegotiateRequest.PersistentFileId, "Expected secure-negotiate requests to use the wildcard persistent file identifier.");
                             TestAssertions.Equal(UInt64.MaxValue, validateNegotiateRequest.VolatileFileId, "Expected secure-negotiate requests to use the wildcard volatile file identifier.");
-                            TestAssertions.Equal(4, parsedValidateRequest.Dialects.Length, "Expected the secure-negotiate request to preserve the original offered dialect list.");
+                            TestAssertions.Equal(5, parsedValidateRequest.Dialects.Length, "Expected the secure-negotiate request to preserve the original offered dialect list.");
                             TestAssertions.Equal(SmbDialect.Smb302, parsedValidateRequest.Dialects[3], "Expected the secure-negotiate request to preserve SMB 3.0.2 in the offered dialect list.");
                             TestAssertions.Equal(secureNegotiateSession.ClientGuid, parsedValidateRequest.ClientGuid, "Expected the secure-negotiate request to preserve the original client GUID.");
                             TestAssertions.Equal(

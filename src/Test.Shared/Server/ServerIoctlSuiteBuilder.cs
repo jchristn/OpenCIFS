@@ -98,7 +98,8 @@
                                             Dialects = new[] { SmbDialect.Smb21, SmbDialect.Smb2002 }
                                         }.ToByteArray()
                                     });
-                                TestAssertions.Equal(NtStatus.InvalidParameter, reorderedValidateResult.Status, "Expected validate-negotiate FSCTL requests with reordered offered dialects to be rejected.");
+                                // [MS-SMB2] 3.3.5.15.12 compares the greatest common dialect, not the order of the offered list.
+                                TestAssertions.Equal(NtStatus.Success, reorderedValidateResult.Status, "Expected validate-negotiate FSCTL requests with reordered offered dialects to validate, because the greatest common dialect is unchanged.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> openResult = host.HandleCreate(
                                     sessionId,
@@ -575,7 +576,9 @@
                                     });
                                 TestAssertions.Equal(NtStatus.InvalidParameter, missingWildcardResult.Status, "Expected connection-scoped FSCTL requests without wildcard file identifiers to be rejected.");
 
-                                OpenCifsServerOperationResult<Smb2IoctlResponse> mismatchedValidateResult = host.HandleIoctl(
+                                // [MS-SMB2] 3.3.5.15.12: a mismatch with the original NEGOTIATE terminates the transport connection.
+                                TestAssertions.Throws<ProtocolValidationException>(
+                                    () => host.HandleIoctl(
                                     sessionId,
                                     treeId,
                                     new Smb2IoctlRequest
@@ -592,8 +595,8 @@
                                             SecurityMode = negotiateRequest.SecurityMode,
                                             Dialects = negotiateRequest.Dialects
                                         }.ToByteArray()
-                                    });
-                                TestAssertions.Equal(NtStatus.InvalidParameter, mismatchedValidateResult.Status, "Expected validate-negotiate FSCTL requests with mismatched client state to be rejected.");
+                                    }),
+                                    "Expected validate-negotiate FSCTL requests with mismatched client state to terminate the connection.");
 
                                 OpenCifsServerOperationResult<Smb2IoctlResponse> oversizedResult = host.HandleIoctl(
                                     sessionId,

@@ -78,6 +78,11 @@ namespace OpenCIFS.Protocol
         /// <returns>Parsed context.</returns>
         public static PreauthIntegrityCapabilities ReadFrom(ReadOnlyMemory<byte> buffer)
         {
+            if (buffer.Length < 4)
+            {
+                throw new ProtocolEncodingException("The preauthentication integrity capabilities payload is truncated.");
+            }
+
             LittleEndianReader reader = new LittleEndianReader(buffer);
             ushort hashAlgorithmCount = reader.ReadUInt16();
             ushort saltLength = reader.ReadUInt16();
@@ -85,6 +90,11 @@ namespace OpenCIFS.Protocol
             if (hashAlgorithmCount == 0)
             {
                 throw new ProtocolEncodingException("Preauthentication integrity capabilities require at least one hash algorithm.");
+            }
+
+            if (buffer.Length < 4 + (hashAlgorithmCount * 2) + saltLength)
+            {
+                throw new ProtocolEncodingException("The preauthentication integrity capabilities payload is truncated for the declared counts.");
             }
 
             HashAlgorithmId[] algorithms = new HashAlgorithmId[hashAlgorithmCount];

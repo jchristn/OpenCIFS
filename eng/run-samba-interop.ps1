@@ -1,8 +1,7 @@
 param(
     [string]$Configuration = "Debug",
     [string]$Framework = "net8.0",
-    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302"),
-    [switch]$IncludeSmb311Preview,
+    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302", "Smb311"),
     [int]$LargePayloadLength = 200000,
     [string]$SambaImageName = "opencifs-samba-interop:bookworm",
     [string]$DockerContext = "",
@@ -19,10 +18,6 @@ $hiddenWindow = @{}
 
 if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
     $hiddenWindow["WindowStyle"] = "Hidden"
-}
-
-if ($IncludeSmb311Preview -and $Dialects -notcontains "Smb311") {
-    $Dialects += "Smb311"
 }
 
 if ($LargePayloadLength -lt 65536) {
@@ -111,7 +106,6 @@ function Get-DialectMetadata {
                 Label = "SMB 2.0.2"
                 RequireEncryptionForSmb3 = $false
                 SmbClientProtectionArgument = ""
-                EnableSmb311Preview = $false
                 SmbClientMaxProtocolArgument = ""
             }
         }
@@ -122,7 +116,6 @@ function Get-DialectMetadata {
                 Label = "SMB 2.1"
                 RequireEncryptionForSmb3 = $false
                 SmbClientProtectionArgument = ""
-                EnableSmb311Preview = $false
                 SmbClientMaxProtocolArgument = ""
             }
         }
@@ -133,7 +126,6 @@ function Get-DialectMetadata {
                 Label = "SMB 3.0.2"
                 RequireEncryptionForSmb3 = $true
                 SmbClientProtectionArgument = "--client-protection=encrypt"
-                EnableSmb311Preview = $false
                 SmbClientMaxProtocolArgument = ""
             }
         }
@@ -144,7 +136,6 @@ function Get-DialectMetadata {
                 Label = "SMB 3.1.1"
                 RequireEncryptionForSmb3 = $true
                 SmbClientProtectionArgument = "--client-protection=encrypt"
-                EnableSmb311Preview = $true
                 SmbClientMaxProtocolArgument = "--option=client max protocol=SMB3_11"
             }
         }
@@ -336,7 +327,6 @@ try {
             "--allow-anonymous", "false",
             "--enable-smb1", "false",
             "--require-encryption-for-smb3", $dialectMetadata.RequireEncryptionForSmb3.ToString().ToLowerInvariant(),
-            "--enable-smb311-preview", $dialectMetadata.EnableSmb311Preview.ToString().ToLowerInvariant(),
             "--account-username", "alice",
             "--account-domain", "WORKGROUP",
             "--account-password", "Password123!"

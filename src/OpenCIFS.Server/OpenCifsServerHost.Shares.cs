@@ -111,7 +111,8 @@ namespace OpenCIFS.Server
                     SessionId = sessionId,
                     ShareName = shareRecord.ShareName,
                     ShareRootPath = GetLocalRootPath(shareRecord.FileSystem),
-                    Request = request
+                    Request = request,
+                    Identity = sessionRecord.Identity
                 });
 
                 if (callbackStatus.HasValue && callbackStatus.Value != NtStatus.Success)
@@ -212,19 +213,21 @@ namespace OpenCIFS.Server
 
         private OpenCifsServerCallerContext CreateCallerContext(ServerSessionRecord sessionRecord, uint treeId, string shareName)
         {
-            bool isAnonymous = string.IsNullOrEmpty(sessionRecord.UserName);
+            OpenCifsServerSessionIdentity? identity = sessionRecord.Identity;
             return new OpenCifsServerCallerContext(
                 sessionRecord.State.SessionId,
                 treeId,
                 shareName,
-                sessionRecord.UserName,
-                sessionRecord.UserDomain,
-                isGuest: false,
-                isAnonymous,
+                identity?.UserName ?? sessionRecord.UserName,
+                identity?.UserDomain ?? sessionRecord.UserDomain,
+                identity?.IsGuest ?? false,
+                identity?.IsAnonymous ?? string.IsNullOrEmpty(sessionRecord.UserName),
                 RemoteEndPoint,
                 _NegotiatedDialect,
-                Options.RequireSigning || IsSessionSigningRequired() || sessionRecord.SessionKey != null,
-                sessionRecord.EncryptData);
+                _CurrentRequestSigned,
+                _CurrentRequestEncrypted,
+                identity?.AuthenticationMechanism,
+                identity);
         }
 
         private static bool IsStorageException(Exception exception)

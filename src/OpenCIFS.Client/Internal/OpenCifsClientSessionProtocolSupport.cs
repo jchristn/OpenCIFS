@@ -8,9 +8,9 @@ namespace OpenCIFS.Client
 
     internal static class OpenCifsClientSessionProtocolSupport
     {
-        internal static SmbDialect GetMaximumImplementedDialect(bool enableSmb311Preview)
+        internal static SmbDialect GetMaximumImplementedDialect()
         {
-            return SmbImplementationDialectPolicy.GetMaximumImplementedDialect(enableSmb311Preview);
+            return SmbImplementationDialectPolicy.GetMaximumImplementedDialect();
         }
 
         internal static Smb2GlobalCapabilities GetNegotiationCapabilities(bool preferEncryption, IReadOnlyList<SmbDialect> advertisedDialects)
@@ -41,7 +41,7 @@ namespace OpenCIFS.Client
             return capabilities;
         }
 
-        internal static Smb2NegotiateContextEntry[] BuildSmb311PreviewNegotiateContextEntries(string serverName)
+        internal static Smb2NegotiateContextEntry[] BuildSmb311NegotiateContextEntries(string serverName)
         {
             byte[] preauthSalt = CreateRandomBytes(32);
             byte[] preauthPayload = new PreauthIntegrityCapabilities

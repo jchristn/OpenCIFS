@@ -104,8 +104,8 @@ namespace OpenCIFS.Client.Tests.Shared
                         }),
                     new TestCaseDescriptor(
                         suiteId: "Client-Defaults",
-                        caseId: "Smb311MinimumRejectedWhenPreviewDisabled",
-                        displayName: "Client options reject SMB 3.1.1 minimum dialect when preview is disabled",
+                        caseId: "Smb311OnlyDialectRangeAccepted",
+                        displayName: "Client options accept an SMB 3.1.1-only dialect range now that SMB 3.1.1 is generally available",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -113,20 +113,10 @@ namespace OpenCIFS.Client.Tests.Shared
                             OpenCifsClientOptions options = new OpenCifsClientOptions
                             {
                                 MinimumDialect = SmbDialect.Smb311,
-                                MaximumDialect = SmbDialect.Smb311,
-                                EnableSmb311Preview = false
+                                MaximumDialect = SmbDialect.Smb311
                             };
-
-                            try
-                            {
-                                options.Validate();
-                            }
-                            catch (ArgumentException)
-                            {
-                                return Task.CompletedTask;
-                            }
-
-                            throw new InvalidOperationException("Expected Validate to reject SMB 3.1.1 minimum dialect when preview is disabled.");
+                            options.Validate();
+                            return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
                         suiteId: "Client-Defaults",

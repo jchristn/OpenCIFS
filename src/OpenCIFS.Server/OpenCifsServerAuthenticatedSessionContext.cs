@@ -24,5 +24,12 @@ namespace OpenCIFS.Server
         /// Authentication flavor label.
         /// </summary>
         public string AuthenticationFlavor { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Identity of the session: user, domain, guest and anonymous flags, authentication mechanism, and whether the
+        /// session has a session key. Set by the server for every callback invocation; <c>null</c> only when the
+        /// context is constructed by application code.
+        /// </summary>
+        public OpenCifsServerSessionIdentity? Identity { get; set; }
     }
 }

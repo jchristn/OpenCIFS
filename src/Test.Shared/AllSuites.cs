@@ -4,6 +4,7 @@
     using OpenCIFS.Client.Tests.Shared;
     using OpenCIFS.Core.Tests.Shared;
     using OpenCIFS.Interop.Tests.Shared;
+    using OpenCIFS.Security.Tests.Shared;
     using OpenCIFS.Server.Tests.Shared;
     using OpenCIFS.Telemetry.Tests.Shared;
     using Touchstone.Core;
@@ -19,7 +20,7 @@
     {
         /// <summary>
         /// All shared Touchstone suites for the entire OpenCIFS platform, in execution order:
-        /// protocol/core foundations, then server, then client, then in-process interop loopback, then telemetry emission,
+        /// protocol/core foundations, then server, then client, then in-process interop loopback, then SMB 3.1.1 and session security, then telemetry emission,
         /// then the server and loopback suites again against the in-memory file system.
         /// </summary>
         public static IReadOnlyList<TestSuiteDescriptor> All
@@ -31,6 +32,7 @@
                 suites.AddRange(ServerTestSuites.All);
                 suites.AddRange(ClientTestSuites.All);
                 suites.AddRange(InteropTestSuites.All);
+                suites.AddRange(SecurityTestSuites.All);
                 suites.AddRange(TelemetryTestSuites.All);
                 suites.Add(SeamSuite.Create());
                 suites.Add(SampleShareStorageSuite.Create());

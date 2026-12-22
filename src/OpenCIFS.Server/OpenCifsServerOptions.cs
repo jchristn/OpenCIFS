@@ -1,6 +1,7 @@
 namespace OpenCIFS.Server
 {
     using System;
+    using System.Collections.Generic;
     using OpenCIFS.Protocol;
     using OpenCIFS.Security;
 
@@ -152,15 +153,80 @@ namespace OpenCIFS.Server
 
         /// <summary>
         /// Whether NTLMv2 is required.
+        /// OpenCIFS implements only NTLMv2: NTLMv1, NTLM2 session security, and LM responses are always refused with
+        /// <c>STATUS_LOGON_FAILURE</c>, so this value must remain <c>true</c>; <see cref="Validate" /> rejects <c>false</c>.
         /// Default value: <c>true</c>.
         /// </summary>
         public bool RequireNtlmV2 { get; set; } = true;
 
         /// <summary>
-        /// Whether anonymous access is allowed.
+        /// Whether anonymous (null session) NTLM authentication is accepted ([MS-NLMP] 3.2.5.1.2: empty user name, empty
+        /// <c>NtChallengeResponse</c>, and an empty or <c>Z(1)</c> <c>LmChallengeResponse</c>).
+        /// An accepted anonymous session carries <c>SMB2_SESSION_FLAG_IS_NULL</c>, has no session key, and so can neither
+        /// sign nor encrypt. Anonymous sessions are therefore refused with <c>STATUS_ACCESS_DENIED</c> while
+        /// <see cref="RequireSigning" /> is <c>true</c>, while <see cref="RequireEncryptionForSmb3" /> is <c>true</c> and
+        /// the connection negotiated an SMB 3.x dialect, or when the client's SESSION_SETUP request sets
+        /// <c>SMB2_NEGOTIATE_SIGNING_REQUIRED</c> ([MS-SMB2] 3.3.5.5.3 steps 5, 10, and 11).
         /// Default value: <c>false</c>.
         /// </summary>
         public bool AllowAnonymous { get; set; } = false;
+
+        /// <summary>
+        /// Whether guest sessions are accepted. A session becomes a guest session when the client authenticates as
+        /// <see cref="GuestUserName" /> (with any password), or, when <see cref="MapUnknownUsersToGuest" /> is <c>true</c>,
+        /// as a user that no credential resolver knows. A guest session carries <c>SMB2_SESSION_FLAG_IS_GUEST</c>, has no
+        /// session key, and so can neither sign nor encrypt; it is refused with <c>STATUS_ACCESS_DENIED</c> under the same
+        /// signing and encryption conditions as <see cref="AllowAnonymous" />.
+        /// Default value: <c>false</c>.
+        /// </summary>
+        public bool AllowGuest { get; set; } = false;
+
+        /// <summary>
+        /// User name that selects a guest session when <see cref="AllowGuest" /> is <c>true</c>. Compared case-insensitively;
+        /// the domain is ignored.
+        /// Default value: <c>Guest</c>.
+        /// </summary>
+        public string GuestUserName
+        {
+            get
+            {
+                return _GuestUserName;
+            }
+            set
+            {
+                if (String.IsNullOrWhiteSpace(value))
+                {
+                    throw new ArgumentNullException(nameof(GuestUserName), "GuestUserName cannot be null or whitespace.");
+                }
+
+                _GuestUserName = value;
+            }
+        }
+
+        /// <summary>
+        /// Whether a user that no credential resolver knows is given a guest session instead of <c>STATUS_LOGON_FAILURE</c>
+        /// (the behavior Samba calls <c>map to guest = bad user</c>). Has no effect unless <see cref="AllowGuest" /> is
+        /// <c>true</c>. A known user with a wrong password is always refused.
+        /// Default value: <c>false</c>.
+        /// </summary>
+        public bool MapUnknownUsersToGuest { get; set; } = false;
+
+        /// <summary>
+        /// Optional host credential store consulted for NTLM authentication after the accounts registered with
+        /// <see cref="OpenCifsServerHost.RegisterAccount(OpenCifsServerAccount)" /> or the builder decline a user.
+        /// The resolver returns the NT one-way function value, so the library never needs a plaintext password.
+        /// Default value: <c>null</c>.
+        /// </summary>
+        public IOpenCifsCredentialResolver? CredentialResolver { get; set; }
+
+        /// <summary>
+        /// Whether SMB 3.x sessions should require encryption.
+        /// For SMB 3.0 and 3.0.2 the client must advertise <c>SMB2_GLOBAL_CAP_ENCRYPTION</c>; for SMB 3.1.1 the
+        /// negotiated cipher must be non-zero. Otherwise SESSION_SETUP fails with <c>STATUS_ACCESS_DENIED</c>
+        /// ([MS-SMB2] 3.3.5.5).
+        /// Default value: <c>true</c>.
+        /// </summary>
+        public bool RequireEncryptionForSmb3 { get; set; } = true;
 
         /// <summary>
         /// Whether SMB1 is enabled.
@@ -169,20 +235,107 @@ namespace OpenCIFS.Server
         public bool EnableSmb1 { get; set; } = false;
 
         /// <summary>
-        /// Whether SMB 3.x sessions should require encryption.
-        /// Default value: <c>true</c>.
+        /// SMB 3.1.1 encryption ciphers in server preference order ([MS-SMB2] 3.3.5.4). The server selects the first
+        /// entry the client also offers in its <c>SMB2_ENCRYPTION_CAPABILITIES</c> context, and answers with cipher
+        /// <c>0</c> when there is no common cipher.
+        /// Default value: AES-128-GCM, AES-128-CCM, AES-256-GCM, AES-256-CCM. Must be non-empty and free of duplicates.
         /// </summary>
-        public bool RequireEncryptionForSmb3 { get; set; } = true;
+        /// <exception cref="ArgumentNullException">Thrown when set to <c>null</c>.</exception>
+        /// <exception cref="ArgumentException">Thrown when empty, duplicated, or containing an unknown cipher.</exception>
+        public IReadOnlyList<SmbCipherAlgorithmId> EncryptionCiphers
+        {
+            get
+            {
+                return _EncryptionCiphers;
+            }
+            set
+            {
+                if (value == null)
+                {
+                    throw new ArgumentNullException(nameof(EncryptionCiphers), "EncryptionCiphers cannot be null.");
+                }
+
+                SmbCipherAlgorithmId[] copy = new SmbCipherAlgorithmId[value.Count];
+
+                for (int index = 0; index < value.Count; index++)
+                {
+                    SmbCipherAlgorithmId cipher = value[index];
+
+                    if (cipher != SmbCipherAlgorithmId.Aes128Ccm &&
+                        cipher != SmbCipherAlgorithmId.Aes128Gcm &&
+                        cipher != SmbCipherAlgorithmId.Aes256Ccm &&
+                        cipher != SmbCipherAlgorithmId.Aes256Gcm)
+                    {
+                        throw new ArgumentException("EncryptionCiphers contains an unknown cipher identifier.", nameof(EncryptionCiphers));
+                    }
+
+                    if (Array.IndexOf(copy, cipher, 0, index) >= 0)
+                    {
+                        throw new ArgumentException("EncryptionCiphers cannot contain duplicates.", nameof(EncryptionCiphers));
+                    }
+
+                    copy[index] = cipher;
+                }
+
+                if (copy.Length == 0)
+                {
+                    throw new ArgumentException("EncryptionCiphers cannot be empty.", nameof(EncryptionCiphers));
+                }
+
+                _EncryptionCiphers = copy;
+            }
+        }
 
         /// <summary>
-        /// Whether the bounded SMB 3.1.1 preview slice should be enabled on the server side.
-        /// When <c>true</c>, the server allocates a SHA-512 preauth integrity transcript hash for
-        /// SMB 3.1.1-shaped negotiate requests so the negotiate transcript is preserved for future
-        /// session-key derivation wiring. The server's dialect-selection behavior continues to use
-        /// the existing tolerance path until end-to-end SMB 3.1.1 wiring is complete.
-        /// Default value: <c>false</c>.
+        /// SMB 3.1.1 signing algorithms in server preference order ([MS-SMB2] 3.3.5.4). The server selects the first
+        /// entry the client also offers in its <c>SMB2_SIGNING_CAPABILITIES</c> context, and falls back to AES-CMAC when
+        /// there is no common algorithm or the client sends no signing context.
+        /// Default value: AES-GMAC, AES-CMAC, HMAC-SHA256. Must be non-empty and free of duplicates.
         /// </summary>
-        public bool EnableSmb311Preview { get; set; } = false;
+        /// <exception cref="ArgumentNullException">Thrown when set to <c>null</c>.</exception>
+        /// <exception cref="ArgumentException">Thrown when empty, duplicated, or containing an unknown algorithm.</exception>
+        public IReadOnlyList<SigningAlgorithmId> SigningAlgorithms
+        {
+            get
+            {
+                return _SigningAlgorithms;
+            }
+            set
+            {
+                if (value == null)
+                {
+                    throw new ArgumentNullException(nameof(SigningAlgorithms), "SigningAlgorithms cannot be null.");
+                }
+
+                SigningAlgorithmId[] copy = new SigningAlgorithmId[value.Count];
+
+                for (int index = 0; index < value.Count; index++)
+                {
+                    SigningAlgorithmId algorithm = value[index];
+
+                    if (algorithm != SigningAlgorithmId.HmacSha256 &&
+                        algorithm != SigningAlgorithmId.AesCmac &&
+                        algorithm != SigningAlgorithmId.AesGmac)
+                    {
+                        throw new ArgumentException("SigningAlgorithms contains an unknown signing algorithm identifier.", nameof(SigningAlgorithms));
+                    }
+
+                    if (Array.IndexOf(copy, algorithm, 0, index) >= 0)
+                    {
+                        throw new ArgumentException("SigningAlgorithms cannot contain duplicates.", nameof(SigningAlgorithms));
+                    }
+
+                    copy[index] = algorithm;
+                }
+
+                if (copy.Length == 0)
+                {
+                    throw new ArgumentException("SigningAlgorithms cannot be empty.", nameof(SigningAlgorithms));
+                }
+
+                _SigningAlgorithms = copy;
+            }
+        }
 
         /// <summary>
         /// Maximum SMB2 credits that may be granted to a client on a single connection.
@@ -242,7 +395,7 @@ namespace OpenCIFS.Server
         /// <summary>
         /// Validate option combinations.
         /// </summary>
-        /// <exception cref="ArgumentException">Thrown when the configured dialect range is invalid.</exception>
+        /// <exception cref="ArgumentException">Thrown when the configured dialect range is invalid or <see cref="RequireNtlmV2" /> is <c>false</c>.</exception>
         public void Validate()
         {
             if (MaximumDialect < MinimumDialect)
@@ -254,6 +407,11 @@ namespace OpenCIFS.Server
             {
                 throw new ArgumentException("MinimumDialect cannot be SMB1/CIFS when EnableSmb1 is false.", nameof(MinimumDialect));
             }
+
+            if (!RequireNtlmV2)
+            {
+                throw new ArgumentException("RequireNtlmV2 cannot be false: NTLMv1 and LM authentication are not supported.", nameof(RequireNtlmV2));
+            }
         }
 
         private string _ServerName = "OpenCIFS";
@@ -264,5 +422,20 @@ namespace OpenCIFS.Server
         private string _ShareName = "share";
         private string _SharePath = "SampleShare";
         private OpenCifsAuthenticationMechanism _AuthenticationMechanism = OpenCifsAuthenticationMechanism.Ntlm;
+        private string _GuestUserName = "Guest";
+        private SmbCipherAlgorithmId[] _EncryptionCiphers = new SmbCipherAlgorithmId[]
+        {
+            SmbCipherAlgorithmId.Aes128Gcm,
+            SmbCipherAlgorithmId.Aes128Ccm,
+            SmbCipherAlgorithmId.Aes256Gcm,
+            SmbCipherAlgorithmId.Aes256Ccm
+        };
+
+        private SigningAlgorithmId[] _SigningAlgorithms = new SigningAlgorithmId[]
+        {
+            SigningAlgorithmId.AesGmac,
+            SigningAlgorithmId.AesCmac,
+            SigningAlgorithmId.HmacSha256
+        };
     }
 }

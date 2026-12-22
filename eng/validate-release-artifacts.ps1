@@ -367,7 +367,7 @@ if (Test-Path $managedInteropPath) {
         }
     }
 
-    foreach ($requiredDialect in @("smb2002", "smb21", "smb302")) {
+    foreach ($requiredDialect in @("smb2002", "smb21", "smb302", "smb311")) {
         if ($managedDialectIds -notcontains $requiredDialect) {
             $errors.Add("The managed-interop artifact is missing the required dialect run '$requiredDialect'.")
         }
@@ -414,7 +414,7 @@ if (Test-Path $windowsServerInteropPath) {
         }
     }
 
-    foreach ($requiredDialect in @("smb2002", "smb21", "smb302")) {
+    foreach ($requiredDialect in @("smb2002", "smb21", "smb302", "smb311")) {
         if ($windowsServerDialectIds -notcontains $requiredDialect) {
             $errors.Add("The windows-server-interop artifact is missing the required dialect run '$requiredDialect'.")
         }
@@ -466,7 +466,7 @@ if (Test-Path $linuxCifsInteropPath) {
         }
     }
 
-    foreach ($requiredDialect in @("smb2002", "smb21", "smb302")) {
+    foreach ($requiredDialect in @("smb2002", "smb21", "smb302", "smb311")) {
         if ($linuxCifsDialectIds -notcontains $requiredDialect) {
             $errors.Add("The linux-cifs-interop artifact is missing the required dialect run '$requiredDialect'.")
         }
@@ -558,7 +558,7 @@ if (Test-Path $soakSmokePath) {
     }
 }
 
-$requiredInteropDialectIds = @("smb2002", "smb21", "smb302")
+$requiredInteropDialectIds = @("smb2002", "smb21", "smb302", "smb311")
 $dialectAwareArtifactPaths = @(
     "artifacts\real-client-interop\real-client-smoke.json",
     "artifacts\samba-interop\open-cifs-client-to-samba.json",

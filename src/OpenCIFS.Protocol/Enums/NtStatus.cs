@@ -233,6 +233,12 @@ namespace OpenCIFS.Protocol
         /// <summary>
         /// User session has been deleted. <c>STATUS_USER_SESSION_DELETED</c>.
         /// </summary>
-        UserSessionDeleted = 0xC0000203
+        UserSessionDeleted = 0xC0000203,
+
+        /// <summary>
+        /// The client and server share no preauthentication integrity hash algorithm.
+        /// <c>STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP</c> ([MS-SMB2] 3.3.5.4).
+        /// </summary>
+        SmbNoPreauthIntegrityHashOverlap = 0xC05D0000
     }
 }

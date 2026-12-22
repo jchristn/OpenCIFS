@@ -23,7 +23,7 @@ namespace OpenCIFS.Client
 
         public SmbDialect[] GetAdvertisedDialects()
         {
-            SmbDialect maximumImplementedDialect = OpenCifsClientSessionProtocolSupport.GetMaximumImplementedDialect(_Options.EnableSmb311Preview);
+            SmbDialect maximumImplementedDialect = OpenCifsClientSessionProtocolSupport.GetMaximumImplementedDialect();
             SmbDialect effectiveMaximumDialect = _Options.MaximumDialect < maximumImplementedDialect
                 ? _Options.MaximumDialect
                 : maximumImplementedDialect;
@@ -61,9 +61,9 @@ namespace OpenCIFS.Client
                 Dialects = advertisedDialects
             };
 
-            if (_Options.EnableSmb311Preview && Array.IndexOf(advertisedDialects, SmbDialect.Smb311) >= 0)
+            if (Array.IndexOf(advertisedDialects, SmbDialect.Smb311) >= 0)
             {
-                request.SetNegotiateContextEntries(OpenCifsClientSessionProtocolSupport.BuildSmb311PreviewNegotiateContextEntries(_Options.ServerName));
+                request.SetNegotiateContextEntries(OpenCifsClientSessionProtocolSupport.BuildSmb311NegotiateContextEntries(_Options.ServerName));
                 _State.PreauthHashAccumulator = new PreauthIntegrityHashAccumulator(HashAlgorithmId.Sha512);
             }
             else

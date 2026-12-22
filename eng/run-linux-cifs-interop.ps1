@@ -1,7 +1,7 @@
 param(
     [string]$Configuration = "Debug",
     [string]$Framework = "net8.0",
-    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302"),
+    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302", "Smb311"),
     [int]$LargePayloadLength = 200000,
     [string]$ImageName = "",
     [int]$PortRangeStart = 0,
@@ -130,6 +130,16 @@ function Get-DialectMetadata {
                 DialectId = "smb302"
                 Label = "SMB 3.0.2"
                 MountVersion = "3.02"
+                RequireEncryptionForSmb3 = $true
+                MountSecurityOptions = "sec=ntlmssp,seal"
+            }
+        }
+        "Smb311" {
+            return [pscustomobject]@{
+                Dialect = "Smb311"
+                DialectId = "smb311"
+                Label = "SMB 3.1.1"
+                MountVersion = "3.1.1"
                 RequireEncryptionForSmb3 = $true
                 MountSecurityOptions = "sec=ntlmssp,seal"
             }

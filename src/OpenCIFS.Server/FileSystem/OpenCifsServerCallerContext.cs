@@ -10,9 +10,9 @@ namespace OpenCIFS.Server
     /// reference for the duration of the call but must not mutate it.
     /// </summary>
     /// <remarks>
-    /// The identity fields describe the authenticated SMB session as the server knows it today (account name and
-    /// domain from NTLM or the guest/anonymous decision). They are deliberately plain values so that a richer security
-    /// principal can be added later without changing the file-system contract.
+    /// The identity fields come from the session's <see cref="OpenCifsServerSessionIdentity" /> (user, domain,
+    /// guest or anonymous state, authentication mechanism and the credential resolver's principal). The signed and
+    /// encrypted flags describe the request being served, not the session's policy.
     /// Thread safety: instances are immutable after construction by the server and are safe to read from any thread.
     /// </remarks>
     public sealed class OpenCifsServerCallerContext
@@ -31,6 +31,8 @@ namespace OpenCIFS.Server
         /// <param name="dialect">Negotiated SMB dialect, or <c>null</c> before negotiation.</param>
         /// <param name="isSigned">Whether the request carried a valid SMB2 signature.</param>
         /// <param name="isEncrypted">Whether the request arrived inside an SMB3 transform (encrypted) packet.</param>
+        /// <param name="authenticationMechanism">Mechanism that authenticated the session, or <c>null</c> when there is no authenticated session (default).</param>
+        /// <param name="identity">The session identity, or <c>null</c> when there is no authenticated session (default).</param>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="shareName" />, <paramref name="userName" />, or <paramref name="userDomain" /> is null.</exception>
         public OpenCifsServerCallerContext(
             ulong sessionId,
@@ -43,7 +45,9 @@ namespace OpenCIFS.Server
             IPEndPoint? clientEndPoint,
             SmbDialect? dialect,
             bool isSigned,
-            bool isEncrypted)
+            bool isEncrypted,
+            OpenCifsServerAuthenticationMechanism? authenticationMechanism = null,
+            OpenCifsServerSessionIdentity? identity = null)
         {
             ArgumentNullException.ThrowIfNull(shareName);
             ArgumentNullException.ThrowIfNull(userName);
@@ -59,6 +63,8 @@ namespace OpenCIFS.Server
             Dialect = dialect;
             IsSigned = isSigned;
             IsEncrypted = isEncrypted;
+            AuthenticationMechanism = authenticationMechanism;
+            Identity = identity;
         }
 
         /// <summary>
@@ -108,13 +114,25 @@ namespace OpenCIFS.Server
         public SmbDialect? Dialect { get; }
 
         /// <summary>
-        /// Whether the request was signed.
+        /// Whether the request carried an SMB2 signature the server verified ([MS-SMB2] 3.3.5.2.4). An encrypted
+        /// request is not signed.
         /// </summary>
         public bool IsSigned { get; }
 
         /// <summary>
-        /// Whether the request was encrypted.
+        /// Whether the request arrived inside an SMB2 TRANSFORM_HEADER and was decrypted ([MS-SMB2] 3.3.5.2.1.1).
         /// </summary>
         public bool IsEncrypted { get; }
+
+        /// <summary>
+        /// Mechanism that authenticated the session, or <c>null</c> when the call has no authenticated session.
+        /// </summary>
+        public OpenCifsServerAuthenticationMechanism? AuthenticationMechanism { get; }
+
+        /// <summary>
+        /// The session identity (including workstation and the credential resolver's principal), or <c>null</c> when
+        /// the call has no authenticated session.
+        /// </summary>
+        public OpenCifsServerSessionIdentity? Identity { get; }
     }
 }
