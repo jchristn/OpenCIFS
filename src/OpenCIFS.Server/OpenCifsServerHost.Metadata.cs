@@ -1,7 +1,9 @@
 namespace OpenCIFS.Server
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
+    using System.Text;
     using System.Threading;
     using System.Threading.Tasks;
     using OpenCIFS.Protocol;
@@ -11,6 +13,13 @@ namespace OpenCIFS.Server
     {
         private const int RenameInformationFixedLength = 20;
         private const int FileBasicInformationMinimumLength = 36;
+        private const int FileCompressionInformationLength = 16;
+        private const int FileStreamInformationFixedLength = 24;
+        private const string DefaultDataStreamName = "::$DATA";
+        private const byte FileFsControlInformationClass = 0x06;
+        private const byte FileFsObjectIdInformationClass = 0x08;
+        private const int FileFsControlInformationLength = 48;
+        private const int FileFsObjectIdInformationLength = 64;
         private const uint ModeWriteThrough = 0x00000002U;
         private const uint ModeSequentialOnly = 0x00000004U;
         private const uint ModeSynchronousIoAlert = 0x00000010U;
@@ -74,6 +83,12 @@ namespace OpenCIFS.Server
                 switch (request.InfoType)
                 {
                     case Smb2InfoType.File:
+                        if (request.FileInfoClass == FileInformationClass.NormalizedNameInformation && _NegotiatedDialect != SmbDialect.Smb311)
+                        {
+                            // [MS-SMB2] 3.3.5.20.1: FileNormalizedNameInformation exists only on SMB 3.1.1 connections.
+                            return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
+                        }
+
                         NtStatus fileStatus = CheckFileQueryAccess(openRecord, request.FileInfoClass);
 
                         if (fileStatus != NtStatus.Success)
@@ -91,6 +106,17 @@ namespace OpenCIFS.Server
                         outputBuffer = fileBuffer;
                         break;
                     case Smb2InfoType.FileSystem:
+                        byte fileSystemClass = (byte)request.FileInfoClass;
+
+                        if (fileSystemClass == FileFsControlInformationClass || fileSystemClass == FileFsObjectIdInformationClass)
+                        {
+                            // [MS-FSA] 2.1.5.13.6, 2.1.5.13.8: quotas and object IDs are optional; without them a buffer
+                            // below the structure size is STATUS_INFO_LENGTH_MISMATCH and any other is
+                            // STATUS_INVALID_PARAMETER.
+                            int structureLength = fileSystemClass == FileFsControlInformationClass ? FileFsControlInformationLength : FileFsObjectIdInformationLength;
+                            return CreateOperationResult(request.OutputBufferLength < structureLength ? NtStatus.InfoLengthMismatch : NtStatus.InvalidParameter, new Smb2QueryInfoResponse());
+                        }
+
                         byte[]? fileSystemBuffer = await BuildFileSystemQueryBufferAsync(openRecord, (FileSystemInformationClass)(byte)request.FileInfoClass, cancellationToken).ConfigureAwait(false);
 
                         if (fileSystemBuffer == null)
@@ -401,6 +427,8 @@ namespace OpenCIFS.Server
                 case FileInformationClass.NetworkOpenInformation:
                 case FileInformationClass.AllInformation:
                 case FileInformationClass.AttributeTagInformation:
+                case FileInformationClass.StreamInformation:
+                case FileInformationClass.CompressionInformation:
                     break;
                 case FileInformationClass.InternalInformation:
                     // [MS-FSCC] 2.4.26: the 64-bit file reference, stable across renames and identical for every open.
@@ -409,6 +437,13 @@ namespace OpenCIFS.Server
                         IndexNumber = openRecord.FileId
                     }.ToByteArray();
                 case FileInformationClass.NameInformation:
+                    return new FileNameInformation
+                    {
+                        FileName = openRecord.State.Path
+                    }.ToByteArray();
+                case FileInformationClass.NormalizedNameInformation:
+                    // [MS-FSA] 2.1.5.12.29: without short names the normalized name is the share-relative path, which
+                    // is empty for the share root.
                     return new FileNameInformation
                     {
                         FileName = openRecord.State.Path
@@ -459,6 +494,13 @@ namespace OpenCIFS.Server
                     return basicInformation.ToByteArray();
                 case FileInformationClass.StandardInformation:
                     return standardInformation.ToByteArray();
+                case FileInformationClass.StreamInformation:
+                    return BuildStreamInformation(openRecord.IsDirectory, metadata);
+                case FileInformationClass.CompressionInformation:
+                    // [MS-FSCC] 2.4.9: COMPRESSION_FORMAT_NONE; the compressed size is the file size.
+                    byte[] compression = new byte[FileCompressionInformationLength];
+                    BinaryPrimitives.WriteUInt64LittleEndian(compression, metadata.EndOfFile);
+                    return compression;
                 case FileInformationClass.NetworkOpenInformation:
                     return new FileNetworkOpenInformation
                     {
@@ -862,6 +904,25 @@ namespace OpenCIFS.Server
             }
         }
 
+        private static byte[] BuildStreamInformation(bool isDirectory, FileMetadata metadata)
+        {
+            // [MS-FSA] 2.1.5.12.30, [MS-FSCC] 2.4.47: a directory without named streams has no entries; a data file
+            // has its unnamed data stream, "::$DATA".
+            if (isDirectory)
+            {
+                return Array.Empty<byte>();
+            }
+
+            byte[] name = Encoding.Unicode.GetBytes(DefaultDataStreamName);
+            byte[] buffer = new byte[FileStreamInformationFixedLength + name.Length];
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(0, 4), 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(4, 4), (uint)name.Length);
+            BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(8, 8), metadata.EndOfFile);
+            BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(16, 8), metadata.AllocationSize);
+            name.CopyTo(buffer, FileStreamInformationFixedLength);
+            return buffer;
+        }
+
         private async Task<NtStatus> ApplyRenameInformationAsync(ServerOpenRecord openRecord, FileRenameInformationType2 information, CancellationToken cancellationToken)
         {
             if (openRecord.State.IsDeletePending)
@@ -904,6 +965,16 @@ namespace OpenCIFS.Server
             if (destinationParent == null || !destinationParent.IsDirectory)
             {
                 return NtStatus.ObjectPathNotFound;
+            }
+
+            // [MS-FSA] 2.1.5.15.12: a remote rename opens the destination directory for FILE_ADD_FILE|SYNCHRONIZE
+            // (FILE_ADD_SUBDIRECTORY for a directory); Windows opens it sharing only read and write (<185>), so an
+            // existing open of that directory holding DELETE, or not sharing write, is STATUS_SHARING_VIOLATION.
+            uint destinationDirectoryAccess = openRecord.IsDirectory ? FileAppendData : FileWriteData | Synchronize;
+
+            if (!TryValidateCreateOpenSemantics(fileSystem, destinationParent.FileId, OpenCifsServerPathUtilities.CombineLogical(openRecord.ShareName, OpenCifsServerPathUtilities.GetParent(destinationPath) ?? string.Empty), destinationDirectoryAccess, FileShareRead | FileShareWrite, out NtStatus destinationDirectoryStatus))
+            {
+                return destinationDirectoryStatus;
             }
 
             OpenCifsFileInformation? destination = await fileSystem.LookupAsync(callerContext, destinationPath, cancellationToken).ConfigureAwait(false);

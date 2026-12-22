@@ -6048,7 +6048,7 @@
                                         VolatileFileId = fullOpen.Response.VolatileFileId,
                                         InputBuffer = Array.Empty<byte>()
                                     });
-                                TestAssertions.Equal(NtStatus.NotSupported, unsupportedFileSystemInfoResult.Status, "Expected unsupported filesystem query-info classes to remain rejected.");
+                                TestAssertions.Equal(NtStatus.InvalidParameter, unsupportedFileSystemInfoResult.Status, "Without object IDs FileFsObjectIdInformation is STATUS_INVALID_PARAMETER ([MS-FSA] 2.1.5.13.8).");
 
                                 OpenCifsServerOperationResult<Smb2SetInfoResponse> invalidRenameResult = host.HandleSetInfo(
                                     sessionId,

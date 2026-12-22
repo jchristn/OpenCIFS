@@ -10,6 +10,9 @@ namespace OpenCIFS.Server
     public sealed partial class OpenCifsServerHost
     {
         private const uint InvalidDesiredAccessMask = 0x0CE0FE00U;
+        private const int AllocationSizeContextDataLength = 8;
+        private const uint FileAllAccess = 0x001F01FFU;
+        private const uint ReadOnlyClearedAccess = 0x00000046U;
 
         private const ProtocolFileAttributes SettableFileAttributes =
             ProtocolFileAttributes.ReadOnly |
@@ -69,10 +72,50 @@ namespace OpenCIFS.Server
             Smb2DurableHandleReconnectContext? durableHandleReconnectContext = null;
             Smb2DurableHandleReconnectV2Context? durableHandleReconnectV2Context = null;
             Smb2CreateRequestLeaseContext? leaseRequestContext = null;
+            long requestedAllocationSize = 0;
+            bool maximalAccessRequested = false;
+            bool diskIdRequested = false;
 
             for (int index = 0; index < createContexts.Length; index++)
             {
                 Smb2CreateContext createContext = createContexts[index];
+
+                if (IsCreateContextName(createContext, "TWrp"))
+                {
+                    // [MS-SMB2] 3.3.5.9.4: no previous version exists for the timestamp because the file systems expose
+                    // no snapshots.
+                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
+                }
+
+                if (IsCreateContextName(createContext, "QFid"))
+                {
+                    diskIdRequested = true;
+                    continue;
+                }
+
+                if (IsCreateContextName(createContext, "MxAc"))
+                {
+                    maximalAccessRequested = true;
+                    continue;
+                }
+
+                if (IsCreateContextName(createContext, "AlSi"))
+                {
+                    // [MS-SMB2] 2.2.13.2.6: an 8-byte AllocationSize for a newly created or overwritten file.
+                    if (createContext.Data.Length != AllocationSizeContextDataLength)
+                    {
+                        return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
+                    }
+
+                    requestedAllocationSize = BitConverter.ToInt64(createContext.Data, 0);
+
+                    if (requestedAllocationSize < 0)
+                    {
+                        return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
+                    }
+
+                    continue;
+                }
 
                 if (Smb2DurableHandleRequestContext.IsMatch(createContext))
                 {
@@ -340,6 +383,21 @@ namespace OpenCIFS.Server
 
             Smb2CreateAction createAction = createResult.CreateAction;
             OpenCifsFileInformation information = createResult.Information;
+
+            if (requestedAllocationSize > 0 && !information.IsDirectory && createAction != Smb2CreateAction.Opened)
+            {
+                // [MS-FSA] 2.1.5.1.1, 2.1.5.1.2.1: the new or overwritten file starts with the requested allocation.
+                try
+                {
+                    await fileSystem.SetAllocationSizeAsync(callerContext, createResult.Handle, requestedAllocationSize, cancellationToken).ConfigureAwait(false);
+                    information = await fileSystem.GetInformationAsync(callerContext, createResult.Handle, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (IsStorageException(exception))
+                {
+                    await fileSystem.CloseAsync(callerContext, createResult.Handle, cancellationToken).ConfigureAwait(false);
+                    return CreateOperationResult(MapStorageException(exception), new Smb2CreateResponse());
+                }
+            }
             bool appliedCreateFileAttributes = !isDirectoryRequest && createAction != Smb2CreateAction.Opened;
             bool durableHandleGranted = durableHandleRequested &&
                 !isDirectoryRequest &&
@@ -436,6 +494,34 @@ namespace OpenCIFS.Server
                         Flags = Smb2DurableHandleFlags.None
                     }.ToCreateContext()
                     : Smb2DurableHandleResponseContext.Create());
+            }
+
+            if (maximalAccessRequested)
+            {
+                responseCreateContexts.Add(CreateMaximalAccessResponseContext(metadata.FileAttributes, information.IsDirectory));
+            }
+
+            if (diskIdRequested)
+            {
+                // [MS-SMB2] 2.2.14.2.9, 3.3.5.9.9: DiskFileId carries the stable file ID; VolumeId is the volume serial
+                // number the file system reports.
+                // The open already exists, so a volume that cannot be queried leaves VolumeId zero instead of failing it.
+                byte[] diskId = new byte[32];
+                BitConverter.TryWriteBytes(diskId.AsSpan(0, 8), information.FileId);
+
+                try
+                {
+                    OpenCifsFileSystemVolumeInformation volume = await fileSystem.GetVolumeInformationAsync(callerContext, cancellationToken).ConfigureAwait(false);
+                    BitConverter.TryWriteBytes(diskId.AsSpan(16, 4), volume.VolumeSerialNumber);
+                }
+                catch (Exception exception) when (IsStorageException(exception))
+                {
+                }
+                responseCreateContexts.Add(new Smb2CreateContext
+                {
+                    Name = new byte[] { (byte)'Q', (byte)'F', (byte)'i', (byte)'d' },
+                    Data = diskId
+                });
             }
 
             if (attachedLeaseRecord != null)
@@ -960,18 +1046,26 @@ namespace OpenCIFS.Server
                 return true;
             }
 
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(fileSystem, fileId.Value);
-            bool requestRead = CanReadData(desiredAccess);
-            bool requestWrite = CanWrite(desiredAccess);
+            bool requestRead = CanReadData(desiredAccess) || (desiredAccess & (FileExecute | GenericExecute)) != 0;
+            bool requestWrite = CanWriteData(desiredAccess);
             bool requestDelete = CanDelete(desiredAccess);
 
+            if (!requestRead && !requestWrite && !requestDelete)
+            {
+                status = NtStatus.Success;
+                return true;
+            }
+
+            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(fileSystem, fileId.Value);
+
             // [MS-FSA] 2.1.5.1.2.2: every existing open must share what the new open asks for, and the new open must
-            // share what every existing open holds.
+            // share what every existing open holds. Only FILE_READ_DATA, FILE_EXECUTE, FILE_WRITE_DATA,
+            // FILE_APPEND_DATA and DELETE take part; an open holding only attribute or control access never conflicts.
             for (int index = 0; index < matchingOpens.Count; index++)
             {
                 ServerOpenRecord openRecord = matchingOpens[index];
 
-                if (IsShareAccessConflict(requestRead, requestWrite, requestDelete, shareAccess, openRecord.ShareAccess, openRecord.CanReadData, openRecord.CanWrite, openRecord.CanDelete))
+                if (IsShareAccessConflict(requestRead, requestWrite, requestDelete, shareAccess, openRecord.ShareAccess, openRecord.CanReadData || (openRecord.DesiredAccess & (FileExecute | GenericExecute)) != 0, openRecord.CanWriteData, openRecord.CanDelete))
                 {
                     status = NtStatus.SharingViolation;
                     return false;
@@ -989,7 +1083,7 @@ namespace OpenCIFS.Server
                     continue;
                 }
 
-                if (IsShareAccessConflict(requestRead, requestWrite, requestDelete, shareAccess, durableOpenRecord.ShareAccess, durableOpenRecord.CanReadData, durableOpenRecord.CanWrite, durableOpenRecord.CanDelete))
+                if (IsShareAccessConflict(requestRead, requestWrite, requestDelete, shareAccess, durableOpenRecord.ShareAccess, durableOpenRecord.CanReadData, durableOpenRecord.CanWriteData, durableOpenRecord.CanDelete))
                 {
                     status = NtStatus.SharingViolation;
                     return false;
@@ -1010,6 +1104,11 @@ namespace OpenCIFS.Server
             bool existingWrite,
             bool existingDelete)
         {
+            if (!existingRead && !existingWrite && !existingDelete)
+            {
+                return false;
+            }
+
             return (requestRead && (existingShareAccess & FileShareRead) == 0) ||
                 (requestWrite && (existingShareAccess & FileShareWrite) == 0) ||
                 (requestDelete && (existingShareAccess & FileShareDelete) == 0) ||
@@ -1224,6 +1323,46 @@ namespace OpenCIFS.Server
             }
 
             return false;
+        }
+
+        private static bool IsCreateContextName(Smb2CreateContext createContext, string name)
+        {
+            byte[] contextName = createContext.Name;
+
+            if (contextName.Length != name.Length)
+            {
+                return false;
+            }
+
+            for (int index = 0; index < contextName.Length; index++)
+            {
+                if (contextName[index] != (byte)name[index])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static Smb2CreateContext CreateMaximalAccessResponseContext(ProtocolFileAttributes attributes, bool isDirectory)
+        {
+            // [MS-SMB2] 2.2.14.2.5, 3.3.5.9.5: QueryStatus and MaximalAccess. Without security descriptors every right
+            // in FILE_ALL_ACCESS is granted, less the write rights [MS-FSA] 2.1.5.1.2.1 removes from a read-only file.
+            uint maximalAccess = FileAllAccess;
+
+            if (!isDirectory && (attributes & ProtocolFileAttributes.ReadOnly) != 0)
+            {
+                maximalAccess &= ~ReadOnlyClearedAccess;
+            }
+
+            byte[] data = new byte[8];
+            BitConverter.TryWriteBytes(data.AsSpan(4, 4), maximalAccess);
+            return new Smb2CreateContext
+            {
+                Name = new byte[] { (byte)'M', (byte)'x', (byte)'A', (byte)'c' },
+                Data = data
+            };
         }
 
         private static bool IsShareRootOpenRequest(Smb2CreateRequest request)

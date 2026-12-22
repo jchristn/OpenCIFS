@@ -20,6 +20,7 @@ namespace OpenCIFS.Server.Tests.Shared
             cases.AddRange(SeamDirectoryCases.CreateCases());
             cases.AddRange(SeamInformationCases.CreateCases());
             cases.AddRange(SeamRequestFieldCases.CreateCases());
+            cases.AddRange(SeamSharingCases.CreateCases());
             return new TestSuiteDescriptor(
                 suiteId: SuiteId,
                 displayName: "Server storage seam semantics",

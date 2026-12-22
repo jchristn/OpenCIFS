@@ -141,6 +141,11 @@ namespace OpenCIFS.Protocol
         StreamInformation = 0x16,
 
         /// <summary>
+        /// File compression information ([MS-FSCC] 2.4.9).
+        /// </summary>
+        CompressionInformation = 0x1C,
+
+        /// <summary>
         /// Network open information.
         /// </summary>
         NetworkOpenInformation = 0x22,

@@ -32,6 +32,7 @@ namespace OpenCIFS.Server
         private const uint FileReadData = 0x00000001U;
         private const uint FileWriteData = 0x00000002U;
         private const uint FileAppendData = 0x00000004U;
+        private const uint Synchronize = 0x00100000U;
         private const uint FileExecute = 0x00000020U;
 
         // [MS-FSA] 2.1.5.1 Open.Mode: FILE_WRITE_THROUGH, FILE_SEQUENTIAL_ONLY, FILE_NO_INTERMEDIATE_BUFFERING,
