@@ -500,7 +500,7 @@
                     byte[] signingKey = GetSessionSigningKey(requestEntry.Header.SessionId);
                     Array.Clear(packetBytes, offset + Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
                     ReadOnlySpan<byte> signingNonce = signer.RequiresNonce
-                        ? Smb2SigningNonce.BuildSmb311GmacNonce(requestEntry.Header.MessageId, isServerToClient: false)
+                        ? Smb2SigningNonce.BuildSmb311GmacNonce(requestEntry.Header.MessageId, isServerToClient: false, isCancel: requestEntry.Header.Command == Smb2Command.Cancel)
                         : ReadOnlySpan<byte>.Empty;
                     byte[] signature = signer.Sign(packetBytes.AsSpan(offset, entryLength), signingKey, signingNonce);
                     Buffer.BlockCopy(signature, 0, packetBytes, offset + Smb2HeaderSignatureOffset, signature.Length);

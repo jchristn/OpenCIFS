@@ -885,7 +885,7 @@ namespace OpenCIFS.Server
                 byte[] expectedMessage = packetBytes.Slice(offset, entryLength).ToArray();
                 Array.Clear(expectedMessage, Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
                 ReadOnlySpan<byte> serverVerifyNonce = signer.RequiresNonce
-                    ? Smb2SigningNonce.BuildSmb311GmacNonce(requestHeader.MessageId, isServerToClient: false)
+                    ? Smb2SigningNonce.BuildSmb311GmacNonce(requestHeader.MessageId, isServerToClient: false, isCancel: requestHeader.Command == Smb2Command.Cancel)
                     : ReadOnlySpan<byte>.Empty;
 
                 if (!signer.Verify(expectedMessage, signingKey, serverVerifyNonce, requestHeader.Signature))

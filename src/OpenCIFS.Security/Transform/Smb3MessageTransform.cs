@@ -5,8 +5,13 @@ namespace OpenCIFS.Security
     using OpenCIFS.Protocol;
 
     /// <summary>
-    /// Encrypts and decrypts bounded SMB 3.0 / 3.0.2 transform packets.
+    /// Encrypts and decrypts SMB 3.x transform packets ([MS-SMB2] 2.2.41, 3.1.4.3, and 3.3.5.2.1.1).
     /// </summary>
+    /// <remarks>
+    /// AES-CCM uses an eleven-byte nonce and AES-GCM a twelve-byte nonce; the remaining nonce bytes in the transform
+    /// header are zero. The authenticated data is the transform header from the <c>Nonce</c> field to its end.
+    /// This type is stateless and thread safe.
+    /// </remarks>
     public static class Smb3MessageTransform
     {
         private const int AesCcmNonceLength = 11;
@@ -54,20 +59,10 @@ namespace OpenCIFS.Security
                 SessionId = sessionId
             };
 
-            AeadCipherResult cipherResult = cipher switch
-            {
-                SmbCipherAlgorithmId.Aes128Ccm => AesCcmCipher.Encrypt(
-                    encryptionKey,
-                    fullNonce.AsSpan(0, nonceLength),
-                    plaintextPacket,
-                    header.GetAuthenticatedData()),
-                SmbCipherAlgorithmId.Aes128Gcm => AesGcmCipher.Encrypt(
-                    encryptionKey,
-                    fullNonce.AsSpan(0, nonceLength),
-                    plaintextPacket,
-                    header.GetAuthenticatedData()),
-                _ => throw new NotSupportedException("The SMB3 transform layer currently supports only AES-128-CCM and AES-128-GCM ciphers.")
-            };
+            ValidateKeyLength(cipher, encryptionKey.Length, nameof(encryptionKey));
+            AeadCipherResult cipherResult = IsCcm(cipher)
+                ? AesCcmCipher.Encrypt(encryptionKey, fullNonce.AsSpan(0, nonceLength), plaintextPacket, header.GetAuthenticatedData())
+                : AesGcmCipher.Encrypt(encryptionKey, fullNonce.AsSpan(0, nonceLength), plaintextPacket, header.GetAuthenticatedData());
 
             header.Signature = cipherResult.AuthenticationTag;
 
@@ -117,26 +112,14 @@ namespace OpenCIFS.Security
             }
 
             int nonceLength = GetNonceLength(cipher);
+            ValidateKeyLength(cipher, decryptionKey.Length, nameof(decryptionKey));
             ReadOnlySpan<byte> ciphertext = transformPacket.Span.Slice(TransformHeaderLength);
 
             try
             {
-                return cipher switch
-                {
-                    SmbCipherAlgorithmId.Aes128Ccm => AesCcmCipher.Decrypt(
-                        decryptionKey,
-                        header.Nonce.AsSpan(0, nonceLength),
-                        ciphertext,
-                        header.Signature,
-                        header.GetAuthenticatedData()),
-                    SmbCipherAlgorithmId.Aes128Gcm => AesGcmCipher.Decrypt(
-                        decryptionKey,
-                        header.Nonce.AsSpan(0, nonceLength),
-                        ciphertext,
-                        header.Signature,
-                        header.GetAuthenticatedData()),
-                    _ => throw new NotSupportedException("The SMB3 transform layer currently supports only AES-128-CCM and AES-128-GCM ciphers.")
-                };
+                return IsCcm(cipher)
+                    ? AesCcmCipher.Decrypt(decryptionKey, header.Nonce.AsSpan(0, nonceLength), ciphertext, header.Signature, header.GetAuthenticatedData())
+                    : AesGcmCipher.Decrypt(decryptionKey, header.Nonce.AsSpan(0, nonceLength), ciphertext, header.Signature, header.GetAuthenticatedData());
             }
             catch (CryptographicException exception)
             {
@@ -150,9 +133,26 @@ namespace OpenCIFS.Security
             return cipher switch
             {
                 SmbCipherAlgorithmId.Aes128Ccm => AesCcmNonceLength,
+                SmbCipherAlgorithmId.Aes256Ccm => AesCcmNonceLength,
                 SmbCipherAlgorithmId.Aes128Gcm => AesGcmNonceLength,
-                _ => throw new NotSupportedException("The SMB3 transform layer currently supports only AES-128-CCM and AES-128-GCM ciphers.")
+                SmbCipherAlgorithmId.Aes256Gcm => AesGcmNonceLength,
+                _ => throw new NotSupportedException("The SMB3 transform layer supports only AES-128-CCM, AES-128-GCM, AES-256-CCM, and AES-256-GCM.")
             };
+        }
+
+        private static bool IsCcm(SmbCipherAlgorithmId cipher)
+        {
+            return cipher == SmbCipherAlgorithmId.Aes128Ccm || cipher == SmbCipherAlgorithmId.Aes256Ccm;
+        }
+
+        private static void ValidateKeyLength(SmbCipherAlgorithmId cipher, int keyLength, string parameterName)
+        {
+            int expectedLength = cipher == SmbCipherAlgorithmId.Aes256Ccm || cipher == SmbCipherAlgorithmId.Aes256Gcm ? 32 : 16;
+
+            if (keyLength != expectedLength)
+            {
+                throw new ArgumentOutOfRangeException(parameterName, "The " + cipher + " transform key must be " + expectedLength + " bytes.");
+            }
         }
     }
 }
