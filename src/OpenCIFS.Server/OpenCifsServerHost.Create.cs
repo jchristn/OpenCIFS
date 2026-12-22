@@ -1091,6 +1091,7 @@ namespace OpenCIFS.Server
                     SuppressAccessTimeUpdates = durableOpenRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = durableOpenRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = durableOpenRecord.SuppressChangeTimeUpdates,
+                    CurrentByteOffset = durableOpenRecord.CurrentByteOffset,
                     SharedOpenId = durableOpenRecord.SharedOpenId,
                     FileKey = durableOpenRecord.FileKey,
                     IsFinalized = true

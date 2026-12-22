@@ -67,6 +67,12 @@ namespace OpenCIFS.Server
 
         public bool SuppressChangeTimeUpdates { get; set; }
 
+        /// <summary>
+        /// Open.LocalOpen's CurrentByteOffset ([MS-FSA] 2.1.5.15.10), kept so the reconnected open resumes at it
+        /// ([MS-SMB2] 3.3.5.9.7 reattaches the existing open).
+        /// </summary>
+        public long CurrentByteOffset { get; set; }
+
         public DateTimeOffset DetachedAtUtc { get; set; }
 
         public string SharedOpenId { get; set; } = string.Empty;
