@@ -34,6 +34,12 @@ namespace OpenCIFS.Protocol
         Signed = 0x00000008,
 
         /// <summary>
+        /// SMB2_FLAGS_PRIORITY_MASK: three bits that carry the request priority (0 to 7). Valid only for the SMB 3.1.1
+        /// dialect ([MS-SMB2] 2.2.1.2).
+        /// </summary>
+        PriorityMask = 0x00000070,
+
+        /// <summary>
         /// DFS operation.
         /// </summary>
         DfsOperations = 0x10000000,

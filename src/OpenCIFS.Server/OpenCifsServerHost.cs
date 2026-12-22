@@ -858,7 +858,7 @@ namespace OpenCIFS.Server
                 throw new ProtocolValidationException("The SMB2 request header command does not match the expected request body.", nameof(requestHeader));
             }
 
-            Smb2HeaderFlags unsupportedFlags = requestHeader.Flags & ~(allowedRequestFlags | Smb2HeaderFlags.Signed);
+            Smb2HeaderFlags unsupportedFlags = requestHeader.Flags & ~(allowedRequestFlags | Smb2HeaderFlags.Signed | GetAllowedPriorityFlags());
 
             if (unsupportedFlags != Smb2HeaderFlags.None)
             {
@@ -1132,7 +1132,7 @@ namespace OpenCIFS.Server
         /// <returns>Cancellation result. SMB2 cancel requests do not receive direct responses; any returned header or payload targets the cancelled request.</returns>
         public OpenCifsServerCancelResult HandleCancel(Smb2Header requestHeader, Smb2CancelRequest request)
         {
-            ValidateCancelRequestHeader(requestHeader);
+            ValidateCancelRequestHeader(requestHeader, GetAllowedPriorityFlags());
             Smb2CancelRequestValidator.Validate(request);
 
             OpenCifsServerCancelResult result = new OpenCifsServerCancelResult();
@@ -4556,6 +4556,13 @@ namespace OpenCIFS.Server
             });
         }
 
+        private Smb2HeaderFlags GetAllowedPriorityFlags()
+        {
+            // [MS-SMB2] 2.2.1.2: SMB2_FLAGS_PRIORITY_MASK is valid for SMB 3.1.1; clients such as smbclient set it on
+            // every request. The server accepts and ignores the priority value.
+            return _NegotiatedDialect == SmbDialect.Smb311 ? Smb2HeaderFlags.PriorityMask : Smb2HeaderFlags.None;
+        }
+
         private void WriteDiagnostic(string message)
         {
             Options.DiagnosticLogger?.Invoke(message);
@@ -5927,7 +5934,7 @@ namespace OpenCIFS.Server
             }
         }
 
-        private static void ValidateCancelRequestHeader(Smb2Header requestHeader)
+        private static void ValidateCancelRequestHeader(Smb2Header requestHeader, Smb2HeaderFlags allowedPriorityFlags)
         {
             if (requestHeader == null)
             {
@@ -5951,7 +5958,7 @@ namespace OpenCIFS.Server
                 throw new ProtocolValidationException("The bounded SMB2 cancel request surface does not support compounding.", nameof(requestHeader));
             }
 
-            if ((requestHeader.Flags & ~(Smb2HeaderFlags.AsyncCommand | Smb2HeaderFlags.Signed)) != Smb2HeaderFlags.None)
+            if ((requestHeader.Flags & ~(Smb2HeaderFlags.AsyncCommand | Smb2HeaderFlags.Signed | allowedPriorityFlags)) != Smb2HeaderFlags.None)
             {
                 throw new ProtocolValidationException("The bounded SMB2 cancel request surface only supports signed or unsigned synchronous or async cancel headers.", nameof(requestHeader));
             }
