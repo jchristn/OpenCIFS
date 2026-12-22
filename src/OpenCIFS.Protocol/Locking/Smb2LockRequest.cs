@@ -69,7 +69,7 @@ namespace OpenCIFS.Protocol
         /// <returns>Parsed request.</returns>
         public static Smb2LockRequest ReadFrom(ReadOnlyMemory<byte> buffer)
         {
-            if (buffer.Length < StructureSize)
+            if (buffer.Length < FixedBodyLength)
             {
                 throw new ProtocolEncodingException("The buffer does not contain a complete SMB2 lock request.");
             }
@@ -91,9 +91,12 @@ namespace OpenCIFS.Protocol
 
             int expectedLength = checked(FixedBodyLength + (lockCount * Smb2LockElement.StructureLength));
 
-            if (buffer.Length != expectedLength)
+            // [MS-SMB2] 2.2.26: StructureSize 48 counts one lock element, but a request with LockCount 0 may carry only
+            // the 24-byte fixed part, and padding may follow the array. The server fails LockCount 0 with
+            // STATUS_INVALID_PARAMETER (3.3.5.14) rather than as a framing error.
+            if (buffer.Length < expectedLength)
             {
-                throw new ProtocolEncodingException("The SMB2 lock request length does not match the encoded lock count.");
+                throw new ProtocolEncodingException("The SMB2 lock request is shorter than its encoded lock count requires.");
             }
 
             Smb2LockElement[] locks = new Smb2LockElement[lockCount];

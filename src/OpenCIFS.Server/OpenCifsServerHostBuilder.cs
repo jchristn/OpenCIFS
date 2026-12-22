@@ -295,6 +295,10 @@
                 SigningAlgorithms = options.SigningAlgorithms,
                 MaximumCredits = options.MaximumCredits,
                 DirectoryEnumerationPageSize = options.DirectoryEnumerationPageSize,
+                SharedStateStore = options.SharedStateStore,
+                InstanceId = options.InstanceId,
+                InstanceLeaseDuration = options.InstanceLeaseDuration,
+                BreakAcknowledgmentTimeout = options.BreakAcknowledgmentTimeout,
                 RequestCallbacks = options.RequestCallbacks,
                 DiagnosticLogger = options.DiagnosticLogger
             };

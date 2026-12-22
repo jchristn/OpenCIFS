@@ -1599,6 +1599,9 @@
             if (leaseResponseContext != null)
             {
                 openState.SetLease(leaseResponseContext.LeaseKey, leaseResponseContext.LeaseState);
+
+                // [MS-SMB2] 3.2.5.7: a lease is one state shared by every open that uses its key.
+                SetLeaseStateForKey(leaseResponseContext.LeaseKey, leaseResponseContext.LeaseState);
             }
 
             if (_Opens.TryGetValue(response.VolatileFileId, out ClientOpenRecord? existingRecord))
@@ -1724,7 +1727,8 @@
             Smb2OplockLevel previousOplockLevel = openRecord.State.OplockLevel;
             bool requiresAcknowledgment;
 
-            if (previousOplockLevel == Smb2OplockLevel.Exclusive &&
+            // [MS-SMB2] 3.2.5.19.1: breaks of an exclusive or batch oplock are acknowledged, level II breaks are not.
+            if ((previousOplockLevel == Smb2OplockLevel.Exclusive || previousOplockLevel == Smb2OplockLevel.Batch) &&
                 (notification.OplockLevel == Smb2OplockLevel.None || notification.OplockLevel == Smb2OplockLevel.LevelII))
             {
                 requiresAcknowledgment = true;
@@ -1776,7 +1780,7 @@
                 throw new OpenCifsClientProtocolException("The SMB2 lease-break notification new lease state is not a subset of the tracked open state.", nameof(notification));
             }
 
-            openRecord.State.SetLeaseState(notification.NewLeaseState);
+            SetLeaseStateForKey(notification.LeaseKey, notification.NewLeaseState);
             return new OpenCifsClientLeaseBreakNotificationResult(
                 openRecord.State,
                 previousLeaseState,
@@ -1845,7 +1849,7 @@
                 throw new OpenCifsClientProtocolException("The SMB2 lease-break response lease key does not match the tracked open.", nameof(response));
             }
 
-            openRecord.State.SetLeaseState(response.LeaseState);
+            SetLeaseStateForKey(response.LeaseKey, response.LeaseState);
         }
 
         /// <summary>
@@ -2916,6 +2920,17 @@
             }
 
             return openRecord;
+        }
+
+        private void SetLeaseStateForKey(byte[] leaseKey, Smb2LeaseState leaseState)
+        {
+            foreach (ClientOpenRecord openRecord in _Opens.Values)
+            {
+                if (openRecord.State.LeaseKey.AsSpan().SequenceEqual(leaseKey))
+                {
+                    openRecord.State.SetLeaseState(leaseState);
+                }
+            }
         }
 
         private ClientOpenRecord GetTrackedOpenByLeaseKey(uint treeId, byte[] leaseKey)

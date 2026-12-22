@@ -381,6 +381,90 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// Store that holds share modes, delete-pending state, byte-range locks, oplocks, and leases
+        /// (<see cref="IOpenCifsSharedStateStore" />). Give several server instances the same store to make their opens
+        /// conflict with each other (see docs/clustering.md).
+        /// Default value: <c>null</c>, which gives every server instance its own <see cref="OpenCifsInMemorySharedStateStore" />.
+        /// </summary>
+        public IOpenCifsSharedStateStore? SharedStateStore { get; set; }
+
+        /// <summary>
+        /// Identifier of this server instance in <see cref="SharedStateStore" />. It must be unique among the instances
+        /// sharing a store; it is part of every open identifier the instance records.
+        /// Default value: <c>null</c>, which gives every server instance a new random identifier.
+        /// Maximum length: 128 characters.
+        /// </summary>
+        /// <exception cref="ArgumentException">Thrown when the value is empty, whitespace, longer than 128 characters, or contains a colon.</exception>
+        public string? InstanceId
+        {
+            get
+            {
+                return _InstanceId;
+            }
+            set
+            {
+                if (value != null && (String.IsNullOrWhiteSpace(value) || value.Length > 128 || value.IndexOf(':') >= 0))
+                {
+                    throw new ArgumentException("InstanceId must be 1 to 128 characters, not whitespace, and contain no colon.", nameof(InstanceId));
+                }
+
+                _InstanceId = value;
+            }
+        }
+
+        /// <summary>
+        /// How long this instance's registration in <see cref="SharedStateStore" /> lasts without renewal. The server
+        /// renews it every third of this interval while it runs; when an instance stops renewing (it failed), the store
+        /// releases its opens, locks, and leases once the lease lapses.
+        /// Default value: 30 seconds.
+        /// Minimum value: 100 milliseconds.
+        /// Maximum value: 1 hour.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public TimeSpan InstanceLeaseDuration
+        {
+            get
+            {
+                return _InstanceLeaseDuration;
+            }
+            set
+            {
+                if (value < TimeSpan.FromMilliseconds(100) || value > TimeSpan.FromHours(1))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(InstanceLeaseDuration), "InstanceLeaseDuration must be between 100 milliseconds and 1 hour.");
+                }
+
+                _InstanceLeaseDuration = value;
+            }
+        }
+
+        /// <summary>
+        /// How long the server waits for a client to acknowledge an oplock or lease break before it lowers the caching
+        /// to none on its own ([MS-SMB2] 3.3.2.1, 3.3.2.5). An operation that waits for a break waits at most this long.
+        /// It must be shorter than the client request expiration time ([MS-SMB2] 3.2.6.1).
+        /// Default value: 35 seconds (the Windows value, [MS-SMB2] notes 218 and 221).
+        /// Minimum value: 10 milliseconds.
+        /// Maximum value: 10 minutes.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public TimeSpan BreakAcknowledgmentTimeout
+        {
+            get
+            {
+                return _BreakAcknowledgmentTimeout;
+            }
+            set
+            {
+                if (value < TimeSpan.FromMilliseconds(10) || value > TimeSpan.FromMinutes(10))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(BreakAcknowledgmentTimeout), "BreakAcknowledgmentTimeout must be between 10 milliseconds and 10 minutes.");
+                }
+
+                _BreakAcknowledgmentTimeout = value;
+            }
+        }
+
+        /// <summary>
         /// Optional request-callback surface for application-controlled operations.
         /// Default value: <c>null</c>.
         /// </summary>
@@ -419,6 +503,9 @@ namespace OpenCIFS.Server
         private int _BindPort = 4450;
         private int _MaximumCredits = 64;
         private int _DirectoryEnumerationPageSize = 256;
+        private string? _InstanceId;
+        private TimeSpan _InstanceLeaseDuration = TimeSpan.FromSeconds(30);
+        private TimeSpan _BreakAcknowledgmentTimeout = TimeSpan.FromSeconds(35);
         private string _ShareName = "share";
         private string _SharePath = "SampleShare";
         private OpenCifsAuthenticationMechanism _AuthenticationMechanism = OpenCifsAuthenticationMechanism.Ntlm;

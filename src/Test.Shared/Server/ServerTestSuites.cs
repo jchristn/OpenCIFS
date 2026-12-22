@@ -2315,7 +2315,7 @@
                                         overchargedWriteRequest.ToByteArray())
                                 }));
                             TestAssertions.Equal(1, overchargedWriteResponse.Entries.Count, "Expected the bounded overcharged large write packet to return a single SMB2 response entry.");
-                            TestAssertions.Equal(NtStatus.AccessDenied, overchargedWriteResponse.Entries[0].Header.Status, "Expected the bounded overcharged large write packet to reach the write handler after credit validation.");
+                            TestAssertions.Equal(NtStatus.UserSessionDeleted, overchargedWriteResponse.Entries[0].Header.Status, "Expected the bounded overcharged large write packet to reach the write handler after credit validation.");
                             TestAssertions.Equal(8, host.AvailableCredits, "Expected the bounded overcharged large write response to restore the consumed server credits.");
 
                             host.ValidateAndAcceptRequestHeader(
@@ -3779,13 +3779,13 @@
                                     sessionId + 1,
                                     treeId,
                                     CreateFileCreateRequest("other.txt", Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidCreateSessionResult.Status, "Expected create requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidCreateSessionResult.Status, "Expected create requests with an unknown session identifier to be rejected.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> invalidCreateTreeResult = host.HandleCreate(
                                     sessionId,
                                     treeId + 1,
                                     CreateFileCreateRequest("other.txt", Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidCreateTreeResult.Status, "Expected create requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidCreateTreeResult.Status, "Expected create requests with an unknown tree identifier to be rejected.");
 
                                 Smb2ReadRequest readRequest = new Smb2ReadRequest
                                 {
@@ -3798,8 +3798,8 @@
                                     RemainingBytes = 0,
                                     ReadChannelInfo = Array.Empty<byte>()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleRead(sessionId + 1, treeId, readRequest).Status, "Expected read requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleRead(sessionId, treeId + 1, readRequest).Status, "Expected read requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleRead(sessionId + 1, treeId, readRequest).Status, "Expected read requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleRead(sessionId, treeId + 1, readRequest).Status, "Expected read requests with an unknown tree identifier to be rejected.");
 
                                 Smb2WriteRequest writeRequest = new Smb2WriteRequest
                                 {
@@ -3812,16 +3812,16 @@
                                     DataBuffer = Encoding.UTF8.GetBytes("x"),
                                     WriteChannelInfo = Array.Empty<byte>()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleWrite(sessionId + 1, treeId, writeRequest).Status, "Expected write requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleWrite(sessionId, treeId + 1, writeRequest).Status, "Expected write requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleWrite(sessionId + 1, treeId, writeRequest).Status, "Expected write requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleWrite(sessionId, treeId + 1, writeRequest).Status, "Expected write requests with an unknown tree identifier to be rejected.");
 
                                 Smb2FlushRequest flushRequest = new Smb2FlushRequest
                                 {
                                     PersistentFileId = createResult.Response.PersistentFileId,
                                     VolatileFileId = createResult.Response.VolatileFileId
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleFlush(sessionId + 1, treeId, flushRequest).Status, "Expected flush requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleFlush(sessionId, treeId + 1, flushRequest).Status, "Expected flush requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleFlush(sessionId + 1, treeId, flushRequest).Status, "Expected flush requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleFlush(sessionId, treeId + 1, flushRequest).Status, "Expected flush requests with an unknown tree identifier to be rejected.");
 
                                 Smb2LockRequest lockRequest = new Smb2LockRequest
                                 {
@@ -3837,16 +3837,16 @@
                                         }
                                     }
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleLock(sessionId + 1, treeId, lockRequest).Status, "Expected lock requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleLock(sessionId, treeId + 1, lockRequest).Status, "Expected lock requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleLock(sessionId + 1, treeId, lockRequest).Status, "Expected lock requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleLock(sessionId, treeId + 1, lockRequest).Status, "Expected lock requests with an unknown tree identifier to be rejected.");
 
                                 Smb2CloseRequest closeRequest = new Smb2CloseRequest
                                 {
                                     PersistentFileId = createResult.Response.PersistentFileId,
                                     VolatileFileId = createResult.Response.VolatileFileId
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleClose(sessionId + 1, treeId, closeRequest).Status, "Expected close requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleClose(sessionId, treeId + 1, closeRequest).Status, "Expected close requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleClose(sessionId + 1, treeId, closeRequest).Status, "Expected close requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleClose(sessionId, treeId + 1, closeRequest).Status, "Expected close requests with an unknown tree identifier to be rejected.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> validCloseResult = host.HandleClose(sessionId, treeId, closeRequest);
                                 TestAssertions.Equal(NtStatus.Success, validCloseResult.Status, "Expected the valid file-I/O test open to close cleanly.");
@@ -6394,8 +6394,8 @@
                                     VolatileFileId = fileOpen.Response.VolatileFileId,
                                     InputBuffer = Array.Empty<byte>()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleQueryInfo(sessionId + 1, treeId, queryInfoRequest).Status, "Expected query-info requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleQueryInfo(sessionId, treeId + 1, queryInfoRequest).Status, "Expected query-info requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleQueryInfo(sessionId + 1, treeId, queryInfoRequest).Status, "Expected query-info requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleQueryInfo(sessionId, treeId + 1, queryInfoRequest).Status, "Expected query-info requests with an unknown tree identifier to be rejected.");
 
                                 Smb2SetInfoRequest setInfoRequest = new Smb2SetInfoRequest
                                 {
@@ -6408,8 +6408,8 @@
                                         FileAttributes = OpenCIFS.Protocol.FileAttributes.Hidden
                                     }.ToByteArray()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleSetInfo(sessionId + 1, treeId, setInfoRequest).Status, "Expected set-info requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleSetInfo(sessionId, treeId + 1, setInfoRequest).Status, "Expected set-info requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleSetInfo(sessionId + 1, treeId, setInfoRequest).Status, "Expected set-info requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleSetInfo(sessionId, treeId + 1, setInfoRequest).Status, "Expected set-info requests with an unknown tree identifier to be rejected.");
 
                                 Smb2QueryDirectoryRequest queryDirectoryRequest = new Smb2QueryDirectoryRequest
                                 {
@@ -6420,8 +6420,8 @@
                                     OutputBufferLength = 512,
                                     FileNamePattern = "*"
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleQueryDirectory(sessionId + 1, treeId, queryDirectoryRequest).Status, "Expected query-directory requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleQueryDirectory(sessionId, treeId + 1, queryDirectoryRequest).Status, "Expected query-directory requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleQueryDirectory(sessionId + 1, treeId, queryDirectoryRequest).Status, "Expected query-directory requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleQueryDirectory(sessionId, treeId + 1, queryDirectoryRequest).Status, "Expected query-directory requests with an unknown tree identifier to be rejected.");
 
                                 Smb2IoctlRequest ioctlRequest = new Smb2IoctlRequest
                                 {
@@ -6433,8 +6433,8 @@
                                     Flags = Smb2IoctlFlags.IsFsctl,
                                     InputBuffer = Array.Empty<byte>()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleIoctl(sessionId + 1, treeId, ioctlRequest).Status, "Expected IOCTL requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleIoctl(sessionId, treeId + 1, ioctlRequest).Status, "Expected IOCTL requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleIoctl(sessionId + 1, treeId, ioctlRequest).Status, "Expected IOCTL requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleIoctl(sessionId, treeId + 1, ioctlRequest).Status, "Expected IOCTL requests with an unknown tree identifier to be rejected.");
 
                                 Smb2Header invalidNotifyHeader = CreateRequestHeader(Smb2Command.ChangeNotify, messageId: 0, sessionId: sessionId + 1, treeId: treeId);
                                 Smb2ChangeNotifyRequest notifyRequest = new Smb2ChangeNotifyRequest
@@ -6446,11 +6446,11 @@
                                     CompletionFilter = FileNotifyChangeFilter.FileName
                                 };
                                 OpenCifsServerAsyncResponse invalidNotifySessionResponse = host.HandleChangeNotify(invalidNotifyHeader, notifyRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidNotifySessionResponse.Header.Status, "Expected change-notify requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidNotifySessionResponse.Header.Status, "Expected change-notify requests with an unknown session identifier to be rejected.");
 
                                 Smb2Header invalidNotifyTreeHeader = CreateRequestHeader(Smb2Command.ChangeNotify, messageId: 1, sessionId: sessionId, treeId: treeId + 1);
                                 OpenCifsServerAsyncResponse invalidNotifyTreeResponse = host.HandleChangeNotify(invalidNotifyTreeHeader, notifyRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidNotifyTreeResponse.Header.Status, "Expected change-notify requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidNotifyTreeResponse.Header.Status, "Expected change-notify requests with an unknown tree identifier to be rejected.");
 
                                 TestAssertions.Equal(NtStatus.Success, host.HandleClose(
                                     sessionId,
@@ -6905,7 +6905,8 @@
                                 TestAssertions.Equal(Smb2OplockLevel.Exclusive, firstOpen.Response.OplockLevel, "Expected the first oplock test open to receive an exclusive oplock.");
 
                                 (ulong secondSessionId, uint secondTreeId) = AuthenticateAndConnectTree(host);
-                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpen = host.HandleCreate(
+                                // The conflicting open waits for the break acknowledgment ([MS-SMB2] 3.3.4.6), so it runs on another thread.
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> secondOpenTask = host.HandleCreateAsync(
                                     secondSessionId,
                                     secondTreeId,
                                     CreateFileCreateRequest(
@@ -6913,10 +6914,8 @@
                                         Smb2CreateDisposition.Open,
                                         desiredAccess: 0x80000000U,
                                         shareAccess: 0x00000007U));
-                                TestAssertions.Equal(NtStatus.Success, secondOpen.Status, "Expected the conflicting second open to succeed.");
-                                TestAssertions.Equal(Smb2OplockLevel.None, secondOpen.Response.OplockLevel, "Expected the conflicting second open not to receive an oplock grant.");
-
-                                TestAssertions.True(host.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? notificationResponse) && notificationResponse != null, "Expected the conflicting second open to queue an oplock-break notification.");
+                                OpenCifsServerAsyncResponse? notificationResponse = host.WaitForQueuedAsyncResponse();
+                                TestAssertions.False(secondOpenTask.IsCompleted, "Expected the conflicting second open to wait for the oplock-break acknowledgment.");
                                 Smb2CompoundPacket notificationPacket = new Smb2CompoundPacket(new[]
                                 {
                                     new Smb2CompoundPacketEntry(notificationResponse!.Header, notificationResponse.Payload)
@@ -6927,10 +6926,10 @@
                                 TestAssertions.Equal(Smb2Command.OplockBreak, notificationHeader.Command, "Expected the queued async response to surface as SMB2 OPLOCK_BREAK.");
                                 TestAssertions.Equal(UInt64.MaxValue, notificationHeader.MessageId, "Expected unsolicited oplock-break notifications to use the wildcard message identifier.");
                                 TestAssertions.Equal(firstSessionId, notificationHeader.SessionId, "Expected the queued oplock-break notification to target the original open session.");
-                                TestAssertions.Equal(firstTreeConnect.TreeId, notificationHeader.TreeId, "Expected the queued oplock-break notification to target the original open tree.");
-                                TestAssertions.True((notificationHeader.Flags & Smb2HeaderFlags.Signed) != 0, "Expected signed sessions to sign unsolicited oplock-break notifications.");
+                                TestAssertions.Equal(0U, notificationHeader.TreeId, "Expected the oplock-break notification to carry TreeId zero ([MS-SMB2] 3.3.4.6).");
+                                TestAssertions.True((notificationHeader.Flags & Smb2HeaderFlags.Signed) == 0, "Expected the oplock-break notification not to be signed ([MS-SMB2] 3.3.4.6).");
                                 Smb2OplockBreakNotification notification = Smb2OplockBreakNotification.ReadFrom(parsedNotificationPacket.Entries[0].Payload);
-                                TestAssertions.Equal(Smb2OplockLevel.None, notification.OplockLevel, "Expected the bounded server oplock-break notification to lower the oplock to none.");
+                                TestAssertions.Equal(Smb2OplockLevel.LevelII, notification.OplockLevel, "Expected an exclusive oplock to break to level II for a read open ([MS-FSA] 2.1.5.18.2).");
                                 TestAssertions.Equal(firstOpen.Response.PersistentFileId, notification.PersistentFileId, "Expected the queued oplock-break notification to reference the original open.");
 
                                 Smb2OplockBreakAcknowledgment acknowledgment = new Smb2OplockBreakAcknowledgment
@@ -6956,6 +6955,9 @@
                                 TestAssertions.Equal(NtStatus.Success, acknowledgmentResponseHeader.Status, "Expected the oplock-break acknowledgment response to succeed.");
                                 Smb2OplockBreakResponse acknowledgmentResponse = Smb2OplockBreakResponse.ReadFrom(parsedAcknowledgmentResponsePacket.Entries[0].Payload);
                                 TestAssertions.Equal(Smb2OplockLevel.None, acknowledgmentResponse.OplockLevel, "Expected the oplock-break acknowledgment response to preserve the lowered oplock level.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpen = secondOpenTask.GetAwaiter().GetResult();
+                                TestAssertions.Equal(NtStatus.Success, secondOpen.Status, "Expected the conflicting second open to succeed after the acknowledgment.");
+                                TestAssertions.Equal(Smb2OplockLevel.None, secondOpen.Response.OplockLevel, "Expected the conflicting second open not to receive an oplock grant.");
 
                                 TestAssertions.Equal(
                                     NtStatus.Success,
@@ -7029,7 +7031,7 @@
                                 TestAssertions.Equal(NtStatus.InvalidDeviceState, noPendingBreakResult.Status, "Expected unsolicited oplock-break acknowledgments without a queued break to fail.");
 
                                 (ulong secondSessionId, uint secondTreeId) = AuthenticateAndConnectTree(host);
-                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpen = host.HandleCreate(
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> secondOpenTask = host.HandleCreateAsync(
                                     secondSessionId,
                                     secondTreeId,
                                     CreateFileCreateRequest(
@@ -7037,19 +7039,22 @@
                                         Smb2CreateDisposition.Open,
                                         desiredAccess: 0x80000000U,
                                         shareAccess: 0x00000007U));
-                                TestAssertions.Equal(NtStatus.Success, secondOpen.Status, "Expected the conflicting second open to succeed before invalid acknowledgment coverage.");
-                                TestAssertions.True(host.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? _), "Expected the conflicting second open to queue an oplock-break notification.");
+                                host.WaitForQueuedAsyncResponse();
 
                                 OpenCifsServerOperationResult<Smb2OplockBreakResponse> wrongLevelBreakResult = host.HandleOplockBreakAcknowledgment(
                                     firstSessionId,
                                     firstTreeId,
                                     new Smb2OplockBreakAcknowledgment
                                     {
-                                        OplockLevel = Smb2OplockLevel.LevelII,
+                                        OplockLevel = Smb2OplockLevel.Batch,
                                         PersistentFileId = firstOpen.Response.PersistentFileId,
                                         VolatileFileId = firstOpen.Response.VolatileFileId
                                     });
-                                TestAssertions.Equal(NtStatus.InvalidOplockProtocol, wrongLevelBreakResult.Status, "Expected oplock-break acknowledgments with the wrong lowered level to fail.");
+                                TestAssertions.Equal(NtStatus.InvalidOplockProtocol, wrongLevelBreakResult.Status, "Expected an exclusive oplock break acknowledged with a level it cannot break to to fail ([MS-SMB2] 3.3.5.22.1).");
+
+                                // The invalid acknowledgment ends the break with level none, so the waiting open completes.
+                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpen = secondOpenTask.GetAwaiter().GetResult();
+                                TestAssertions.Equal(NtStatus.Success, secondOpen.Status, "Expected the conflicting second open to succeed once the break ended.");
 
                                 TestAssertions.Equal(
                                     NtStatus.Success,
@@ -7158,7 +7163,8 @@
                                     "Expected the initial lease-backed open to receive a full read-write-handle lease.");
 
                                 (ulong secondSessionId, uint secondTreeId) = AuthenticateAndConnectTree(host);
-                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpen = host.HandleCreate(
+                                // The conflicting open waits for the break acknowledgment ([MS-SMB2] 3.3.4.7), so it runs on another thread.
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> secondOpenTask = host.HandleCreateAsync(
                                     secondSessionId,
                                     secondTreeId,
                                     CreateFileCreateRequest(
@@ -7166,9 +7172,8 @@
                                         Smb2CreateDisposition.Open,
                                         desiredAccess: 0x80000000U,
                                         shareAccess: 0x00000007U));
-                                TestAssertions.Equal(NtStatus.Success, secondOpen.Status, "Expected the conflicting second open to succeed.");
-
-                                TestAssertions.True(host.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? notificationResponse) && notificationResponse != null, "Expected the conflicting second open to queue a lease-break notification.");
+                                OpenCifsServerAsyncResponse? notificationResponse = host.WaitForQueuedAsyncResponse();
+                                TestAssertions.False(secondOpenTask.IsCompleted, "Expected the conflicting second open to wait for the lease-break acknowledgment.");
                                 Smb2CompoundPacket notificationPacket = new Smb2CompoundPacket(new[]
                                 {
                                     new Smb2CompoundPacketEntry(notificationResponse!.Header, notificationResponse.Payload)
@@ -7178,14 +7183,16 @@
                                 Smb2Header notificationHeader = parsedNotificationPacket.Entries[0].Header;
                                 TestAssertions.Equal(Smb2Command.OplockBreak, notificationHeader.Command, "Expected the queued lease break to surface as SMB2 OPLOCK_BREAK.");
                                 TestAssertions.Equal(UInt64.MaxValue, notificationHeader.MessageId, "Expected unsolicited lease-break notifications to use the wildcard message identifier.");
-                                TestAssertions.True((notificationHeader.Flags & Smb2HeaderFlags.Signed) != 0, "Expected signed sessions to sign unsolicited lease-break notifications.");
+                                TestAssertions.True((notificationHeader.Flags & Smb2HeaderFlags.Signed) == 0, "Expected the lease-break notification not to be signed ([MS-SMB2] 3.3.4.7).");
+                                TestAssertions.Equal(0UL, notificationHeader.SessionId, "Expected the lease-break notification to carry SessionId zero ([MS-SMB2] 3.3.4.7).");
+                                TestAssertions.Equal(0U, notificationHeader.TreeId, "Expected the lease-break notification to carry TreeId zero ([MS-SMB2] 3.3.4.7).");
                                 Smb2LeaseBreakNotification notification = Smb2LeaseBreakNotification.ReadFrom(parsedNotificationPacket.Entries[0].Payload);
                                 TestAssertions.SequenceEqual(leaseKey, notification.LeaseKey, "Expected the queued lease-break notification to reference the original lease key.");
                                 TestAssertions.Equal(
                                     Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching,
                                     notification.CurrentLeaseState,
                                     "Expected the queued lease-break notification to reflect the granted lease state before the break.");
-                                TestAssertions.Equal(Smb2LeaseState.None, notification.NewLeaseState, "Expected the bounded server lease-break notification to lower the lease state to none.");
+                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, notification.NewLeaseState, "Expected a read open to break write caching only ([MS-FSA] 2.1.4.12).");
                                 TestAssertions.True(
                                     (notification.Flags & Smb2LeaseBreakNotificationFlags.AcknowledgmentRequired) != 0,
                                     "Expected the bounded lease-break notification to require acknowledgment.");
@@ -7211,6 +7218,8 @@
                                 Smb2LeaseBreakResponse acknowledgmentResponse = Smb2LeaseBreakResponse.ReadFrom(parsedAcknowledgmentResponsePacket.Entries[0].Payload);
                                 TestAssertions.Equal(NtStatus.Success, parsedAcknowledgmentResponsePacket.Entries[0].Header.Status, "Expected the lease-break acknowledgment response to succeed.");
                                 TestAssertions.Equal(Smb2LeaseState.None, acknowledgmentResponse.LeaseState, "Expected the lease-break acknowledgment response to preserve the lowered lease state.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpen = secondOpenTask.GetAwaiter().GetResult();
+                                TestAssertions.Equal(NtStatus.Success, secondOpen.Status, "Expected the conflicting second open to succeed after the acknowledgment.");
 
                                 TestAssertions.Equal(
                                     NtStatus.Success,
@@ -7317,7 +7326,7 @@
                                         LeaseKey = leaseKey,
                                         LeaseState = Smb2LeaseState.None
                                     });
-                                TestAssertions.Equal(NtStatus.InvalidDeviceState, invalidAckResult.Status, "Expected lease-break acknowledgments without a pending break to fail.");
+                                TestAssertions.Equal(NtStatus.Unsuccessful, invalidAckResult.Status, "Expected a lease-break acknowledgment without a break in progress to fail with STATUS_UNSUCCESSFUL ([MS-SMB2] 3.3.5.22.2).");
 
                                 TestAssertions.Equal(
                                     NtStatus.Success,
@@ -7886,13 +7895,40 @@
                                 }
 
                                 (ulong secondSessionId, uint secondTreeId) = AuthenticateAndConnectTree(secondHost);
-                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpen = secondHost.HandleCreate(
+
+                                // A competing data open would break the detached open's batch oplock, and a durable open
+                                // without a connection is closed on an oplock break ([MS-SMB2] 3.3.4.6). The owner
+                                // therefore reconnects first; its locks come back with the open.
+                                OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(
+                                    secondSessionId,
+                                    secondTreeId,
+                                    CreateDurableReconnectCreateRequest(
+                                        "shared.txt",
+                                        firstOpen.Response.PersistentFileId,
+                                        firstOpen.Response.VolatileFileId));
+                                TestAssertions.Equal(NtStatus.Success, reconnectResult.Status, "Expected the durable reconnect to succeed.");
+
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> secondOpenTask = secondHost.HandleCreateAsync(
                                     secondSessionId,
                                     secondTreeId,
                                     CreateFileCreateRequest("shared.txt", Smb2CreateDisposition.Open, desiredAccess: 0xC0010000U, shareAccess: 0x00000007U));
-                                TestAssertions.Equal(NtStatus.Success, secondOpen.Status, "Expected the competing open to succeed while the durable handle is detached.");
+                                secondHost.WaitForQueuedAsyncResponse();
+                                TestAssertions.Equal(
+                                    NtStatus.Success,
+                                    secondHost.HandleOplockBreakAcknowledgment(
+                                        secondSessionId,
+                                        secondTreeId,
+                                        new Smb2OplockBreakAcknowledgment
+                                        {
+                                            OplockLevel = Smb2OplockLevel.LevelII,
+                                            PersistentFileId = reconnectResult.Response.PersistentFileId,
+                                            VolatileFileId = reconnectResult.Response.VolatileFileId
+                                        }).Status,
+                                    "Expected the reconnected open to acknowledge the batch oplock break.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpen = secondOpenTask.GetAwaiter().GetResult();
+                                TestAssertions.Equal(NtStatus.Success, secondOpen.Status, "Expected the competing open to succeed once the break was acknowledged.");
 
-                                OpenCifsServerOperationResult<Smb2ReadResponse> detachedReadConflict = secondHost.HandleRead(
+                                OpenCifsServerOperationResult<Smb2ReadResponse> lockedReadConflict = secondHost.HandleRead(
                                     secondSessionId,
                                     secondTreeId,
                                     new Smb2ReadRequest
@@ -7903,16 +7939,7 @@
                                         Offset = 0,
                                         MinimumCount = 1
                                     });
-                                TestAssertions.Equal(NtStatus.FileLockConflict, detachedReadConflict.Status, "Expected detached durable locks to block overlapping reads.");
-
-                                OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(
-                                    secondSessionId,
-                                    secondTreeId,
-                                    CreateDurableReconnectCreateRequest(
-                                        "shared.txt",
-                                        firstOpen.Response.PersistentFileId,
-                                        firstOpen.Response.VolatileFileId));
-                                TestAssertions.Equal(NtStatus.Success, reconnectResult.Status, "Expected the durable reconnect to succeed.");
+                                TestAssertions.Equal(NtStatus.FileLockConflict, lockedReadConflict.Status, "Expected the lock kept across the disconnect to block overlapping reads.");
 
                                 OpenCifsServerOperationResult<Smb2LockResponse> reconnectedLockConflict = secondHost.HandleLock(
                                     secondSessionId,
@@ -7927,7 +7954,7 @@
                                             {
                                                 Offset = 0,
                                                 Length = 4,
-                                                Flags = Smb2LockFlags.ExclusiveLock
+                                                Flags = Smb2LockFlags.ExclusiveLock | Smb2LockFlags.FailImmediately
                                             }
                                         }
                                     });
@@ -7965,7 +7992,7 @@
                                             {
                                                 Offset = 0,
                                                 Length = 4,
-                                                Flags = Smb2LockFlags.ExclusiveLock
+                                                Flags = Smb2LockFlags.ExclusiveLock | Smb2LockFlags.FailImmediately
                                             }
                                         }
                                     });

@@ -8,7 +8,10 @@ param(
         "smb2.dir",
         "smb2.getinfo",
         "smb2.setinfo",
-        "smb2.delete-on-close-perms"
+        "smb2.delete-on-close-perms",
+        "smb2.lock",
+        "smb2.oplock",
+        "smb2.lease"
     ),
     [string]$NamePrefix = "opencifs-smbtorture",
     [string]$ExpectedFailuresPath = "",

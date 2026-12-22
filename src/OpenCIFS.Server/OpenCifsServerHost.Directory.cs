@@ -23,6 +23,28 @@ namespace OpenCIFS.Server
         public async Task<OpenCifsServerOperationResult<Smb2QueryDirectoryResponse>> HandleQueryDirectoryAsync(ulong sessionId, uint treeId, Smb2QueryDirectoryRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
+            ServerOpenRecord? openRecord = FindGatedOpen(sessionId, treeId, request.PersistentFileId, request.VolatileFileId);
+
+            if (openRecord == null)
+            {
+                return await HandleQueryDirectoryCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+
+            await EnterOpenGateAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await HandleQueryDirectoryCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                openRecord.Gate.Release();
+            }
+        }
+
+        private async Task<OpenCifsServerOperationResult<Smb2QueryDirectoryResponse>> HandleQueryDirectoryCoreAsync(ulong sessionId, uint treeId, Smb2QueryDirectoryRequest request, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
             WriteDiagnostic(
                 "Query-directory request received for session " +
@@ -39,7 +61,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryDirectoryResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2QueryDirectoryResponse());
             }
 
             if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)

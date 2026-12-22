@@ -86,6 +86,18 @@ namespace OpenCIFS.Protocol
         LockNotGranted = 0xC0000055,
 
         /// <summary>
+        /// The lock range is not valid: offset plus length minus one exceeds the largest 64-bit value
+        /// ([MS-ERREF] 2.3, [MS-FSA] 2.1.5.8).
+        /// </summary>
+        InvalidLockRange = 0xC00001A1,
+
+        /// <summary>
+        /// The request was not accepted; returned for a lease break acknowledgment whose state is not a subset of the
+        /// state the lease is breaking to ([MS-SMB2] 3.3.5.22.2).
+        /// </summary>
+        RequestNotAccepted = 0xC00000D0,
+
+        /// <summary>
         /// Delete pending.
         /// </summary>
         DeletePending = 0xC0000056,

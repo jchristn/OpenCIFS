@@ -73,8 +73,8 @@ namespace OpenCIFS.Server
         /// <returns>Configured direct-TCP listener.</returns>
         public OpenCifsDirectTcpServer BuildDirectTcpServer(Action<Exception>? exceptionHandler = null)
         {
-            OpenCifsServerSharedState sharedState = new OpenCifsServerSharedState();
-            return new OpenCifsDirectTcpServer(_Options, () => CreateHost(sharedState), exceptionHandler);
+            OpenCifsServerSharedState sharedState = new OpenCifsServerSharedState(_Options);
+            return new OpenCifsDirectTcpServer(_Options, sharedState, state => CreateHost(state), exceptionHandler);
         }
 
         /// <summary>

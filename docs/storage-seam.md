@@ -72,9 +72,12 @@ failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server
   `OpenCifsDirectoryEnumerationRequest.MaximumEntries` entries and an opaque resume token, or `null` when the
   directory is exhausted. The server never asks for a whole directory. `OpenCifsServerOptions.DirectoryEnumerationPageSize`
   (default 256, 1 to 65536) sets the page size.
-- **Thread safety.** One instance serves every connection. The server serializes requests through one gate per
-  server today (`OpenCifsDirectTcpServer`), but implementations must be safe for concurrent calls on different
-  handles; the server never makes two concurrent calls on the same handle.
+- **Thread safety.** One instance serves every connection, and the server processes requests of different
+  connections, sessions, and opens concurrently, so implementations must be safe for concurrent calls on different
+  handles and for concurrent namespace calls. The server never makes two concurrent calls on the same handle: requests
+  on one open run one at a time. Several server instances (in one process or several) may serve the same storage; see
+  [clustering.md](clustering.md) for the shared-state store that keeps their share modes, locks, oplocks, and leases
+  consistent, and for `IOpenCifsSharedStateVolume`, which names the volume the same way on every instance.
 
 ## Interpretations
 
@@ -147,9 +150,9 @@ Where the specifications leave room, the server does the following.
   disk are skipped there with the reason recorded in `ServerInMemoryBackendExclusions`.
 - `eng/run-linux-touchstone.ps1` runs the whole suite on Linux in Docker, as root and as an unprivileged user.
 - `eng/run-smbtorture.ps1` runs Samba's smbtorture `smb2.create`, `smb2.read`, `smb2.rename`, `smb2.dir`,
-  `smb2.getinfo`, `smb2.setinfo` and `smb2.delete-on-close-perms` against the sample server with an in-memory share,
-  both in Linux containers. Every expected failure is listed with its reason in `eng/smbtorture/expected-failures.txt`
-  (security descriptors, short names, named streams, quotas, and two Samba-only expectations); the script fails when
+  `smb2.getinfo`, `smb2.setinfo`, `smb2.delete-on-close-perms`, `smb2.lock`, `smb2.oplock` and `smb2.lease` against
+  the sample server with an in-memory share, both in Linux containers. Every expected failure is listed with its
+  reason in `eng/smbtorture/expected-failures.txt`; the script fails when
   the results differ from the list in either direction. The `Interop-Smbtorture` Touchstone suite runs it when
   `OPENCIFS_SMBTORTURE_DOCKER=1` (`OPENCIFS_SMBTORTURE_PREFIX` sets the Docker name prefix) and otherwise skips with
   that reason; it always checks that every expected-failures entry has a reason.

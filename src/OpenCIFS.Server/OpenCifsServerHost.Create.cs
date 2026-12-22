@@ -41,7 +41,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord, out ServerTreeRecord? treeRecord) || sessionRecord == null || treeRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2CreateResponse());
             }
 
             NtStatus requestStatus = OpenCifsServerRequestChecks.CheckCreate(request);
@@ -310,130 +310,51 @@ namespace OpenCIFS.Server
                 leaseRequestContext != null &&
                 _NegotiatedDialect.HasValue &&
                 _NegotiatedDialect.Value >= SmbDialect.Smb21;
-            OpenCifsServerLeaseRecord? existingLeaseRecord = null;
-            Smb2LeaseState grantedLeaseState = Smb2LeaseState.None;
-            bool leaseBreakInProgress = false;
             StringComparison pathComparison = GetPathComparison(fileSystem);
 
-            if (leaseRequested)
+            bool leaseContextPresent = request.RequestedOplockLevel == Smb2OplockLevel.Lease &&
+                leaseRequestContext != null &&
+                _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value >= SmbDialect.Smb21;
+
+            // The lease-key check comes before the decision not to lease directories, so a directory open that names
+            // another file's lease key fails too.
+            if (leaseContextPresent &&
+                _SharedState.TryGetLeaseRecord(_NegotiatedClientGuid, leaseRequestContext!.LeaseKey, out OpenCifsServerLeaseRecord? existingLeaseRecord) &&
+                existingLeaseRecord != null &&
+                !string.Equals(existingLeaseRecord.FullPath, fullPath, pathComparison))
             {
-                _SharedState.TryGetLeaseRecord(_NegotiatedClientGuid, leaseRequestContext!.LeaseKey, out existingLeaseRecord);
-
-                if (existingLeaseRecord != null &&
-                    !string.Equals(existingLeaseRecord.FullPath, fullPath, pathComparison))
-                {
-                    return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-                }
-
-                grantedLeaseState = DetermineGrantedCreateLeaseState(fileSystem, existingFileId, existingLeaseRecord, NormalizeLeaseState(leaseRequestContext.LeaseState));
-                leaseBreakInProgress = existingLeaseRecord != null && existingLeaseRecord.IsBreaking;
+                // [MS-SMB2] 3.3.5.9.8: a lease key names one file.
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
             }
-
-            Smb2OplockLevel grantedOplockLevel = leaseRequested
-                ? Smb2OplockLevel.Lease
-                : DetermineGrantedCreateOplockLevel(request, isDirectoryRequest, fileSystem, existingFileId);
 
             // [MS-FSA] 2.1.5.1.1, 2.1.5.1.2: creating, overwriting or superseding adds FILE_WRITE_DATA (or DELETE) to
             // the access checked against the file's security, not to the access the client must request. The seam keeps
             // no security descriptors, so those checks pass.
 
-            if (!TryValidateCreateOpenSemantics(fileSystem, existingFileId, fullPath, request.DesiredAccess, request.ShareAccess, out NtStatus openStatus))
+            if (HasDeletePendingAncestor(fileSystem, fullPath))
             {
-                return CreateOperationResult(openStatus, new Smb2CreateResponse());
+                return CreateOperationResult(NtStatus.DeletePending, new Smb2CreateResponse());
             }
 
             NtStatus semanticStatus = ValidateCreateAgainstExistingFile(request, isDirectoryRequest, isShareRootOpenRequest, exists, existing, deleteOnClose);
 
             if (semanticStatus != NtStatus.Success)
             {
-                return CreateOperationResult(semanticStatus, new Smb2CreateResponse());
+                if (semanticStatus == NtStatus.ObjectNameNotFound || semanticStatus == NtStatus.ObjectNameCollision || !existingFileId.HasValue)
+                {
+                    return CreateOperationResult(semanticStatus, new Smb2CreateResponse());
+                }
+
+                // A delete-pending file fails every open with STATUS_DELETE_PENDING before the attribute checks.
+                OpenCifsSharedFileState existingState = await _SharedState.GetFileStateAsync(OpenCifsServerSharedState.GetFileKey(fileSystem, existingFileId.Value), cancellationToken).ConfigureAwait(false);
+                return CreateOperationResult(existingState.IsDeletePending ? NtStatus.DeletePending : semanticStatus, new Smb2CreateResponse());
             }
 
-            OpenCifsFileSystemCreateRequest fileSystemRequest = new OpenCifsFileSystemCreateRequest
-            {
-                Path = relativePath,
-                Disposition = request.CreateDisposition,
-                CreateOptions = request.CreateOptions,
-                IsDirectory = isDirectoryRequest,
-                DesiredAccess = request.DesiredAccess,
-                ShareAccess = request.ShareAccess,
-                FileAttributes = NormalizeCreateFileAttributes(request.FileAttributes, isDirectoryRequest, existing),
-                AllocationSize = 0
-            };
-            OpenCifsFileSystemCreateResult createResult;
-
-            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(isDirectoryRequest ? OpenCifsServerTelemetry.StorageCreateDirectory : OpenCifsServerTelemetry.StorageOpen))
-            {
-                try
-                {
-                    createResult = await fileSystem.CreateAsync(callerContext, fileSystemRequest, cancellationToken).ConfigureAwait(false);
-                    storage.Succeed();
-                }
-                catch (Exception exception) when (IsStorageException(exception))
-                {
-                    storage.Fail(exception);
-                    return CreateOperationResult(MapStorageException(exception), new Smb2CreateResponse());
-                }
-            }
-
-            if (createResult.Status != NtStatus.Success || createResult.Handle == null || createResult.Information == null)
-            {
-                return CreateOperationResult(createResult.Status == NtStatus.Success ? NtStatus.InternalError : createResult.Status, new Smb2CreateResponse());
-            }
-
-            Smb2CreateAction createAction = createResult.CreateAction;
-            OpenCifsFileInformation information = createResult.Information;
-
-            if (requestedAllocationSize > 0 && !information.IsDirectory && createAction != Smb2CreateAction.Opened)
-            {
-                // [MS-FSA] 2.1.5.1.1, 2.1.5.1.2.1: the new or overwritten file starts with the requested allocation.
-                try
-                {
-                    await fileSystem.SetAllocationSizeAsync(callerContext, createResult.Handle, requestedAllocationSize, cancellationToken).ConfigureAwait(false);
-                    information = await fileSystem.GetInformationAsync(callerContext, createResult.Handle, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception) when (IsStorageException(exception))
-                {
-                    await fileSystem.CloseAsync(callerContext, createResult.Handle, cancellationToken).ConfigureAwait(false);
-                    return CreateOperationResult(MapStorageException(exception), new Smb2CreateResponse());
-                }
-            }
-            bool appliedCreateFileAttributes = !isDirectoryRequest && createAction != Smb2CreateAction.Opened;
-            bool durableHandleGranted = durableHandleRequested &&
-                !isDirectoryRequest &&
-                (grantedOplockLevel == Smb2OplockLevel.Batch ||
-                 (leaseRequested && leaseRequestContext != null && LeaseStateSupportsDurableReconnect(leaseRequestContext.LeaseState)));
-            bool durableHandleV2Granted = durableHandleGranted && durableHandleRequestV2Context != null;
-            uint grantedDurableTimeoutMs = durableHandleGranted
-                ? GetGrantedDurableHandleTimeoutMs(durableHandleRequestV2Context?.Timeout ?? 0)
-                : 0;
             ulong fileId = _SharedState.AllocateFileId();
-            OpenState openState = new OpenState();
-            openState.Bind(fileId, fileId, request.Name.Length == 0 ? "\\" : request.Name);
-            openState.SetOplockLevel(grantedOplockLevel);
-            openState.SetDurable(
-                durableHandleGranted,
-                durableHandleV2Granted,
-                durableHandleRequestV2Context?.CreateGuid ?? Guid.Empty,
-                grantedDurableTimeoutMs,
-                isPersistent: false);
-            OpenCifsServerLeaseRecord? attachedLeaseRecord = null;
-
-            if (leaseRequested && leaseRequestContext != null)
-            {
-                attachedLeaseRecord = existingLeaseRecord ?? _SharedState.GetOrAddLeaseRecord(_NegotiatedClientGuid, leaseRequestContext.LeaseKey, fullPath);
-                attachedLeaseRecord.FullPath = fullPath;
-                attachedLeaseRecord.LeaseState = grantedLeaseState;
-
-                if (!leaseBreakInProgress)
-                {
-                    attachedLeaseRecord.PendingBreakLeaseState = grantedLeaseState;
-                }
-
-                attachedLeaseRecord.OpenCount++;
-                openState.SetLease(attachedLeaseRecord.LeaseKey, grantedLeaseState);
-            }
-
+            OpenCifsServerLeaseRecord? attachedLeaseRecord = leaseRequested && leaseRequestContext != null
+                ? _SharedState.AttachLeaseOpen(_NegotiatedClientGuid, leaseRequestContext.LeaseKey, fullPath)
+                : null;
             ServerOpenRecord openRecord = new ServerOpenRecord
             {
                 OwnerHost = this,
@@ -441,9 +362,8 @@ namespace OpenCIFS.Server
                 TreeId = treeId,
                 ShareName = treeRecord.ShareName,
                 FileSystem = fileSystem,
-                Handle = createResult.Handle,
                 CallerContext = callerContext,
-                FileId = information.FileId,
+                FileId = existingFileId ?? 0,
                 RelativePath = relativePath,
                 FullPath = fullPath,
                 DesiredAccess = request.DesiredAccess,
@@ -455,127 +375,315 @@ namespace OpenCIFS.Server
                 CanWriteData = canWriteData,
                 CanDelete = canDelete,
                 IsDirectory = isDirectoryRequest,
-                GrantedOplockLevel = grantedOplockLevel,
-                PendingOplockBreakLevel = grantedOplockLevel,
+                GrantedOplockLevel = leaseRequested ? Smb2OplockLevel.Lease : Smb2OplockLevel.None,
+                PendingOplockBreakLevel = leaseRequested ? Smb2OplockLevel.Lease : Smb2OplockLevel.None,
                 LeaseRecord = attachedLeaseRecord,
-                State = openState
+                SharedOpenId = CreateSharedOpenId(fileId)
             };
-            sessionRecord.Opens[fileId] = openRecord;
+            Smb2LeaseState requestedLeaseState = leaseRequestContext != null ? NormalizeLeaseState(leaseRequestContext.LeaseState) : Smb2LeaseState.None;
+            bool registered = false;
+            IOpenCifsFileHandle? createdHandle = null;
 
-            if (attachedLeaseRecord != null)
+            try
             {
-                UpdateLeaseStateForTrackedOpens(attachedLeaseRecord);
-            }
+                // Breaks may reach this open before the CREATE response leaves; they lower its grant instead
+                // (IsFinalized).
+                RegisterLocalOpen(openRecord);
 
-            if (deleteOnClose)
-            {
-                // [MS-FSA] 2.1.5.1.2.1: the checks a delete would make are applied now; the file becomes delete-pending
-                // when this open is closed ([MS-FSA] 2.1.5.4), so other opens succeed until then.
-                NtStatus deleteStatus = await CheckCanDeleteAsync(openRecord, cancellationToken).ConfigureAwait(false);
-
-                if (deleteStatus != NtStatus.Success)
+                if (existingFileId.HasValue)
                 {
-                    await CloseOpenRecordAsync(sessionRecord, fileId, cancellationToken).ConfigureAwait(false);
-                    return CreateOperationResult(deleteStatus, new Smb2CreateResponse());
-                }
+                    NtStatus reserveStatus = await ReserveSharedOpenAsync(
+                        openRecord,
+                        OpenCifsServerSharedState.GetFileKey(fileSystem, existingFileId.Value),
+                        request.CreateDisposition,
+                        request.RequestedOplockLevel,
+                        requestedLeaseState,
+                        allowBreaks: true,
+                        cancellationToken).ConfigureAwait(false);
 
-                openRecord.DeleteOnClose = true;
-            }
-
-            FileMetadata metadata = ToFileMetadata(information);
-            List<Smb2CreateContext> responseCreateContexts = new List<Smb2CreateContext>();
-
-            if (durableHandleGranted)
-            {
-                responseCreateContexts.Add(durableHandleV2Granted
-                    ? new Smb2DurableHandleResponseV2Context
+                    if (reserveStatus != NtStatus.Success)
                     {
-                        Timeout = grantedDurableTimeoutMs,
-                        Flags = Smb2DurableHandleFlags.None
-                    }.ToCreateContext()
-                    : Smb2DurableHandleResponseContext.Create());
-            }
-
-            if (maximalAccessRequested)
-            {
-                responseCreateContexts.Add(CreateMaximalAccessResponseContext(metadata.FileAttributes, information.IsDirectory));
-            }
-
-            if (diskIdRequested)
-            {
-                // [MS-SMB2] 2.2.14.2.9, 3.3.5.9.9: DiskFileId carries the stable file ID; VolumeId is the volume serial
-                // number the file system reports.
-                // The open already exists, so a volume that cannot be queried leaves VolumeId zero instead of failing it.
-                byte[] diskId = new byte[32];
-                BitConverter.TryWriteBytes(diskId.AsSpan(0, 8), information.FileId);
-
-                try
-                {
-                    OpenCifsFileSystemVolumeInformation volume = await fileSystem.GetVolumeInformationAsync(callerContext, cancellationToken).ConfigureAwait(false);
-                    BitConverter.TryWriteBytes(diskId.AsSpan(16, 4), volume.VolumeSerialNumber);
+                        return CreateOperationResult(reserveStatus, new Smb2CreateResponse());
+                    }
                 }
-                catch (Exception exception) when (IsStorageException(exception))
+
+                OpenCifsFileSystemCreateRequest fileSystemRequest = new OpenCifsFileSystemCreateRequest
                 {
+                    Path = relativePath,
+                    Disposition = request.CreateDisposition,
+                    CreateOptions = request.CreateOptions,
+                    IsDirectory = isDirectoryRequest,
+                    DesiredAccess = request.DesiredAccess,
+                    ShareAccess = request.ShareAccess,
+                    FileAttributes = NormalizeCreateFileAttributes(request.FileAttributes, isDirectoryRequest, existing),
+                    AllocationSize = 0
+                };
+                OpenCifsFileSystemCreateResult createResult;
+
+                using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(isDirectoryRequest ? OpenCifsServerTelemetry.StorageCreateDirectory : OpenCifsServerTelemetry.StorageOpen))
+                {
+                    try
+                    {
+                        createResult = await fileSystem.CreateAsync(callerContext, fileSystemRequest, cancellationToken).ConfigureAwait(false);
+                        storage.Succeed();
+                    }
+                    catch (Exception exception) when (IsStorageException(exception))
+                    {
+                        storage.Fail(exception);
+                        return CreateOperationResult(MapStorageException(exception), new Smb2CreateResponse());
+                    }
                 }
-                responseCreateContexts.Add(new Smb2CreateContext
+
+                if (createResult.Status != NtStatus.Success || createResult.Handle == null || createResult.Information == null)
                 {
-                    Name = new byte[] { (byte)'Q', (byte)'F', (byte)'i', (byte)'d' },
-                    Data = diskId
-                });
-            }
+                    return CreateOperationResult(createResult.Status == NtStatus.Success ? NtStatus.InternalError : createResult.Status, new Smb2CreateResponse());
+                }
 
-            if (attachedLeaseRecord != null)
-            {
-                responseCreateContexts.Add(new Smb2CreateResponseLeaseContext
+                createdHandle = createResult.Handle;
+                Smb2CreateAction createAction = createResult.CreateAction;
+                OpenCifsFileInformation information = createResult.Information;
+
+                if (openRecord.FileKey == null || openRecord.FileId != information.FileId)
                 {
-                    LeaseKey = attachedLeaseRecord.LeaseKey,
-                    LeaseState = attachedLeaseRecord.LeaseState,
-                    LeaseFlags = leaseBreakInProgress ? Smb2LeaseFlags.BreakInProgress : Smb2LeaseFlags.None
-                }.ToCreateContext());
+                    // A new file, or one another client replaced meanwhile: record the open under the file it got.
+                    if (openRecord.FileKey != null)
+                    {
+                        await RemoveSharedOpenAsync(openRecord.SharedOpenId, openRecord.FileKey, deleteOnClose: false).ConfigureAwait(false);
+                        openRecord.FileKey = null;
+                        RegisterLocalOpen(openRecord);
+                    }
+
+                    openRecord.FileId = information.FileId;
+                    NtStatus reserveStatus = await ReserveSharedOpenAsync(
+                        openRecord,
+                        OpenCifsServerSharedState.GetFileKey(fileSystem, information.FileId),
+                        request.CreateDisposition,
+                        request.RequestedOplockLevel,
+                        requestedLeaseState,
+                        allowBreaks: createAction == Smb2CreateAction.Opened,
+                        cancellationToken).ConfigureAwait(false);
+
+                    if (reserveStatus != NtStatus.Success)
+                    {
+                        return CreateOperationResult(reserveStatus, new Smb2CreateResponse());
+                    }
+                }
+
+                if (requestedAllocationSize > 0 && !information.IsDirectory && createAction != Smb2CreateAction.Opened)
+                {
+                    // [MS-FSA] 2.1.5.1.1, 2.1.5.1.2.1: the new or overwritten file starts with the requested allocation.
+                    try
+                    {
+                        await fileSystem.SetAllocationSizeAsync(callerContext, createResult.Handle, requestedAllocationSize, cancellationToken).ConfigureAwait(false);
+                        information = await fileSystem.GetInformationAsync(callerContext, createResult.Handle, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (IsStorageException(exception))
+                    {
+                        return CreateOperationResult(MapStorageException(exception), new Smb2CreateResponse());
+                    }
+                }
+
+                bool appliedCreateFileAttributes = !isDirectoryRequest && createAction != Smb2CreateAction.Opened;
+                Smb2OplockLevel grantedOplockLevel;
+                Smb2LeaseState grantedLeaseState = Smb2LeaseState.None;
+                bool leaseBreakInProgress = false;
+
+                if (attachedLeaseRecord != null)
+                {
+                    lock (attachedLeaseRecord)
+                    {
+                        grantedLeaseState = attachedLeaseRecord.LeaseState;
+                        leaseBreakInProgress = attachedLeaseRecord.IsBreaking;
+                    }
+                }
+
+                lock (openRecord.CachingSync)
+                {
+                    grantedOplockLevel = openRecord.GrantedOplockLevel;
+                }
+
+                bool durableHandleGranted = durableHandleRequested &&
+                    !isDirectoryRequest &&
+                    (grantedOplockLevel == Smb2OplockLevel.Batch ||
+                     (attachedLeaseRecord != null && LeaseStateSupportsDurableReconnect(grantedLeaseState)));
+                bool durableHandleV2Granted = durableHandleGranted && durableHandleRequestV2Context != null;
+                uint grantedDurableTimeoutMs = durableHandleGranted
+                    ? GetGrantedDurableHandleTimeoutMs(durableHandleRequestV2Context?.Timeout ?? 0)
+                    : 0;
+                OpenState openState = new OpenState();
+                openState.Bind(fileId, fileId, request.Name.Length == 0 ? "\\" : request.Name);
+                openState.SetOplockLevel(grantedOplockLevel);
+                openState.SetDurable(
+                    durableHandleGranted,
+                    durableHandleV2Granted,
+                    durableHandleRequestV2Context?.CreateGuid ?? Guid.Empty,
+                    grantedDurableTimeoutMs,
+                    isPersistent: false);
+
+                if (attachedLeaseRecord != null)
+                {
+                    openState.SetLease(attachedLeaseRecord.LeaseKey, grantedLeaseState);
+                }
+
+                openRecord.Handle = createResult.Handle;
+                openRecord.State = openState;
+                sessionRecord.Opens[fileId] = openRecord;
+                registered = true;
+
+                if (attachedLeaseRecord != null)
+                {
+                    UpdateLeaseStateForTrackedOpens(attachedLeaseRecord);
+                }
+
+                if (deleteOnClose)
+                {
+                    // [MS-FSA] 2.1.5.1.2.1: the checks a delete would make are applied now; the file becomes delete-pending
+                    // when this open is closed ([MS-FSA] 2.1.5.4), so other opens succeed until then.
+                    NtStatus deleteStatus = await CheckCanDeleteAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+                    if (deleteStatus != NtStatus.Success)
+                    {
+                        await CloseOpenRecordAsync(sessionRecord, fileId, cancellationToken).ConfigureAwait(false);
+                        return CreateOperationResult(deleteStatus, new Smb2CreateResponse());
+                    }
+
+                    openRecord.DeleteOnClose = true;
+                }
+
+                FileMetadata metadata = ToFileMetadata(information);
+                List<Smb2CreateContext> responseCreateContexts = new List<Smb2CreateContext>();
+
+                if (durableHandleGranted)
+                {
+                    responseCreateContexts.Add(durableHandleV2Granted
+                        ? new Smb2DurableHandleResponseV2Context
+                        {
+                            Timeout = grantedDurableTimeoutMs,
+                            Flags = Smb2DurableHandleFlags.None
+                        }.ToCreateContext()
+                        : Smb2DurableHandleResponseContext.Create());
+                }
+
+                if (maximalAccessRequested)
+                {
+                    responseCreateContexts.Add(CreateMaximalAccessResponseContext(metadata.FileAttributes, information.IsDirectory));
+                }
+
+                if (diskIdRequested)
+                {
+                    // [MS-SMB2] 2.2.14.2.9, 3.3.5.9.9: DiskFileId carries the stable file ID; VolumeId is the volume serial
+                    // number the file system reports.
+                    // The open already exists, so a volume that cannot be queried leaves VolumeId zero instead of failing it.
+                    byte[] diskId = new byte[32];
+                    BitConverter.TryWriteBytes(diskId.AsSpan(0, 8), information.FileId);
+
+                    try
+                    {
+                        OpenCifsFileSystemVolumeInformation volume = await fileSystem.GetVolumeInformationAsync(callerContext, cancellationToken).ConfigureAwait(false);
+                        BitConverter.TryWriteBytes(diskId.AsSpan(16, 4), volume.VolumeSerialNumber);
+                    }
+                    catch (Exception exception) when (IsStorageException(exception))
+                    {
+                    }
+                    responseCreateContexts.Add(new Smb2CreateContext
+                    {
+                        Name = new byte[] { (byte)'Q', (byte)'F', (byte)'i', (byte)'d' },
+                        Data = diskId
+                    });
+                }
+
+                // From here on the client knows the grant: later breaks are sent as notifications.
+                lock (openRecord.CachingSync)
+                {
+                    grantedOplockLevel = openRecord.GrantedOplockLevel;
+                    openRecord.IsFinalized = true;
+                }
+
+                if (attachedLeaseRecord != null)
+                {
+                    lock (attachedLeaseRecord)
+                    {
+                        grantedLeaseState = attachedLeaseRecord.LeaseState;
+                        leaseBreakInProgress = attachedLeaseRecord.IsBreaking;
+                        attachedLeaseRecord.IsGranted = true;
+                    }
+
+                    openRecord.State.SetLease(attachedLeaseRecord.LeaseKey, grantedLeaseState);
+                    responseCreateContexts.Add(new Smb2CreateResponseLeaseContext
+                    {
+                        LeaseKey = attachedLeaseRecord.LeaseKey,
+                        LeaseState = grantedLeaseState,
+                        LeaseFlags = leaseBreakInProgress ? Smb2LeaseFlags.BreakInProgress : Smb2LeaseFlags.None
+                    }.ToCreateContext());
+                }
+
+                openRecord.State.SetOplockLevel(grantedOplockLevel);
+                Smb2CreateResponse response = new Smb2CreateResponse
+                {
+                    OplockLevel = grantedOplockLevel,
+                    Flags = 0,
+                    CreateAction = createAction,
+                    CreationTime = metadata.CreationTime,
+                    LastAccessTime = metadata.LastAccessTime,
+                    LastWriteTime = metadata.LastWriteTime,
+                    ChangeTime = metadata.ChangeTime,
+                    AllocationSize = metadata.AllocationSize,
+                    EndOfFile = metadata.EndOfFile,
+                    FileAttributes = metadata.FileAttributes,
+                    PersistentFileId = fileId,
+                    VolatileFileId = fileId,
+                    CreateContexts = responseCreateContexts.Count == 0
+                        ? Array.Empty<byte>()
+                        : Smb2CreateContextCodec.Encode(responseCreateContexts)
+                };
+
+                Smb2CreateResponseValidator.Validate(response);
+
+                if (createAction == Smb2CreateAction.Created)
+                {
+                    PublishNameChangeNotification(fullPath, isDirectoryRequest, FileNotifyAction.Added);
+                }
+                else if (createAction == Smb2CreateAction.Overwritten || createAction == Smb2CreateAction.Superseded)
+                {
+                    PublishModifiedNotification(
+                        fullPath,
+                        FileNotifyChangeFilter.Size |
+                        FileNotifyChangeFilter.LastWrite |
+                        FileNotifyChangeFilter.Creation |
+                        (appliedCreateFileAttributes ? FileNotifyChangeFilter.Attributes : FileNotifyChangeFilter.None));
+                }
+
+                return CreateOperationResult(NtStatus.Success, response);
             }
-
-            Smb2CreateResponse response = new Smb2CreateResponse
+            finally
             {
-                OplockLevel = grantedOplockLevel,
-                Flags = 0,
-                CreateAction = createAction,
-                CreationTime = metadata.CreationTime,
-                LastAccessTime = metadata.LastAccessTime,
-                LastWriteTime = metadata.LastWriteTime,
-                ChangeTime = metadata.ChangeTime,
-                AllocationSize = metadata.AllocationSize,
-                EndOfFile = metadata.EndOfFile,
-                FileAttributes = metadata.FileAttributes,
-                PersistentFileId = fileId,
-                VolatileFileId = fileId,
-                CreateContexts = responseCreateContexts.Count == 0
-                    ? Array.Empty<byte>()
-                    : Smb2CreateContextCodec.Encode(responseCreateContexts)
-            };
+                if (!registered)
+                {
+                    lock (openRecord.CachingSync)
+                    {
+                        openRecord.IsClosed = true;
+                    }
 
-            Smb2CreateResponseValidator.Validate(response);
+                    await RemoveSharedOpenAsync(openRecord.SharedOpenId, openRecord.FileKey, deleteOnClose: false).ConfigureAwait(false);
 
-            if (createAction == Smb2CreateAction.Created)
-            {
-                PublishNameChangeNotification(fullPath, isDirectoryRequest, FileNotifyAction.Added);
+                    if (attachedLeaseRecord != null)
+                    {
+                        _SharedState.DetachLeaseOpen(attachedLeaseRecord);
+                    }
+
+                    if (createdHandle != null)
+                    {
+                        try
+                        {
+                            await fileSystem.CloseAsync(callerContext, createdHandle, CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (Exception exception) when (IsStorageException(exception))
+                        {
+                            WriteDiagnostic("Closing a file-system handle failed: " + exception.Message);
+                        }
+                    }
+                }
             }
-            else if (createAction == Smb2CreateAction.Overwritten || createAction == Smb2CreateAction.Superseded)
-            {
-                PublishModifiedNotification(
-                    fullPath,
-                    FileNotifyChangeFilter.Size |
-                    FileNotifyChangeFilter.LastWrite |
-                    FileNotifyChangeFilter.Creation |
-                    (appliedCreateFileAttributes ? FileNotifyChangeFilter.Attributes : FileNotifyChangeFilter.None));
-            }
-
-            if (!isDirectoryRequest)
-            {
-                QueueOplockBreakNotificationsForConflictingOpens(openRecord);
-                QueueLeaseBreakNotificationsForConflictingOpens(openRecord);
-            }
-
-            return CreateOperationResult(NtStatus.Success, response);
         }
 
         private static bool TryResolveSharePath(string name, IOpenCifsFileSystem fileSystem, out string relativePath, out bool hasTrailingSeparator, out NtStatus status)
@@ -843,17 +951,19 @@ namespace OpenCIFS.Server
                     durableOpenRecord.IsPersistent);
                 bool leaseBreakInProgress = attachedLeaseRecord != null && attachedLeaseRecord.IsBreaking;
 
+                Smb2LeaseState reconnectedLeaseState = Smb2LeaseState.None;
+
                 if (attachedLeaseRecord != null)
                 {
-                    attachedLeaseRecord.FullPath = fullPath;
-                    attachedLeaseRecord.LeaseState = DetermineGrantedCreateLeaseState(durableOpenRecord.FileSystem, durableOpenRecord.FileId, attachedLeaseRecord, attachedLeaseRecord.LeaseState);
-
-                    if (!leaseBreakInProgress)
+                    lock (attachedLeaseRecord)
                     {
-                        attachedLeaseRecord.PendingBreakLeaseState = attachedLeaseRecord.LeaseState;
+                        attachedLeaseRecord.FullPath = fullPath;
+                        reconnectedLeaseState = attachedLeaseRecord.LeaseState;
+                        leaseBreakInProgress = attachedLeaseRecord.IsBreaking;
+                        attachedLeaseRecord.IsGranted = true;
                     }
 
-                    openState.SetLease(attachedLeaseRecord.LeaseKey, attachedLeaseRecord.LeaseState);
+                    openState.SetLease(attachedLeaseRecord.LeaseKey, reconnectedLeaseState);
                 }
 
                 ServerOpenRecord openRecord = new ServerOpenRecord
@@ -882,21 +992,34 @@ namespace OpenCIFS.Server
                     State = openState,
                     SuppressAccessTimeUpdates = durableOpenRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = durableOpenRecord.SuppressModificationTimeUpdates,
-                    SuppressChangeTimeUpdates = durableOpenRecord.SuppressChangeTimeUpdates
+                    SuppressChangeTimeUpdates = durableOpenRecord.SuppressChangeTimeUpdates,
+                    SharedOpenId = durableOpenRecord.SharedOpenId,
+                    FileKey = durableOpenRecord.FileKey,
+                    IsFinalized = true
                 };
 
-                for (int index = 0; index < durableOpenRecord.Locks.Count; index++)
+                // The open keeps its store identifier, so its share mode and byte-range locks carry over
+                // ([MS-SMB2] 3.3.5.9.7); only the detached mark goes.
+                if (durableOpenRecord.FileKey != null)
                 {
-                    OpenCifsServerDetachedByteRangeLock detachedLock = durableOpenRecord.Locks[index];
-                    openRecord.Locks.Add(new ServerByteRangeLock
+                    bool stillRecorded = false;
+                    await _SharedState.UpdateFileStateAsync(
+                        durableOpenRecord.FileKey,
+                        state =>
+                        {
+                            OpenCifsSharedOpen? entry = state.FindOpen(durableOpenRecord.SharedOpenId);
+                            stillRecorded = entry != null;
+                            return entry == null ? null : state.WithOpen(entry.WithDetached(false));
+                        },
+                        cancellationToken).ConfigureAwait(false);
+
+                    if (!stillRecorded)
                     {
-                        OwnerVolatileFileId = newVolatileFileId,
-                        Offset = detachedLock.Offset,
-                        Length = detachedLock.Length,
-                        IsShared = detachedLock.IsShared
-                    });
+                        return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
+                    }
                 }
 
+                RegisterLocalOpen(openRecord);
                 durableOpenRecord.Handle = null;
                 sessionRecord.Opens[newVolatileFileId] = openRecord;
 
@@ -922,7 +1045,7 @@ namespace OpenCIFS.Server
                     responseCreateContexts.Add(new Smb2CreateResponseLeaseContext
                     {
                         LeaseKey = attachedLeaseRecord.LeaseKey,
-                        LeaseState = attachedLeaseRecord.LeaseState,
+                        LeaseState = reconnectedLeaseState,
                         LeaseFlags = leaseBreakInProgress ? Smb2LeaseFlags.BreakInProgress : Smb2LeaseFlags.None
                     }.ToCreateContext());
                 }
@@ -1032,68 +1155,6 @@ namespace OpenCIFS.Server
             return CreateOperationResult(NtStatus.Success, response);
         }
 
-        private bool TryValidateCreateOpenSemantics(IOpenCifsFileSystem fileSystem, ulong? fileId, string fullPath, uint desiredAccess, uint shareAccess, out NtStatus status)
-        {
-            if (HasDeletePendingConflict(fileSystem, fileId, fullPath))
-            {
-                status = NtStatus.DeletePending;
-                return false;
-            }
-
-            if (!fileId.HasValue)
-            {
-                status = NtStatus.Success;
-                return true;
-            }
-
-            bool requestRead = CanReadData(desiredAccess) || (desiredAccess & (FileExecute | GenericExecute)) != 0;
-            bool requestWrite = CanWriteData(desiredAccess);
-            bool requestDelete = CanDelete(desiredAccess);
-
-            if (!requestRead && !requestWrite && !requestDelete)
-            {
-                status = NtStatus.Success;
-                return true;
-            }
-
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(fileSystem, fileId.Value);
-
-            // [MS-FSA] 2.1.5.1.2.2: every existing open must share what the new open asks for, and the new open must
-            // share what every existing open holds. Only FILE_READ_DATA, FILE_EXECUTE, FILE_WRITE_DATA,
-            // FILE_APPEND_DATA and DELETE take part; an open holding only attribute or control access never conflicts.
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                ServerOpenRecord openRecord = matchingOpens[index];
-
-                if (IsShareAccessConflict(requestRead, requestWrite, requestDelete, shareAccess, openRecord.ShareAccess, openRecord.CanReadData || (openRecord.DesiredAccess & (FileExecute | GenericExecute)) != 0, openRecord.CanWriteData, openRecord.CanDelete))
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
-
-                if (!IsSameFile(durableOpenRecord.FileSystem, durableOpenRecord.FileId, fileSystem, fileId.Value))
-                {
-                    continue;
-                }
-
-                if (IsShareAccessConflict(requestRead, requestWrite, requestDelete, shareAccess, durableOpenRecord.ShareAccess, durableOpenRecord.CanReadData, durableOpenRecord.CanWriteData, durableOpenRecord.CanDelete))
-                {
-                    status = NtStatus.SharingViolation;
-                    return false;
-                }
-            }
-
-            status = NtStatus.Success;
-            return true;
-        }
-
         private static bool IsShareAccessConflict(
             bool requestRead,
             bool requestWrite,
@@ -1117,131 +1178,12 @@ namespace OpenCIFS.Server
                 (existingDelete && (requestShareAccess & FileShareDelete) == 0);
         }
 
-        private Smb2OplockLevel DetermineGrantedCreateOplockLevel(Smb2CreateRequest request, bool isDirectoryRequest, IOpenCifsFileSystem fileSystem, ulong? fileId)
-        {
-            if (isDirectoryRequest)
-            {
-                return Smb2OplockLevel.None;
-            }
-
-            bool hasOtherOpens = fileId.HasValue && HasOpenRecordsForFile(fileSystem, fileId.Value);
-
-            if (request.RequestedOplockLevel == Smb2OplockLevel.Batch)
-            {
-                return hasOtherOpens ? Smb2OplockLevel.None : Smb2OplockLevel.Batch;
-            }
-
-            if (request.RequestedOplockLevel == Smb2OplockLevel.Exclusive)
-            {
-                return hasOtherOpens ? Smb2OplockLevel.None : Smb2OplockLevel.Exclusive;
-            }
-
-            return Smb2OplockLevel.None;
-        }
-
-        private Smb2LeaseState DetermineGrantedCreateLeaseState(IOpenCifsFileSystem? fileSystem, ulong? fileId, OpenCifsServerLeaseRecord? existingLeaseRecord, Smb2LeaseState requestedLeaseState)
-        {
-            Smb2LeaseState normalizedRequestedState = NormalizeLeaseState(requestedLeaseState);
-
-            if (existingLeaseRecord != null)
-            {
-                if (existingLeaseRecord.IsBreaking)
-                {
-                    return existingLeaseRecord.LeaseState;
-                }
-
-                if (HasConflictingOpenForLease(fileSystem, fileId, existingLeaseRecord))
-                {
-                    return Smb2LeaseState.None;
-                }
-
-                return normalizedRequestedState == Smb2LeaseState.None
-                    ? existingLeaseRecord.LeaseState
-                    : normalizedRequestedState;
-            }
-
-            return HasConflictingOpenForLease(fileSystem, fileId, excludedLeaseRecord: null)
-                ? Smb2LeaseState.None
-                : normalizedRequestedState;
-        }
-
-        private bool HasConflictingOpenForLease(IOpenCifsFileSystem? fileSystem, ulong? fileId, OpenCifsServerLeaseRecord? excludedLeaseRecord)
-        {
-            if (fileSystem == null || !fileId.HasValue)
-            {
-                return false;
-            }
-
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(fileSystem, fileId.Value);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                if (excludedLeaseRecord != null && ReferenceEquals(matchingOpens[index].LeaseRecord, excludedLeaseRecord))
-                {
-                    continue;
-                }
-
-                return true;
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                if (IsSameFile(detachedDurableOpens[index].FileSystem, detachedDurableOpens[index].FileId, fileSystem, fileId.Value))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private void QueueOplockBreakNotificationsForConflictingOpens(ServerOpenRecord excludedOpenRecord)
-        {
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(excludedOpenRecord.FileSystem!, excludedOpenRecord.FileId);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                ServerOpenRecord openRecord = matchingOpens[index];
-
-                if (ReferenceEquals(openRecord, excludedOpenRecord) ||
-                    openRecord.IsDirectory ||
-                    (openRecord.GrantedOplockLevel != Smb2OplockLevel.Exclusive && openRecord.GrantedOplockLevel != Smb2OplockLevel.Batch) ||
-                    openRecord.IsOplockBreakInProgress)
-                {
-                    continue;
-                }
-
-                QueueOplockBreakNotification(openRecord, Smb2OplockLevel.None);
-            }
-        }
-
-        private void QueueLeaseBreakNotificationsForConflictingOpens(ServerOpenRecord excludedOpenRecord)
-        {
-            HashSet<OpenCifsServerLeaseRecord> dispatchedLeases = new HashSet<OpenCifsServerLeaseRecord>();
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(excludedOpenRecord.FileSystem!, excludedOpenRecord.FileId);
-
-            for (int index = 0; index < matchingOpens.Count; index++)
-            {
-                ServerOpenRecord openRecord = matchingOpens[index];
-                OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
-
-                if (leaseRecord == null ||
-                    ReferenceEquals(openRecord, excludedOpenRecord) ||
-                    ReferenceEquals(leaseRecord, excludedOpenRecord.LeaseRecord) ||
-                    leaseRecord.LeaseState == Smb2LeaseState.None ||
-                    leaseRecord.IsBreaking ||
-                    !dispatchedLeases.Add(leaseRecord))
-                {
-                    continue;
-                }
-
-                QueueLeaseBreakNotification(openRecord, leaseRecord, Smb2LeaseState.None);
-            }
-        }
-
-        private bool HasDeletePendingConflict(IOpenCifsFileSystem fileSystem, ulong? fileId, string fullPath)
+        /// <summary>
+        /// Whether a directory above <paramref name="fullPath" /> is delete-pending on this instance ([MS-FSA] 2.1.5.1:
+        /// a file cannot be opened below a directory that is being deleted). Path-based state is instance-local; see
+        /// docs/clustering.md.
+        /// </summary>
+        private bool HasDeletePendingAncestor(IOpenCifsFileSystem fileSystem, string fullPath)
         {
             StringComparison comparison = GetPathComparison(fileSystem);
 
@@ -1251,33 +1193,14 @@ namespace OpenCIFS.Server
                 {
                     foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
                     {
-                        if (!openRecord.State.IsDeletePending || !ReferenceEquals(openRecord.FileSystem, fileSystem))
-                        {
-                            continue;
-                        }
-
-                        if (fileId.HasValue && openRecord.FileId == fileId.Value)
-                        {
-                            return true;
-                        }
-
-                        if (openRecord.IsDirectory && OpenCifsServerPathUtilities.IsDescendantOf(fullPath, openRecord.FullPath, comparison))
+                        if (openRecord.IsDirectory &&
+                            openRecord.State.IsDeletePending &&
+                            ReferenceEquals(openRecord.FileSystem, fileSystem) &&
+                            OpenCifsServerPathUtilities.IsDescendantOf(fullPath, openRecord.FullPath, comparison))
                         {
                             return true;
                         }
                     }
-                }
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
-
-                if (durableOpenRecord.IsDeletePending && fileId.HasValue && IsSameFile(durableOpenRecord.FileSystem, durableOpenRecord.FileId, fileSystem, fileId.Value))
-                {
-                    return true;
                 }
             }
 
@@ -1303,26 +1226,6 @@ namespace OpenCIFS.Server
             }
 
             return matchingOpens;
-        }
-
-        private bool HasOpenRecordsForFile(IOpenCifsFileSystem fileSystem, ulong fileId)
-        {
-            if (GetOpenRecordsForFile(fileSystem, fileId).Count != 0)
-            {
-                return true;
-            }
-
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                if (IsSameFile(detachedDurableOpens[index].FileSystem, detachedDurableOpens[index].FileId, fileSystem, fileId))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private static bool IsCreateContextName(Smb2CreateContext createContext, string name)

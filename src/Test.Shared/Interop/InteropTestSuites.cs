@@ -1757,11 +1757,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     desiredAccess: 0x80000000U,
                                     shareAccess: 0x00000007U,
                                     createDisposition: Smb2CreateDisposition.Open);
-                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = server.HandleCreate(actorSessionId, actorTreeId, secondOpenRequest);
-                                OpenState actorOpen = actorClient.ApplyCreateResult(actorTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
-                                TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second loopback open not to receive an oplock grant.");
-
-                                TestAssertions.True(server.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? notificationResponse) && notificationResponse != null, "Expected the conflicting second open to queue an oplock-break notification.");
+                                // The conflicting open waits for the break acknowledgment, so it runs on another thread.
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> secondOpenTask = server.HandleCreateAsync(actorSessionId, actorTreeId, secondOpenRequest);
+                                OpenCifsServerAsyncResponse? notificationResponse = server.WaitForQueuedAsyncResponse();
                                 Smb2CompoundPacket notificationPacket = new Smb2CompoundPacket(new[]
                                 {
                                     new Smb2CompoundPacketEntry(notificationResponse!.Header, notificationResponse.Payload)
@@ -1774,7 +1772,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     watcherClient.ApplyOplockBreakNotification(watcherTreeId, notification);
                                 TestAssertions.Equal(watcherOpen.PersistentFileId, appliedOpenState.PersistentFileId, "Expected the loopback oplock-break notification to target the original open.");
                                 TestAssertions.Equal(Smb2OplockLevel.Exclusive, previousOplockLevel, "Expected the loopback oplock-break flow to preserve the previous exclusive oplock.");
-                                TestAssertions.Equal(Smb2OplockLevel.None, newOplockLevel, "Expected the loopback oplock-break flow to lower the oplock to none.");
+                                TestAssertions.Equal(Smb2OplockLevel.LevelII, newOplockLevel, "Expected an exclusive oplock to break to level II for a read open ([MS-FSA] 2.1.5.18.2).");
                                 TestAssertions.True(requiresAcknowledgment, "Expected exclusive loopback oplock breaks to require acknowledgment.");
 
                                 Smb2OplockBreakAcknowledgment acknowledgment = watcherClient.CreateOplockBreakAcknowledgmentRequest(
@@ -1800,6 +1798,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     parsedAcknowledgmentResponsePacket.Entries[0].Header.Status,
                                     Smb2OplockBreakResponse.ReadFrom(parsedAcknowledgmentResponsePacket.Entries[0].Payload));
                                 TestAssertions.Equal(Smb2OplockLevel.None, watcherOpen.OplockLevel, "Expected the loopback oplock-break acknowledgment to preserve the lowered oplock state.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = secondOpenTask.GetAwaiter().GetResult();
+                                OpenState actorOpen = actorClient.ApplyCreateResult(actorTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
+                                TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second loopback open not to receive an oplock grant.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> actorCloseResult = server.HandleClose(
                                     actorSessionId,
@@ -1873,7 +1874,8 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     requestedOplockLevel: Smb2OplockLevel.Exclusive);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = server.HandleCreate(secondSessionId, secondTreeId, secondOpenRequest);
                                 OpenState secondOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
-                                TestAssertions.Equal(Smb2OplockLevel.None, secondOpen.OplockLevel, "Expected the second loopback open not to receive an exclusive oplock while the file already has an open.");
+                                // [MS-SMB2] 3.3.5.9: an exclusive oplock that is not granted falls back to level II.
+                                TestAssertions.Equal(Smb2OplockLevel.LevelII, secondOpen.OplockLevel, "Expected the second loopback open to receive level II instead of an exclusive oplock while the file already has an open.");
                                 TestAssertions.False(server.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? _), "Expected loopback oplock coverage not to queue an unsolicited break when no oplock was granted.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> secondCloseResult = server.HandleClose(
@@ -1969,11 +1971,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     desiredAccess: 0x80000000U,
                                     shareAccess: 0x00000007U,
                                     createDisposition: Smb2CreateDisposition.Open);
-                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = server.HandleCreate(actorSessionId, actorTreeId, secondOpenRequest);
-                                OpenState actorOpen = actorClient.ApplyCreateResult(actorTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
-                                TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second loopback open not to receive a lease grant.");
-
-                                TestAssertions.True(server.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? notificationResponse) && notificationResponse != null, "Expected the conflicting second open to queue a lease-break notification.");
+                                // The conflicting open waits for the break acknowledgment, so it runs on another thread.
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> secondOpenTask = server.HandleCreateAsync(actorSessionId, actorTreeId, secondOpenRequest);
+                                OpenCifsServerAsyncResponse? notificationResponse = server.WaitForQueuedAsyncResponse();
                                 Smb2CompoundPacket notificationPacket = new Smb2CompoundPacket(new[]
                                 {
                                     new Smb2CompoundPacketEntry(notificationResponse!.Header, notificationResponse.Payload)
@@ -1986,7 +1986,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     watcherClient.ApplyLeaseBreakNotification(watcherTreeId, notification);
                                 TestAssertions.Equal(watcherOpen.PersistentFileId, appliedOpenState.PersistentFileId, "Expected the loopback lease-break notification to target the original open.");
                                 TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching, previousLeaseState, "Expected the loopback lease-break flow to preserve the previous read-write-handle lease.");
-                                TestAssertions.Equal(Smb2LeaseState.None, newLeaseState, "Expected the loopback lease-break flow to lower the lease state to none.");
+                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, newLeaseState, "Expected a read open to break write caching only ([MS-FSA] 2.1.4.12).");
                                 TestAssertions.True(requiresAcknowledgment, "Expected loopback lease breaks to require acknowledgment.");
 
                                 Smb2LeaseBreakAcknowledgment acknowledgment = watcherClient.CreateLeaseBreakAcknowledgmentRequest(
@@ -2010,7 +2010,10 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     watcherOpen.VolatileFileId,
                                     parsedAcknowledgmentResponsePacket.Entries[0].Header.Status,
                                     Smb2LeaseBreakResponse.ReadFrom(parsedAcknowledgmentResponsePacket.Entries[0].Payload));
-                                TestAssertions.Equal(Smb2LeaseState.None, watcherOpen.LeaseState, "Expected the loopback lease-break acknowledgment to preserve the lowered lease state.");
+                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, watcherOpen.LeaseState, "Expected the loopback lease-break acknowledgment to preserve the lowered lease state.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = secondOpenTask.GetAwaiter().GetResult();
+                                OpenState actorOpen = actorClient.ApplyCreateResult(actorTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
+                                TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second loopback open not to receive a lease grant.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> actorCloseResult = server.HandleClose(
                                     actorSessionId,
@@ -2743,28 +2746,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 uint secondTreeId = AuthenticateLoopbackSessionAndTree(secondHost, secondClient, credential);
                                 ulong secondSessionId = secondClient.SessionId!.Value;
 
-                                OpenCifsServerOperationResult<Smb2CreateResponse> competingOpenResult = secondHost.HandleCreate(
-                                    secondSessionId,
-                                    secondTreeId,
-                                    secondClient.CreateCreateRequest(
-                                        secondTreeId,
-                                        "shared.txt",
-                                        desiredAccess: 0xC0010000U,
-                                        shareAccess: 0x00000007U,
-                                        createDisposition: Smb2CreateDisposition.Open));
-                                OpenState competingOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", competingOpenResult.Status, competingOpenResult.Response);
-
-                                OpenCifsServerOperationResult<Smb2ReadResponse> detachedReadConflict = secondHost.HandleRead(
-                                    secondSessionId,
-                                    secondTreeId,
-                                    secondClient.CreateReadRequest(
-                                        competingOpen.PersistentFileId,
-                                        competingOpen.VolatileFileId,
-                                        length: 4,
-                                        offset: 0,
-                                        minimumCount: 1));
-                                TestAssertions.Equal(NtStatus.FileLockConflict, detachedReadConflict.Status, "Expected detached durable locks to block overlapping loopback reads.");
-
+                                // A competing data open would break the detached open's batch oplock, and a durable open
+                                // without a connection is closed on an oplock break ([MS-SMB2] 3.3.4.6). The owner
+                                // therefore reconnects first; its locks come back with the open.
                                 Smb2CreateRequest reconnectRequest = secondClient.CreateDurableReconnectCreateRequest(
                                     secondTreeId,
                                     "shared.txt",
@@ -2776,6 +2760,42 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, reconnectRequest);
                                 OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response);
 
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> competingOpenTask = secondHost.HandleCreateAsync(
+                                    secondSessionId,
+                                    secondTreeId,
+                                    secondClient.CreateCreateRequest(
+                                        secondTreeId,
+                                        "shared.txt",
+                                        desiredAccess: 0xC0010000U,
+                                        shareAccess: 0x00000007U,
+                                        createDisposition: Smb2CreateDisposition.Open));
+                                secondHost.WaitForQueuedAsyncResponse();
+                                TestAssertions.Equal(
+                                    NtStatus.Success,
+                                    secondHost.HandleOplockBreakAcknowledgment(
+                                        secondSessionId,
+                                        secondTreeId,
+                                        new Smb2OplockBreakAcknowledgment
+                                        {
+                                            OplockLevel = Smb2OplockLevel.LevelII,
+                                            PersistentFileId = reconnectedOpen.PersistentFileId,
+                                            VolatileFileId = reconnectedOpen.VolatileFileId
+                                        }).Status,
+                                    "Expected the reconnected open to acknowledge the batch oplock break.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> competingOpenResult = competingOpenTask.GetAwaiter().GetResult();
+                                OpenState competingOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", competingOpenResult.Status, competingOpenResult.Response);
+
+                                OpenCifsServerOperationResult<Smb2ReadResponse> lockedReadConflict = secondHost.HandleRead(
+                                    secondSessionId,
+                                    secondTreeId,
+                                    secondClient.CreateReadRequest(
+                                        competingOpen.PersistentFileId,
+                                        competingOpen.VolatileFileId,
+                                        length: 4,
+                                        offset: 0,
+                                        minimumCount: 1));
+                                TestAssertions.Equal(NtStatus.FileLockConflict, lockedReadConflict.Status, "Expected the lock kept across the reconnect to block overlapping loopback reads.");
+
                                 OpenCifsServerOperationResult<Smb2LockResponse> reconnectedLockConflict = secondHost.HandleLock(
                                     secondSessionId,
                                     secondTreeId,
@@ -2786,7 +2806,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         {
                                             Offset = 0,
                                             Length = 4,
-                                            Flags = Smb2LockFlags.ExclusiveLock
+                                            Flags = Smb2LockFlags.ExclusiveLock | Smb2LockFlags.FailImmediately
                                         }));
                                 TestAssertions.Equal(NtStatus.LockNotGranted, reconnectedLockConflict.Status, "Expected the reconnected durable open to restore its byte-range lock ownership.");
 
@@ -2814,7 +2834,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         {
                                             Offset = 0,
                                             Length = 4,
-                                            Flags = Smb2LockFlags.ExclusiveLock
+                                            Flags = Smb2LockFlags.ExclusiveLock | Smb2LockFlags.FailImmediately
                                         }));
                                 secondClient.ApplyLockResult(competingOpen.PersistentFileId, competingOpen.VolatileFileId, postUnlockLockResult.Status, postUnlockLockResult.Response);
 
@@ -4038,7 +4058,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.SessionId.Value + 1,
                                     treeId,
                                     client.CreateCreateRequest(treeId, "other.txt"));
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidCreateSessionResult.Status, "Expected loopback create requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidCreateSessionResult.Status, "Expected loopback create requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyCreateResult(treeId, "other.txt", invalidCreateSessionResult.Status, invalidCreateSessionResult.Response),
                                     "Expected the client to surface invalid-session create failures.");
@@ -4047,20 +4067,20 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.SessionId.Value,
                                     treeId + 1,
                                     client.CreateCreateRequest(treeId, "other.txt"));
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidCreateTreeResult.Status, "Expected loopback create requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidCreateTreeResult.Status, "Expected loopback create requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyCreateResult(treeId, "other.txt", invalidCreateTreeResult.Status, invalidCreateTreeResult.Response),
                                     "Expected the client to surface invalid-tree create failures.");
 
                                 Smb2ReadRequest readRequest = client.CreateReadRequest(openState.PersistentFileId, openState.VolatileFileId, 1, 0);
                                 OpenCifsServerOperationResult<Smb2ReadResponse> invalidReadSessionResult = server.HandleRead(client.SessionId.Value + 1, treeId, readRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidReadSessionResult.Status, "Expected loopback read requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidReadSessionResult.Status, "Expected loopback read requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyReadResult(openState.PersistentFileId, openState.VolatileFileId, invalidReadSessionResult.Status, invalidReadSessionResult.Response),
                                     "Expected the client to surface invalid-session read failures.");
 
                                 OpenCifsServerOperationResult<Smb2ReadResponse> invalidReadTreeResult = server.HandleRead(client.SessionId.Value, treeId + 1, readRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidReadTreeResult.Status, "Expected loopback read requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidReadTreeResult.Status, "Expected loopback read requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyReadResult(openState.PersistentFileId, openState.VolatileFileId, invalidReadTreeResult.Status, invalidReadTreeResult.Response),
                                     "Expected the client to surface invalid-tree read failures.");
@@ -4068,39 +4088,39 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 byte[] payload = Encoding.UTF8.GetBytes("x");
                                 Smb2WriteRequest writeRequest = client.CreateWriteRequest(openState.PersistentFileId, openState.VolatileFileId, payload, 0);
                                 OpenCifsServerOperationResult<Smb2WriteResponse> invalidWriteSessionResult = server.HandleWrite(client.SessionId.Value + 1, treeId, writeRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidWriteSessionResult.Status, "Expected loopback write requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidWriteSessionResult.Status, "Expected loopback write requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyWriteResult(openState.PersistentFileId, openState.VolatileFileId, invalidWriteSessionResult.Status, invalidWriteSessionResult.Response),
                                     "Expected the client to surface invalid-session write failures.");
 
                                 OpenCifsServerOperationResult<Smb2WriteResponse> invalidWriteTreeResult = server.HandleWrite(client.SessionId.Value, treeId + 1, writeRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidWriteTreeResult.Status, "Expected loopback write requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidWriteTreeResult.Status, "Expected loopback write requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyWriteResult(openState.PersistentFileId, openState.VolatileFileId, invalidWriteTreeResult.Status, invalidWriteTreeResult.Response),
                                     "Expected the client to surface invalid-tree write failures.");
 
                                 Smb2FlushRequest flushRequest = client.CreateFlushRequest(openState.PersistentFileId, openState.VolatileFileId);
                                 OpenCifsServerOperationResult<Smb2FlushResponse> invalidFlushSessionResult = server.HandleFlush(client.SessionId.Value + 1, treeId, flushRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidFlushSessionResult.Status, "Expected loopback flush requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidFlushSessionResult.Status, "Expected loopback flush requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyFlushResult(openState.PersistentFileId, openState.VolatileFileId, invalidFlushSessionResult.Status, invalidFlushSessionResult.Response),
                                     "Expected the client to surface invalid-session flush failures.");
 
                                 OpenCifsServerOperationResult<Smb2FlushResponse> invalidFlushTreeResult = server.HandleFlush(client.SessionId.Value, treeId + 1, flushRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidFlushTreeResult.Status, "Expected loopback flush requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidFlushTreeResult.Status, "Expected loopback flush requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyFlushResult(openState.PersistentFileId, openState.VolatileFileId, invalidFlushTreeResult.Status, invalidFlushTreeResult.Response),
                                     "Expected the client to surface invalid-tree flush failures.");
 
                                 Smb2CloseRequest closeRequest = client.CreateCloseRequest(openState.PersistentFileId, openState.VolatileFileId);
                                 OpenCifsServerOperationResult<Smb2CloseResponse> invalidCloseSessionResult = server.HandleClose(client.SessionId.Value + 1, treeId, closeRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidCloseSessionResult.Status, "Expected loopback close requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidCloseSessionResult.Status, "Expected loopback close requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyCloseResult(openState.PersistentFileId, openState.VolatileFileId, invalidCloseSessionResult.Status, invalidCloseSessionResult.Response),
                                     "Expected the client to surface invalid-session close failures.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> invalidCloseTreeResult = server.HandleClose(client.SessionId.Value, treeId + 1, closeRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidCloseTreeResult.Status, "Expected loopback close requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidCloseTreeResult.Status, "Expected loopback close requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyCloseResult(openState.PersistentFileId, openState.VolatileFileId, invalidCloseTreeResult.Status, invalidCloseTreeResult.Response),
                                     "Expected the client to surface invalid-tree close failures.");
@@ -5262,13 +5282,13 @@ namespace OpenCIFS.Interop.Tests.Shared
 
                                 Smb2QueryInfoRequest queryInfoRequest = client.CreateQueryInfoRequest(fileOpen.PersistentFileId, fileOpen.VolatileFileId, FileInformationClass.BasicInformation);
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> invalidQuerySessionResult = server.HandleQueryInfo(client.SessionId.Value + 1, treeId, queryInfoRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidQuerySessionResult.Status, "Expected loopback query-info requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidQuerySessionResult.Status, "Expected loopback query-info requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyQueryInfoResult(fileOpen.PersistentFileId, fileOpen.VolatileFileId, invalidQuerySessionResult.Status, invalidQuerySessionResult.Response),
                                     "Expected the client to surface invalid-session query-info failures.");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> invalidQueryTreeResult = server.HandleQueryInfo(client.SessionId.Value, treeId + 1, queryInfoRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidQueryTreeResult.Status, "Expected loopback query-info requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidQueryTreeResult.Status, "Expected loopback query-info requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyQueryInfoResult(fileOpen.PersistentFileId, fileOpen.VolatileFileId, invalidQueryTreeResult.Status, invalidQueryTreeResult.Response),
                                     "Expected the client to surface invalid-tree query-info failures.");
@@ -5281,13 +5301,13 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         FileAttributes = OpenCIFS.Protocol.FileAttributes.Hidden
                                     });
                                 OpenCifsServerOperationResult<Smb2SetInfoResponse> invalidSetSessionResult = server.HandleSetInfo(client.SessionId.Value + 1, treeId, setInfoRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidSetSessionResult.Status, "Expected loopback set-info requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidSetSessionResult.Status, "Expected loopback set-info requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplySetInfoResult(fileOpen.PersistentFileId, fileOpen.VolatileFileId, invalidSetSessionResult.Status, invalidSetSessionResult.Response),
                                     "Expected the client to surface invalid-session set-info failures.");
 
                                 OpenCifsServerOperationResult<Smb2SetInfoResponse> invalidSetTreeResult = server.HandleSetInfo(client.SessionId.Value, treeId + 1, setInfoRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidSetTreeResult.Status, "Expected loopback set-info requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidSetTreeResult.Status, "Expected loopback set-info requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplySetInfoResult(fileOpen.PersistentFileId, fileOpen.VolatileFileId, invalidSetTreeResult.Status, invalidSetTreeResult.Response),
                                     "Expected the client to surface invalid-tree set-info failures.");
@@ -5300,26 +5320,26 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     fileNamePattern: "*",
                                     flags: Smb2QueryDirectoryFlags.RestartScans);
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> invalidDirectorySessionResult = server.HandleQueryDirectory(client.SessionId.Value + 1, treeId, queryDirectoryRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidDirectorySessionResult.Status, "Expected loopback query-directory requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidDirectorySessionResult.Status, "Expected loopback query-directory requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyQueryDirectoryResult(directoryOpen.PersistentFileId, directoryOpen.VolatileFileId, invalidDirectorySessionResult.Status, invalidDirectorySessionResult.Response),
                                     "Expected the client to surface invalid-session query-directory failures.");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> invalidDirectoryTreeResult = server.HandleQueryDirectory(client.SessionId.Value, treeId + 1, queryDirectoryRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidDirectoryTreeResult.Status, "Expected loopback query-directory requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidDirectoryTreeResult.Status, "Expected loopback query-directory requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyQueryDirectoryResult(directoryOpen.PersistentFileId, directoryOpen.VolatileFileId, invalidDirectoryTreeResult.Status, invalidDirectoryTreeResult.Response),
                                     "Expected the client to surface invalid-tree query-directory failures.");
 
                                 Smb2IoctlRequest ioctlRequest = client.CreateEnumerateSnapshotsRequest(fileOpen.PersistentFileId, fileOpen.VolatileFileId, maxOutputResponse: 128);
                                 OpenCifsServerOperationResult<Smb2IoctlResponse> invalidIoctlSessionResult = server.HandleIoctl(client.SessionId.Value + 1, treeId, ioctlRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidIoctlSessionResult.Status, "Expected loopback IOCTL requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidIoctlSessionResult.Status, "Expected loopback IOCTL requests with an unknown session identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyIoctlResult(fileOpen.PersistentFileId, fileOpen.VolatileFileId, invalidIoctlSessionResult.Status, invalidIoctlSessionResult.Response),
                                     "Expected the client to surface invalid-session IOCTL failures.");
 
                                 OpenCifsServerOperationResult<Smb2IoctlResponse> invalidIoctlTreeResult = server.HandleIoctl(client.SessionId.Value, treeId + 1, ioctlRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidIoctlTreeResult.Status, "Expected loopback IOCTL requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidIoctlTreeResult.Status, "Expected loopback IOCTL requests with an unknown tree identifier to be rejected.");
                                 TestAssertions.Throws<InvalidOperationException>(
                                     () => client.ApplyIoctlResult(fileOpen.PersistentFileId, fileOpen.VolatileFileId, invalidIoctlTreeResult.Status, invalidIoctlTreeResult.Response),
                                     "Expected the client to surface invalid-tree IOCTL failures.");
@@ -5333,13 +5353,13 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerAsyncResponse invalidNotifySessionResult = server.HandleChangeNotify(
                                     client.CreateRequestHeader(Smb2Command.ChangeNotify, treeId, sessionId: client.SessionId.Value + 1),
                                     notifyRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidNotifySessionResult.Header.Status, "Expected loopback change-notify requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidNotifySessionResult.Header.Status, "Expected loopback change-notify requests with an unknown session identifier to be rejected.");
                                 client.ApplyResponseHeader(invalidNotifySessionResult.Header);
 
                                 OpenCifsServerAsyncResponse invalidNotifyTreeResult = server.HandleChangeNotify(
                                     client.CreateRequestHeader(Smb2Command.ChangeNotify, treeId + 1, sessionId: client.SessionId.Value),
                                     notifyRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidNotifyTreeResult.Header.Status, "Expected loopback change-notify requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidNotifyTreeResult.Header.Status, "Expected loopback change-notify requests with an unknown tree identifier to be rejected.");
                                 client.ApplyResponseHeader(invalidNotifyTreeResult.Header);
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> fileCloseResult = server.HandleClose(

@@ -97,7 +97,9 @@ Prometheus names assume the standard OpenTelemetry Prometheus mapping (dots to u
 | `opencifs.server.connection.duration` | `opencifs_server_connection_duration_seconds` | Histogram | `s` | `reason` | Connection lifetime. |
 | `opencifs.server.packet.duration` | `opencifs_server_packet_duration_seconds` | Histogram | `s` | `smb.packet.kind`, `outcome` | End-to-end inbound packet time (queued + decode + dispatch + encode + send). |
 | `opencifs.server.packet.stage.duration` | `opencifs_server_packet_stage_duration_seconds` | Histogram | `s` | `stage` | Time per packet stage: `queued`, `decode`, `dispatch`, `encode`, `send`. |
-| `opencifs.server.lock.waiting` | `opencifs_server_lock_waiting` | UpDownCounter | `{packet}` | none | Packets currently waiting for the server-wide state lock. |
+| `opencifs.server.lock.waiting` | `opencifs_server_lock_waiting` | UpDownCounter | `{request}` | none | Requests currently waiting for the request gate of their open (requests on one open run one at a time). |
+| `opencifs.server.shared_state.breaks` | `opencifs_server_shared_state_breaks_total` | Counter | `{break}` | none | Oplock and lease breaks sent through the shared-state store, to this instance or another one. |
+| `opencifs.server.instance.fenced` | `opencifs_server_instance_fenced_total` | Counter | `{event}` | none | Times the shared-state store expired this instance's lease while it ran; the instance then drops its connections (see docs/clustering.md). |
 | `opencifs.server.command.duration` | `opencifs_server_command_duration_seconds` | Histogram | `s` | `smb.command`, `smb.status`, `outcome` | Per-SMB2-command handling time and result. |
 | `opencifs.server.errors` | `opencifs_server_errors_total` | Counter | `{error}` | `error.type`, `stage` | Exceptions raised while handling packets, commands, or storage calls. |
 | `opencifs.server.negotiations` | `opencifs_server_negotiations_total` | Counter | `{negotiation}` | `smb.dialect` | Completed dialect negotiations. |
@@ -115,7 +117,7 @@ Prometheus names assume the standard OpenTelemetry Prometheus mapping (dots to u
 | `opencifs.server.io.bytes` | `opencifs_server_io_bytes_total` | Counter | `By` | `smb.io.direction` | File data bytes served by READ and accepted by WRITE. |
 | `opencifs.server.network.io` | `opencifs_server_network_io_bytes_total` | Counter | `By` | `network.io.direction` | SMB transport payload bytes received and transmitted. |
 
-The observable gauges sample live state under the server-wide lock with a bounded 250 ms `TryEnter`, so a scrape never stalls a request and a long request never stalls a scrape (a contended sample is skipped, not blocked).
+The observable gauges read the server's concurrent collections without taking any lock, so a scrape never stalls a request and a long request never stalls a scrape.
 
 ### Client (`OpenCIFS.Client`)
 
@@ -167,7 +169,7 @@ Each inbound packet is its own trace. The waterfall for one request looks like t
 
 ```
 SMB2 READ                       (Server)    root span per inbound packet
-  stage:queued                  (Internal)  waiting for the server-wide state lock
+  stage:queued                  (Internal)  waiting for the connection's earlier packets to decode (and, for NEGOTIATE and SESSION_SETUP, for the connection's setup gate)
   stage:decode                  (Internal)  decrypt, parse, signature and credit validation
   stage:dispatch                (Internal)
     command:READ                (Internal)  one per SMB2 command (several in a compound)
@@ -222,7 +224,7 @@ Composite operations record their nested public operations too: `ConnectAndAuthe
 - Metric labels are bounded (see [Label vocabulary](#label-vocabulary)). Session, tree, and message identifiers, peer addresses, server names, and compound command lists appear only on spans, never on metrics.
 - No payloads, file names, paths, share names, user names, domains, or credentials are recorded on metrics or spans. Exception events record only `exception.type`; messages are omitted because they can contain paths or peer input. The test suite asserts this.
 - The listener-info gauge carries only booleans, dialect bounds, and the bound port.
-- Instrumentation does not change locking or request ordering. The server-wide lock that every packet takes is measured, not altered.
+- Instrumentation does not change locking or request ordering.
 
 ## Recommended PromQL alerts
 
@@ -243,7 +245,7 @@ groups:
           histogram_quantile(0.95, sum by (le) (rate(opencifs_server_packet_stage_duration_seconds_bucket{stage="queued"}[5m]))) > 0.1
         for: 10m
         annotations:
-          summary: p95 wait for the server-wide state lock exceeds 100 ms; a slow command or storage call is blocking every connection.
+          summary: p95 queued time exceeds 100 ms; packets wait for earlier packets of their connection to decode or for session setup.
 
       - alert: OpenCifsServerStorageSlow
         expr: |
@@ -321,7 +323,7 @@ Link each panel's exemplars or a Tempo data link to `{ resource.service.name = "
 ## Known limits
 
 - Server spans cannot continue a client's trace because SMB2 carries no trace context (see [Trace context and correlation](#trace-context-and-correlation)).
-- Every server packet holds one server-wide lock for decode, dispatch, and encode. `stage:queued` and `opencifs.server.lock.waiting` make that contention visible; they do not remove it.
+- Requests on one open run one at a time, so a slow storage call delays later requests on the same open (visible as `opencifs.server.lock.waiting`); requests on other opens, sessions, and connections are not delayed.
 - The legacy `OpenCifsServerHost` methods that tests and advanced hosts call directly (outside `OpenCifsDirectTcpServer`) still emit command, storage, auth, and domain telemetry, but no packet, stage, connection, or network metrics, because those belong to the direct-TCP loop.
 - On .NET 8 the runtime keeps `Instrument.Enabled` set after the last `MeterListener` is disposed (fixed in later runtimes). Recording stays a no-op with nobody listening, but the storage scope allocates a small object per backend call instead of returning its shared no-op instance until the process restarts.
 - Storage failures that the server maps to an NT status (for example `IOException` to `ACCESS_DENIED`) are recorded with `outcome=error`; the exception type is recorded where the server already catches it (read, write, flush), and otherwise appears on the command's `smb.status`.

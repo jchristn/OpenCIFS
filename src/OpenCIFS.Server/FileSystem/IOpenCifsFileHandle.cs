@@ -9,7 +9,7 @@ namespace OpenCIFS.Server
     /// <remarks>
     /// Implementations are host-defined. The server never casts a handle; it only reads the two properties below.
     /// The server serializes calls per handle, so implementations need not be thread safe per handle, but different
-    /// handles may be used concurrently once the server stops serializing requests globally.
+    /// handles are used concurrently.
     /// </remarks>
     public interface IOpenCifsFileHandle
     {

@@ -69,7 +69,10 @@ namespace OpenCIFS.Server
 
         public DateTimeOffset DetachedAtUtc { get; set; }
 
-        public List<OpenCifsServerDetachedByteRangeLock> Locks { get; } = new List<OpenCifsServerDetachedByteRangeLock>();
+        public string SharedOpenId { get; set; } = string.Empty;
+
+        public OpenCifsSharedFileKey? FileKey { get; set; }
+
 
         public bool IsExpired(DateTimeOffset utcNow)
         {
