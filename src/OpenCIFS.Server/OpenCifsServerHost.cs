@@ -3338,7 +3338,8 @@ namespace OpenCIFS.Server
                             oplockBreakResult.Response.ToByteArray());
                     }
 
-                    if (breakStructureSize == 36)
+                    // [MS-SMB2] 3.3.5.22: a 36-byte acknowledgment is a lease acknowledgment on every dialect but 2.0.2.
+                    if (breakStructureSize == 36 && _NegotiatedDialect.HasValue && _NegotiatedDialect.Value != SmbDialect.Smb2002)
                     {
                         Smb2LeaseBreakAcknowledgment leaseBreakAcknowledgment = Smb2LeaseBreakAcknowledgment.ReadFrom(trimmedPayload);
                         OpenCifsServerOperationResult<Smb2LeaseBreakResponse> leaseBreakResult = HandleLeaseBreakAcknowledgment(requestHeader.SessionId, requestHeader.TreeId, leaseBreakAcknowledgment);
@@ -3347,7 +3348,10 @@ namespace OpenCIFS.Server
                             leaseBreakResult.Response.ToByteArray());
                     }
 
-                    throw new ProtocolValidationException("The SMB2 OPLOCK_BREAK request structure size is not supported in the current SMB 2.1 slice.", nameof(trimmedPayload));
+                    // [MS-SMB2] 3.3.5.2.6, 3.3.5.22: any other StructureSize is a malformed acknowledgment.
+                    return new Smb2CompoundPacketEntry(
+                        CreateResponseHeader(requestHeader, NtStatus.InvalidParameter, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
+                        Array.Empty<byte>());
                 case Smb2Command.Ioctl:
                     Smb2IoctlRequest ioctlRequest = Smb2IoctlRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Ioctl, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);

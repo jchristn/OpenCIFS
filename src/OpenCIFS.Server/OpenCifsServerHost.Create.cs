@@ -68,6 +68,7 @@ namespace OpenCIFS.Server
             }
 
             bool durableHandleRequested = false;
+            bool durableHandleV1Requested = false;
             Smb2DurableHandleRequestV2Context? durableHandleRequestV2Context = null;
             Smb2DurableHandleReconnectContext? durableHandleReconnectContext = null;
             Smb2DurableHandleReconnectV2Context? durableHandleReconnectV2Context = null;
@@ -121,6 +122,7 @@ namespace OpenCIFS.Server
                 if (Smb2DurableHandleRequestContext.IsMatch(createContext))
                 {
                     durableHandleRequested = true;
+                    durableHandleV1Requested = true;
                     continue;
                 }
 
@@ -188,13 +190,16 @@ namespace OpenCIFS.Server
             if ((durableHandleRequestV2Context != null || durableHandleReconnectV2Context != null) &&
                 (_NegotiatedDialect == null || _NegotiatedDialect.Value < SmbDialect.Smb30))
             {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
+                // [MS-SMB2] 3.3.5.9.10, 3.3.5.9.12: the V2 durable contexts belong to the SMB 3.x dialect family; on
+                // an SMB 2.x connection they are ignored, as Windows servers do.
+                durableHandleRequestV2Context = null;
+                durableHandleReconnectV2Context = null;
+                durableHandleRequested = durableHandleV1Requested;
             }
 
-            if (durableHandleRequestV2Context != null && (durableHandleRequestV2Context.Flags & Smb2DurableHandleFlags.Persistent) != 0)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
+            // [MS-SMB2] 3.3.5.9.10: SMB2_DHANDLE_FLAG_PERSISTENT makes the open persistent only on a continuously
+            // available share of a server with SMB2_GLOBAL_CAP_PERSISTENT_HANDLES; otherwise the open is durable and
+            // the response leaves the flag clear.
 
             if (durableHandleReconnectV2Context != null && (durableHandleReconnectV2Context.Flags & Smb2DurableHandleFlags.Persistent) != 0)
             {
