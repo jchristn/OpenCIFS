@@ -25,6 +25,7 @@
         private const string IpcShareName = "IPC$";
         private const string SrvsvcPipeName = "srvsvc";
         private const int DisposeOperationLockTimeoutMs = 5000;
+        private const int Smb2HeaderLength = 64;
 
         /// <summary>
         /// Initialize a managed direct-TCP client connection.
@@ -264,6 +265,7 @@
                     authenticateResponseHeader.SessionId,
                     authenticateResponseHeader.Status,
                     Smb2SessionSetupResponse.ReadFrom(authenticateResponsePayload));
+                _Session.ValidateFinalSessionSetupResponse(_LastSessionSetupResponsePacket ?? Array.Empty<byte>());
             }
             catch
             {
@@ -1687,7 +1689,7 @@
                 throw CreateNotConnectedException();
             }
 
-            byte[] responseBytes = await ReadNextResponsePacketBytesAsync(cancellationToken).ConfigureAwait(false);
+            byte[] responseBytes = await ReadNextResponsePacketBytesAsync(deferBreakNotifications: false, cancellationToken).ConfigureAwait(false);
             Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responseBytes);
             _Session.ValidateOplockBreakNotificationPacket(responsePacket, responseBytes);
             Smb2CompoundPacketEntry responseEntry = responsePacket.Entries[0];
@@ -1764,7 +1766,7 @@
                 throw CreateNotConnectedException();
             }
 
-            byte[] responseBytes = await ReadNextResponsePacketBytesAsync(cancellationToken).ConfigureAwait(false);
+            byte[] responseBytes = await ReadNextResponsePacketBytesAsync(deferBreakNotifications: false, cancellationToken).ConfigureAwait(false);
             Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responseBytes);
             _Session.ValidateLeaseBreakNotificationPacket(responsePacket, responseBytes);
             Smb2CompoundPacketEntry responseEntry = responsePacket.Entries[0];
@@ -3016,6 +3018,12 @@
                 {
                     _Session.ValidateResponsePacket(responsePacket, responseBytes);
                 }
+                else
+                {
+                    // The final SESSION_SETUP response is signed with keys that exist only once it is applied, so its
+                    // signature is checked afterwards ([MS-SMB2] 3.2.5.3.1).
+                    _LastSessionSetupResponsePacket = responseBytes;
+                }
 
                 if (responsePacket.Entries.Count != 1)
                 {
@@ -3054,7 +3062,8 @@
         private async Task ValidateSecureNegotiateCoreAsync(uint treeId, CancellationToken cancellationToken)
         {
             Smb2Header requestHeader = _Session.CreateRequestHeader(Smb2Command.Ioctl, treeId, sessionId: _Session.SessionId!.Value);
-            Smb2IoctlRequest request = _Session.CreateValidateNegotiateInfoRequest(maxOutputResponse: 256);
+            // [MS-SMB2] 3.2.5.5: MaxOutputResponse is the size of the VALIDATE_NEGOTIATE_INFO response (2.2.32.6), 24.
+            Smb2IoctlRequest request = _Session.CreateValidateNegotiateInfoRequest(maxOutputResponse: 24);
             (Smb2Header responseHeader, byte[] responsePayload) = await SendSingleRequestAsync(requestHeader, request.ToByteArray(), cancellationToken).ConfigureAwait(false);
             _Session.ApplyValidateNegotiateInfoResult(
                 responseHeader.Status,
@@ -3397,11 +3406,21 @@
             await TransportWriteAsync(_Session.FinalizeRequestPacket(cancelPacket), CancellationToken.None).ConfigureAwait(false);
         }
 
-        private async Task<byte[]> ReadNextResponsePacketBytesAsync(CancellationToken cancellationToken)
+        private Task<byte[]> ReadNextResponsePacketBytesAsync(CancellationToken cancellationToken)
+        {
+            return ReadNextResponsePacketBytesAsync(deferBreakNotifications: true, cancellationToken);
+        }
+
+        private async Task<byte[]> ReadNextResponsePacketBytesAsync(bool deferBreakNotifications, CancellationToken cancellationToken)
         {
             if (_Connection == null)
             {
                 throw CreateNotConnectedException();
+            }
+
+            if (!deferBreakNotifications && _PendingBreakNotificationPackets.Count > 0)
+            {
+                return _PendingBreakNotificationPackets.Dequeue();
             }
 
             if (_DeferredResponsePackets.Count > 0)
@@ -3413,11 +3432,34 @@
             {
                 byte[] responseBytes = _Session.UnwrapResponsePacket(await TransportReadAsync(cancellationToken).ConfigureAwait(false));
 
-                if (_AbandonedMessageIds.Count == 0 || !TryDrainAbandonedResponse(responseBytes))
+                if (_AbandonedMessageIds.Count != 0 && TryDrainAbandonedResponse(responseBytes))
                 {
-                    return responseBytes;
+                    continue;
                 }
+
+                if (deferBreakNotifications && IsUnsolicitedBreakNotification(responseBytes))
+                {
+                    // [MS-SMB2] 3.2.5.1.2: a message with MessageId 0xFFFFFFFFFFFFFFFF answers no request; an
+                    // OPLOCK_BREAK one is a break notification (3.2.5.19). It is kept for WaitForOplockBreakAsync or
+                    // WaitForLeaseBreakAsync instead of being taken for the response of the request in flight.
+                    _PendingBreakNotificationPackets.Enqueue(responseBytes);
+                    continue;
+                }
+
+                return responseBytes;
             }
+        }
+
+        private static bool IsUnsolicitedBreakNotification(byte[] responseBytes)
+        {
+            if (responseBytes.Length < Smb2HeaderLength)
+            {
+                return false;
+            }
+
+            ulong messageId = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(responseBytes.AsSpan(24, 8));
+            ushort command = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(responseBytes.AsSpan(12, 2));
+            return messageId == UInt64.MaxValue && command == (ushort)Smb2Command.OplockBreak;
         }
 
         private async Task DrainAbandonedResponsesAsync(CancellationToken cancellationToken)
@@ -4265,6 +4307,8 @@
         private readonly AsyncLocal<bool> _OperationLockHeld = new AsyncLocal<bool>();
         private readonly HashSet<ulong> _AbandonedMessageIds = new HashSet<ulong>();
         private readonly Queue<byte[]> _DeferredResponsePackets = new Queue<byte[]>();
+        private readonly Queue<byte[]> _PendingBreakNotificationPackets = new Queue<byte[]>();
+        private byte[]? _LastSessionSetupResponsePacket;
         private Exception? _TransportFailure;
         private OpenCifsClientSession _Session;
         private FramedPipeConnection? _Connection;
