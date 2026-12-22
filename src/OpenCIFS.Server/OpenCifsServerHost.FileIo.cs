@@ -853,6 +853,7 @@ namespace OpenCIFS.Server
                     SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates,
+                    CurrentByteOffset = openRecord.CurrentByteOffset,
                     SharedOpenId = openRecord.SharedOpenId,
                     FileKey = openRecord.FileKey
                 };

@@ -109,6 +109,40 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ComplianceCreateResponse open = ComplianceCreateResponse.Parse(responses[0].Body);
                         ComplianceAssert.Status(NtStatus.Success, await tree.CloseAsync(open, token).ConfigureAwait(false), "CLOSE of the open the CREATE generated");
                     }),
+                ComplianceCase.Create(dialect, "Durable.ReconnectKeepsFilePosition", "A durable reconnect reattaches the existing open, so FilePositionInformation set before the connection was lost reads back the same afterward ([MS-SMB2] 3.3.5.9.7; [MS-FSA] 2.1.5.15.10)",
+                    ComplianceCase.Ids("FEAT.DURABLE.V1_RECONNECT"),
+                    async token =>
+                    {
+                        ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
+                        ComplianceTreeContext? peer = null;
+
+                        try
+                        {
+                            Guid clientGuid = tree.Connection.ClientGuid;
+                            ComplianceCreateResponse open = ComplianceCreateResponse.Parse((await tree.CreateAsync("position.txt", token, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { ComplianceRequests.DurableV1Request() }).ConfigureAwait(false)).Body);
+                            TestAssertions.True(open.FindContext("DHnQ") != null, "Durable handle granted.");
+                            byte[] position = BitConverter.GetBytes(0x1000L);
+                            await ComplianceFixtures.ExpectSuccessAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(1, 14, open.PersistentFileId, open.VolatileFileId, position), 2, "SET_INFO FilePositionInformation 0x1000", token).ConfigureAwait(false);
+                            await tree.Connection.DisposeAsync().ConfigureAwait(false);
+                            await Task.Delay(200, token).ConfigureAwait(false);
+                            peer = await tree.OpenPeerAsync(token, clientGuid).ConfigureAwait(false);
+                            ComplianceMessage reconnect = await peer.CreateAsync("position.txt", token, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { ComplianceRequests.DurableV1Reconnect(open.PersistentFileId, open.VolatileFileId) }).ConfigureAwait(false);
+                            ComplianceAssert.Status(NtStatus.Success, reconnect, "DHnC reconnect");
+                            ComplianceCreateResponse reclaimed = ComplianceCreateResponse.Parse(reconnect.Body);
+                            ComplianceMessage query = await ComplianceFixtures.ExpectSuccessAsync(peer, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(1, 14, reclaimed.PersistentFileId, reclaimed.VolatileFileId, 4096), 9, "QUERY_INFO FilePositionInformation", token).ConfigureAwait(false);
+                            TestAssertions.Equal(0x1000UL, ComplianceReader.U64(query.Body, 8, "CurrentByteOffset"), "CurrentByteOffset survives the reconnect.");
+                            await peer.CloseAsync(reclaimed, token).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            if (peer != null)
+                            {
+                                await peer.DisposeAsync().ConfigureAwait(false);
+                            }
+
+                            await tree.Server.DisposeAsync().ConfigureAwait(false);
+                        }
+                    }),
                 ComplianceCase.Create(dialect, "Durable.ReconnectSkipsCreateChecks", "A durable reconnect does no Path Name Validation or Open Execution: an undefined ImpersonationLevel and DesiredAccess 0 do not fail it ([MS-SMB2] 3.3.5.9.7)",
                     ComplianceCase.Ids("FEAT.DURABLE.V1_RECONNECT"),
                     async token =>
