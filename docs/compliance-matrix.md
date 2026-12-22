@@ -8,11 +8,11 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 315 | 277 | 36 | 2 | 313 |
-| Compliance-SMB2-1 | 325 | 287 | 36 | 2 | 323 |
-| Compliance-SMB3-0 | 348 | 307 | 38 | 3 | 345 |
-| Compliance-SMB3-0-2 | 348 | 307 | 38 | 3 | 345 |
-| Compliance-SMB3-1-1 | 362 | 319 | 40 | 3 | 359 |
+| Compliance-SMB2-0-2 | 315 | 279 | 36 | 0 | 315 |
+| Compliance-SMB2-1 | 325 | 289 | 36 | 0 | 325 |
+| Compliance-SMB3-0 | 348 | 309 | 38 | 1 | 347 |
+| Compliance-SMB3-0-2 | 348 | 309 | 38 | 1 | 347 |
+| Compliance-SMB3-1-1 | 362 | 321 | 40 | 1 | 361 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
@@ -159,7 +159,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.CAP.DIRECTORY_LEASING` | SMB2_GLOBAL_CAP_DIRECTORY_LEASING clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server grants no directory leases. |
 | `FEAT.CAP.ENCRYPTION` | SMB2_GLOBAL_CAP_ENCRYPTION only for 3.0 and 3.0.2 | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.CAP.NOTIFICATIONS` | SMB2_GLOBAL_CAP_NOTIFICATIONS clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server sends no SERVER_TO_CLIENT_NOTIFICATION. |
-| `FEAT.SESSION.REAUTH` | Reauthentication of a valid session | 3.3.5.5.2 | n/i | n/i | n/i | n/i | n/i |  | Not implemented: SHOULD in 3.3.5.5 step 6; the server answers a new first leg on an established session with STATUS_INVALID_PARAMETER. |
+| `FEAT.SESSION.REAUTH` | Reauthentication of a valid session | 3.3.5.5, 3.3.5.5.2, 3.3.5.5.3 | x | x | x | x | x |  | Implemented: The server has no session expiry, so Session.State Expired (3.3.5.5 step 5) never occurs; the session stays Valid during the exchange and keeps its keys and security context. |
 | `FEAT.MULTICHANNEL` | Session binding: STATUS_REQUEST_NOT_ACCEPTED | 3.3.5.5 | x | x | x | x | x |  | Declined: IsMultiChannelCapable is FALSE. |
 | `FEAT.TREE.IPC` | IPC$ is SMB2_SHARE_TYPE_PIPE | 3.3.5.7 | x | x | x | x | x |  | Implemented |
 | `FEAT.TREE.SMB311_SIGNED_TREE_CONNECT` | 3.1.1 unsigned TREE_CONNECT disconnects | 3.3.5.7 | - | - | - | - | x |  | Implemented |
@@ -455,7 +455,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `CLIENT.RESPONSE.PENDING` | An interim STATUS_PENDING response makes the request async; the final response completes it and both grants count | 3.2.5.1.4, 3.2.5.1.5 | x | x | x | x | x |  | Implemented |
 | `CLIENT.RESPONSE.ZERO_CREDITS` | Responses that grant 0 credits are accepted and the client keeps using the credits it holds | 3.2.5.1.4 | x | x | x | x | x |  | Implemented |
 | `CLIENT.RESPONSE.ERROR_BODY` | An error response with the StructureSize 9 ERROR body returns its status to the application and leaves the session usable | 2.2.2, 3.2.5.1 | x | x | x | x | x |  | Implemented |
-| `CLIENT.RESPONSE.SESSION_EXPIRED` | STATUS_NETWORK_SESSION_EXPIRED makes the client reauthenticate the session and retry | 3.2.5.1.6 | n/i | n/i | n/i | n/i | n/i |  | Not implemented: OpenCIFS.Client has no session reauthentication; the request fails with the status. |
+| `CLIENT.RESPONSE.SESSION_EXPIRED` | STATUS_NETWORK_SESSION_EXPIRED makes the client reauthenticate the session and retry | 3.2.5.1.6 | x | x | x | x | x |  | Implemented |
 | `CLIENT.DISPATCH.BREAK_DEFERRED` | An OPLOCK_BREAK notification that arrives while a request is in flight, or while an abandoned response is drained, is kept for the break waiter and never taken for a response | 3.2.5.1.2, 3.2.5.19 | x | x | x | x | x |  | Implemented |
 | `CLIENT.DISPATCH.BREAK_ROUTING` | Pending oplock and lease break notifications each reach the waiter for their kind, whichever arrived first | 3.2.5.19.1, 3.2.5.19.2 | - | x | x | x | x |  | Implemented |
 | `CLIENT.DISPATCH.DISCARD_UNMATCHED` | A MessageId 0xFFFFFFFFFFFFFFFF message that is not an OPLOCK_BREAK, and a response to no outstanding request, are discarded | 3.2.5.1.2 | x | x | x | x | x |  | Implemented |

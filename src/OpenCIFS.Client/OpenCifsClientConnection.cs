@@ -267,6 +267,7 @@
                     authenticateResponseHeader.Status,
                     Smb2SessionSetupResponse.ReadFrom(authenticateResponsePayload));
                 _Session.ValidateFinalSessionSetupResponse(_LastSessionSetupResponsePacket ?? Array.Empty<byte>());
+                _SessionCredential = credential;
             }
             catch
             {
@@ -285,6 +286,134 @@
         public Task<OpenCifsClientResult> TryAuthenticateAsync(OpenCifsClientCredential credential, CancellationToken cancellationToken = default)
         {
             return OpenCifsClientResultFactory.TryAsync(() => AuthenticateAsync(credential, cancellationToken));
+        }
+
+        /// <summary>
+        /// Reauthenticate the authenticated session on its existing SessionId ([MS-SMB2] 3.2.4.2.3.1, 3.2.5.3.2).
+        /// </summary>
+        /// <remarks>
+        /// The SESSION_SETUP exchange runs with the session's SessionId; on a session that requires signing its requests
+        /// are signed, and on a session that encrypts they are encrypted, with the existing session keys, which are not
+        /// regenerated. The session's tree connects and opens stay usable. The client also reauthenticates on its own,
+        /// with the credential the session was authenticated with, when a response carries
+        /// STATUS_NETWORK_SESSION_EXPIRED, and then retries that request once ([MS-SMB2] 3.2.5.1.6). If the server
+        /// fails the reauthentication it has removed the session ([MS-SMB2] 3.3.5.5.3), so the client closes the
+        /// connection and resets its session state before the error is returned; tracked tree and open handles become
+        /// unusable. Operations on the connection are serialized with this call, so no other request is issued while
+        /// the reauthentication runs.
+        /// </remarks>
+        /// <param name="credential">Credential to reauthenticate with, or <c>null</c> (the default) to use the credential
+        /// the session was last authenticated with. A credential given here replaces the remembered one when the
+        /// reauthentication succeeds.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Completion task.</returns>
+        /// <exception cref="OpenCifsClientStateException">Thrown when the connection has no authenticated session, or when
+        /// <paramref name="credential" /> is <c>null</c> and no credential is remembered.</exception>
+        /// <exception cref="OpenCifsStatusException">Thrown when the server fails the reauthentication, for example with
+        /// STATUS_LOGON_FAILURE.</exception>
+        public Task ReauthenticateAsync(OpenCifsClientCredential? credential = null, CancellationToken cancellationToken = default)
+        {
+            return RunExclusiveAsync(() => ReauthenticateCoreAsync(credential, cancellationToken), cancellationToken);
+        }
+
+        /// <summary>
+        /// Reauthenticate the authenticated session on its existing SessionId and preserve typed client failures in a
+        /// non-throwing result envelope. See <see cref="ReauthenticateAsync" />.
+        /// </summary>
+        /// <param name="credential">Credential to reauthenticate with, or <c>null</c> (the default) to use the credential
+        /// the session was last authenticated with.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Non-throwing result envelope.</returns>
+        public Task<OpenCifsClientResult> TryReauthenticateAsync(OpenCifsClientCredential? credential = null, CancellationToken cancellationToken = default)
+        {
+            return OpenCifsClientResultFactory.TryAsync(() => ReauthenticateAsync(credential, cancellationToken));
+        }
+
+        private async Task ReauthenticateCoreAsync(OpenCifsClientCredential? credential, CancellationToken cancellationToken)
+        {
+            EnsureAuthenticatedSession();
+            OpenCifsClientCredential effectiveCredential = credential ?? _SessionCredential
+                ?? throw new OpenCifsClientStateException("No credential is available to reauthenticate the session; pass one to ReauthenticateAsync.");
+            ulong sessionId = _Session.SessionId!.Value;
+
+            try
+            {
+                // [MS-SMB2] 3.2.4.2.3.1: the SESSION_SETUP carries the SessionId of the session being reauthenticated
+                // and PreviousSessionId 0.
+                Smb2Header challengeHeader = _Session.CreateRequestHeader(Smb2Command.SessionSetup, sessionId: sessionId);
+                Smb2SessionSetupRequest initialRequest = _Session.CreateSessionSetupRequest(effectiveCredential);
+                (Smb2Header challengeResponseHeader, byte[] challengeResponsePayload) = await SendSingleRequestAsync(
+                    challengeHeader,
+                    initialRequest.ToByteArray(),
+                    cancellationToken).ConfigureAwait(false);
+
+                if (challengeResponseHeader.Status != NtStatus.MoreProcessingRequired)
+                {
+                    throw OpenCifsStatusException.CreateFromResponsePayload(
+                        Smb2Command.SessionSetup,
+                        challengeResponseHeader.Status,
+                        challengeResponsePayload);
+                }
+
+                // [MS-SMB2] 3.2.5.3.2: the next leg carries the SessionId of the response.
+                Smb2SessionSetupRequest authenticateRequest = _Session.CreateSessionAuthenticateRequest(
+                    effectiveCredential,
+                    challengeResponseHeader.SessionId,
+                    challengeResponseHeader.Status,
+                    Smb2SessionSetupResponse.ReadFrom(challengeResponsePayload));
+                Smb2Header authenticateHeader = _Session.CreateRequestHeader(Smb2Command.SessionSetup, sessionId: sessionId);
+                (Smb2Header authenticateResponseHeader, byte[] authenticateResponsePayload) = await SendSingleRequestAsync(
+                    authenticateHeader,
+                    authenticateRequest.ToByteArray(),
+                    cancellationToken).ConfigureAwait(false);
+
+                if (authenticateResponseHeader.Status != NtStatus.Success)
+                {
+                    throw OpenCifsStatusException.CreateFromResponsePayload(
+                        Smb2Command.SessionSetup,
+                        authenticateResponseHeader.Status,
+                        authenticateResponsePayload);
+                }
+
+                _Session.ApplySessionSetupResult(
+                    authenticateResponseHeader.SessionId,
+                    authenticateResponseHeader.Status,
+                    Smb2SessionSetupResponse.ReadFrom(authenticateResponsePayload));
+                _SessionCredential = effectiveCredential;
+            }
+            catch
+            {
+                // [MS-SMB2] 3.2.5.1.6, 3.3.5.5.3: a server that fails the reauthentication removes the session, so the
+                // session is terminated here as well.
+                await ResetTransportAsync().ConfigureAwait(false);
+                ResetSession();
+                throw;
+            }
+        }
+
+        private bool CanReauthenticateExpiredSession(Smb2Header requestHeader)
+        {
+            return requestHeader.Command != Smb2Command.Negotiate &&
+                requestHeader.Command != Smb2Command.SessionSetup &&
+                _SessionCredential != null &&
+                _Session.IsAuthenticated &&
+                _Session.SessionId.HasValue &&
+                requestHeader.SessionId == _Session.SessionId.Value;
+        }
+
+        private Smb2Header CreateRetryRequestHeader(Smb2Header original)
+        {
+            // A retried request needs a new MessageId ([MS-SMB2] 3.2.4.1.3); the rest of the header is unchanged, and the
+            // session keeps its signing state across the reauthentication.
+            Smb2Header retry = _Session.CreateRequestHeader(
+                original.Command,
+                creditRequest: original.CreditRequest == 0 ? (ushort)1 : original.CreditRequest,
+                sessionId: original.SessionId,
+                creditCharge: original.CreditCharge);
+            retry.TreeId = original.TreeId;
+            retry.ProcessId = original.ProcessId;
+            retry.Flags = original.Flags & ~Smb2HeaderFlags.AsyncCommand;
+            return retry;
         }
 
         /// <summary>
@@ -2821,6 +2950,15 @@
             try
             {
                 Smb2CompoundPacket responsePacket = await SendCompoundRequestCoreAsync(requestPacket!, cancellationToken).ConfigureAwait(false);
+
+                // [MS-SMB2] 3.2.5.1.6: a compound that failed as a whole with STATUS_NETWORK_SESSION_EXPIRED is retried
+                // after the session is reauthenticated.
+                if (IsSessionExpiredCompound(requestPacket!, responsePacket))
+                {
+                    await ReauthenticateCoreAsync(null, cancellationToken).ConfigureAwait(false);
+                    responsePacket = await SendCompoundRequestCoreAsync(CreateRetryCompoundPacket(requestPacket!), cancellationToken).ConfigureAwait(false);
+                }
+
                 OpenCifsClientTelemetry.CompleteRequest(
                     OpenCifsClientTelemetry.CompoundCommandName,
                     requestPacket!.Entries.Count > 0 ? requestPacket.Entries[0].Header : null,
@@ -2838,6 +2976,37 @@
             {
                 activity?.Dispose();
             }
+        }
+
+        private bool IsSessionExpiredCompound(Smb2CompoundPacket requestPacket, Smb2CompoundPacket responsePacket)
+        {
+            if (requestPacket.Entries.Count == 0 || responsePacket.Entries.Count == 0 || !CanReauthenticateExpiredSession(requestPacket.Entries[0].Header))
+            {
+                return false;
+            }
+
+            for (int index = 0; index < responsePacket.Entries.Count; index++)
+            {
+                if (responsePacket.Entries[index].Header.Status != NtStatus.NetworkSessionExpired)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private Smb2CompoundPacket CreateRetryCompoundPacket(Smb2CompoundPacket requestPacket)
+        {
+            Smb2CompoundPacketEntry[] entries = new Smb2CompoundPacketEntry[requestPacket.Entries.Count];
+
+            for (int index = 0; index < entries.Length; index++)
+            {
+                Smb2CompoundPacketEntry entry = requestPacket.Entries[index];
+                entries[index] = new Smb2CompoundPacketEntry(CreateRetryRequestHeader(entry.Header), entry.Payload);
+            }
+
+            return new Smb2CompoundPacket(entries);
         }
 
         private async Task<Smb2CompoundPacket> SendCompoundRequestCoreAsync(Smb2CompoundPacket requestPacket, CancellationToken cancellationToken)
@@ -3115,6 +3284,15 @@
             {
                 (Smb2Header ResponseHeader, byte[] ResponsePayload) result =
                     await SendSingleRequestCoreAsync(requestHeader!, requestPayload, cancellationToken).ConfigureAwait(false);
+
+                // [MS-SMB2] 3.2.5.1.6: STATUS_NETWORK_SESSION_EXPIRED makes the client reauthenticate the session and
+                // retry the request; a failed reauthentication fails the request and terminates the session.
+                if (result.ResponseHeader.Status == NtStatus.NetworkSessionExpired && CanReauthenticateExpiredSession(requestHeader!))
+                {
+                    await ReauthenticateCoreAsync(null, cancellationToken).ConfigureAwait(false);
+                    result = await SendSingleRequestCoreAsync(CreateRetryRequestHeader(requestHeader!), requestPayload, cancellationToken).ConfigureAwait(false);
+                }
+
                 OpenCifsClientTelemetry.CompleteRequest(commandName, requestHeader, result.ResponseHeader.Status, startTimestamp, activity);
                 return result;
             }
@@ -3176,6 +3354,21 @@
                 if (requestHeader.Command != Smb2Command.SessionSetup)
                 {
                     _Session.ValidateResponsePacket(responsePacket, responseBytes);
+                }
+                else if ((requestHeader.Flags & Smb2HeaderFlags.Signed) != 0)
+                {
+                    // A signed SESSION_SETUP reauthenticates the session; its responses are verified with the existing
+                    // Session.SigningKey ([MS-SMB2] 3.2.5.1.3). An unsigned failure is returned as its status: the server
+                    // removes the session when a reauthentication fails ([MS-SMB2] 3.3.5.5.3).
+                    _LastSessionSetupResponsePacket = responseBytes;
+
+                    if (responsePacket.Entries.Count == 0 ||
+                        (responsePacket.Entries[0].Header.Flags & Smb2HeaderFlags.Signed) != 0 ||
+                        responsePacket.Entries[0].Header.Status == NtStatus.Success ||
+                        responsePacket.Entries[0].Header.Status == NtStatus.MoreProcessingRequired)
+                    {
+                        _Session.ValidateResponsePacket(responsePacket, responseBytes);
+                    }
                 }
                 else
                 {
@@ -4108,6 +4301,7 @@
             _PendingOplockBreakPackets.Clear();
             _PendingLeaseBreakPackets.Clear();
             _SessionGeneration++;
+            _SessionCredential = null;
             _Session = new OpenCifsClientSession(Options, clientGuid);
         }
 
@@ -4593,6 +4787,8 @@
         private byte[]? _LastSessionSetupResponsePacket;
         private Exception? _TransportFailure;
         private OpenCifsClientSession _Session;
+
+        private OpenCifsClientCredential? _SessionCredential;
         private FramedPipeConnection? _Connection;
         private TcpClient? _TcpClient;
         private uint _NextRpcCallId = 1;

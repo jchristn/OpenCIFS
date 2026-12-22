@@ -259,6 +259,12 @@ namespace OpenCIFS.Protocol
         UserSessionDeleted = 0xC0000203,
 
         /// <summary>
+        /// The session's authentication has expired and the session must be reauthenticated.
+        /// <c>STATUS_NETWORK_SESSION_EXPIRED</c> ([MS-SMB2] 3.2.5.1.6, 3.3.5.2.9).
+        /// </summary>
+        NetworkSessionExpired = 0xC000035C,
+
+        /// <summary>
         /// The client and server share no preauthentication integrity hash algorithm.
         /// <c>STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP</c> ([MS-SMB2] 3.3.5.4).
         /// </summary>

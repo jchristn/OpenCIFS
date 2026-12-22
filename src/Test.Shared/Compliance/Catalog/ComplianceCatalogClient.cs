@@ -41,14 +41,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             entries.Add(Entry("CLIENT.RESPONSE.PENDING", "An interim STATUS_PENDING response makes the request async; the final response completes it and both grants count", "3.2.5.1.4, 3.2.5.1.5", ComplianceCatalog.AllDialects));
             entries.Add(Entry("CLIENT.RESPONSE.ZERO_CREDITS", "Responses that grant 0 credits are accepted and the client keeps using the credits it holds", "3.2.5.1.4", ComplianceCatalog.AllDialects));
             entries.Add(Entry("CLIENT.RESPONSE.ERROR_BODY", "An error response with the StructureSize 9 ERROR body returns its status to the application and leaves the session usable", "2.2.2, 3.2.5.1", ComplianceCatalog.AllDialects));
-            entries.Add(new ComplianceCatalogEntry(
-                "CLIENT.RESPONSE.SESSION_EXPIRED",
-                ComplianceArea.Client,
-                "STATUS_NETWORK_SESSION_EXPIRED makes the client reauthenticate the session and retry",
-                "3.2.5.1.6",
-                ComplianceCatalog.AllDialects,
-                ComplianceSupport.NotImplemented,
-                "OpenCIFS.Client has no session reauthentication; the request fails with the status."));
+            entries.Add(Entry("CLIENT.RESPONSE.SESSION_EXPIRED", "STATUS_NETWORK_SESSION_EXPIRED makes the client reauthenticate the session and retry", "3.2.5.1.6", ComplianceCatalog.AllDialects));
 
             // Response dispatch, lease epochs and the end of a session (a scripted server).
             entries.Add(Entry("CLIENT.DISPATCH.BREAK_DEFERRED", "An OPLOCK_BREAK notification that arrives while a request is in flight, or while an abandoned response is drained, is kept for the break waiter and never taken for a response", "3.2.5.1.2, 3.2.5.19", ComplianceCatalog.AllDialects));
