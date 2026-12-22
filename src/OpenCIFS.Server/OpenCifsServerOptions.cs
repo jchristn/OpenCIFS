@@ -229,6 +229,15 @@ namespace OpenCIFS.Server
         public bool RequireEncryptionForSmb3 { get; set; } = true;
 
         /// <summary>
+        /// Whether a WRITE with <c>SMB2_WRITEFLAG_WRITE_THROUGH</c> is accepted on an open created without
+        /// <c>FILE_NO_INTERMEDIATE_BUFFERING</c>. [MS-SMB2] 3.3.5.13 fails such a write with
+        /// <c>STATUS_INVALID_PARAMETER</c> on SMB 2.1 and later; setting this to <c>true</c> accepts it and flushes the
+        /// write to storage, for clients that set the flag on ordinary opens.
+        /// Default value: <c>false</c>.
+        /// </summary>
+        public bool AllowWriteThroughWithoutNoIntermediateBuffering { get; set; }
+
+        /// <summary>
         /// Whether SMB1 is enabled.
         /// Default value: <c>false</c>.
         /// </summary>

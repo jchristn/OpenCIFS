@@ -8,11 +8,11 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 310 | 272 | 36 | 2 | 308 |
-| Compliance-SMB2-1 | 320 | 280 | 36 | 4 | 316 |
-| Compliance-SMB3-0 | 340 | 296 | 38 | 6 | 334 |
-| Compliance-SMB3-0-2 | 340 | 296 | 38 | 6 | 334 |
-| Compliance-SMB3-1-1 | 354 | 308 | 40 | 6 | 348 |
+| Compliance-SMB2-0-2 | 311 | 273 | 36 | 2 | 309 |
+| Compliance-SMB2-1 | 320 | 282 | 36 | 2 | 318 |
+| Compliance-SMB3-0 | 340 | 299 | 38 | 3 | 337 |
+| Compliance-SMB3-0-2 | 340 | 299 | 38 | 3 | 337 |
+| Compliance-SMB3-1-1 | 354 | 311 | 40 | 3 | 351 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
@@ -83,7 +83,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `STATUS.WRITE.FILE_CLOSED` | WRITE to an unknown FileId: STATUS_FILE_CLOSED | 3.3.5.13 | x | x | x | x | x |  | Implemented |
 | `STATUS.WRITE.INVALID_PARAMETER` | WRITE DataOffset above 0x100 or short data: STATUS_INVALID_PARAMETER | 3.3.5.13 | x | x | x | x | x |  | Implemented |
 | `STATUS.WRITE.MAX_WRITE_SIZE` | WRITE Length above MaxWriteSize: STATUS_INVALID_PARAMETER | 3.3.5.13 | x | x | x | x | x |  | Implemented |
-| `STATUS.WRITE.WRITE_THROUGH_WITHOUT_BUFFERING` | SMB2_WRITEFLAG_WRITE_THROUGH on an open without FILE_NO_INTERMEDIATE_BUFFERING: STATUS_INVALID_PARAMETER | 3.3.5.13 | - | n/i | n/i | n/i | n/i |  | Not implemented: Not enforced: Windows and Samba clients set WRITE_THROUGH on ordinary opens, and failing those writes would break them. |
+| `STATUS.WRITE.WRITE_THROUGH_WITHOUT_BUFFERING` | SMB2_WRITEFLAG_WRITE_THROUGH on an open without FILE_NO_INTERMEDIATE_BUFFERING: STATUS_INVALID_PARAMETER | 3.3.5.13 | x | x | x | x | x |  | Implemented |
 | `STATUS.STRUCTURE_SIZE.WRITE` | WRITE StructureSize: STATUS_INVALID_PARAMETER | 3.3.5.2.6 | x | x | x | x | x |  | Implemented |
 | `STATUS.LOCK.LOCK_NOT_GRANTED` | Conflicting FAIL_IMMEDIATELY lock: STATUS_LOCK_NOT_GRANTED | 3.3.5.14.2 | x | x | x | x | x |  | Implemented |
 | `STATUS.LOCK.FILE_LOCK_CONFLICT` | READ or WRITE in a locked range: STATUS_FILE_LOCK_CONFLICT | [MS-FSA] 2.1.4.10 | x | x | x | x | x |  | Implemented |
@@ -171,7 +171,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.CREATE.TWRP` | SMB2_CREATE_TIMEWARP_TOKEN for an unknown snapshot | 2.2.13.2.7, 3.3.5.9.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.RDMA_CHANNEL` | READ and WRITE RDMA channels on TCP: STATUS_INVALID_PARAMETER | 3.3.5.12, 3.3.5.13 | - | - | x | x | x |  | Declined: The server has no RDMA transport. |
 | `FEAT.LOCK.RELEASE_ON_CLOSE` | CLOSE releases byte-range locks | [MS-FSA] 2.1.5.4 | x | x | x | x | x |  | Implemented |
-| `FEAT.LOCK.SEQUENCE` | Lock sequence verification for resilient, durable or multichannel opens | 3.3.5.14 | - | n/i | n/i | n/i | n/i |  | Not implemented: SHOULD; the server does not keep Open.LockSequenceArray. |
+| `FEAT.LOCK.SEQUENCE` | Lock sequence verification for resilient, durable or multichannel opens | 3.3.5.14 | - | x | x | x | x |  | Implemented |
 | `FEAT.QUERY_DIRECTORY.FLAGS` | RESTART_SCANS, RETURN_SINGLE_ENTRY and REOPEN | 2.2.33, 3.3.5.18 | x | x | x | x | x |  | Implemented |
 | `FEAT.ASYNC` | Interim STATUS_PENDING responses with AsyncId, credits on the interim | 3.3.4.2, 3.3.4.1.2 | x | x | x | x | x |  | Implemented |
 | `FEAT.CREDITS` | Credits granted on NEGOTIATE and for nonzero CreditRequest; never zero | 3.3.1.2, 3.3.4.1.2 | x | x | x | x | x |  | Implemented |
@@ -193,7 +193,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.DURABLE.V2_RECONNECT` | SMB2_CREATE_DURABLE_HANDLE_RECONNECT_V2 | 2.2.13.2.12, 3.3.5.9.12 | - | - | x | x | x |  | Implemented |
 | `FEAT.DURABLE.V2_NOT_BELOW_30` | SMB2_CREATE_DURABLE_HANDLE_REQUEST_V2 below 3.0 is not granted | 2.2.13.2.11, 3.3.5.9.10 | x | x | - | - | - |  | Implemented |
 | `FEAT.PERSISTENT` | SMB2_DHANDLE_FLAG_PERSISTENT | 3.3.5.9.10 | - | - | x | x | x |  | Declined: No continuously available shares: the flag is never granted. |
-| `FEAT.CREATE.APP_INSTANCE` | SMB2_CREATE_APP_INSTANCE_ID and VERSION | 3.3.5.9.13 | - | - | n/i | n/i | n/i |  | Not implemented: The contexts are ignored. |
+| `FEAT.CREATE.APP_INSTANCE` | SMB2_CREATE_APP_INSTANCE_ID and VERSION | 3.3.5.9.13 | - | - | x | x | x |  | Implemented |
 | `FEAT.CREATE.SVHDX` | SVHDX_OPEN_DEVICE_CONTEXT | 3.3.5.9.14 | - | - | n/i | n/i | n/i |  | Not implemented: IsSharedVHDSupported is FALSE; the context is ignored. |
 | `FEAT.SIGNING` | Message signing | 3.1.4.1, 3.3.4.1.1 | x | x | x | x | x |  | Implemented |
 | `FEAT.SIGNING.ALGORITHM` | Signing algorithm: HMAC-SHA256 (2.x), AES-128-CMAC (3.0, 3.0.2), negotiated (3.1.1) | 3.1.4.1, 3.3.5.4 | x | x | x | x | x |  | Implemented |

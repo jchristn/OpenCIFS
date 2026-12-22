@@ -298,11 +298,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(firstOpen.Response.PersistentFileId, reconnectResult.Response.PersistentFileId, "Expected SMB 3.0.2 durable-handle v2 reconnect to preserve the persistent file identifier.");
                                 TestAssertions.False(reconnectResult.Response.VolatileFileId == firstOpen.Response.VolatileFileId, "Expected SMB 3.0.2 durable-handle v2 reconnect to allocate a new volatile file identifier.");
                                 Smb2CreateContext[] reconnectCreateContexts = Smb2CreateContextCodec.Decode(reconnectResult.Response.CreateContexts);
-                                TestAssertions.Equal(1, reconnectCreateContexts.Length, "Expected the SMB 3.0.2 durable-handle v2 reconnect to return a single durable response context.");
-                                TestAssertions.True(Smb2DurableHandleResponseV2Context.IsMatch(reconnectCreateContexts[0]), "Expected the SMB 3.0.2 durable-handle v2 reconnect response to retain a durable-handle v2 response context.");
-                                Smb2DurableHandleResponseV2Context reconnectDurableResponse = Smb2DurableHandleResponseV2Context.ReadFrom(reconnectCreateContexts[0]);
-                                TestAssertions.Equal(300000U, reconnectDurableResponse.Timeout, "Expected SMB 3.0.2 durable-handle v2 reconnect to preserve the bounded durable timeout.");
-                                TestAssertions.Equal(Smb2DurableHandleFlags.None, reconnectDurableResponse.Flags, "Expected SMB 3.0.2 durable-handle v2 reconnect to stay non-persistent.");
+                                TestAssertions.Equal(0, reconnectCreateContexts.Length, "Expected the SMB 3.0.2 durable-handle v2 reconnect response to carry no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2 ([MS-SMB2] 3.3.5.9.12 \"Response Construction\").");
                             }
                             finally
                             {

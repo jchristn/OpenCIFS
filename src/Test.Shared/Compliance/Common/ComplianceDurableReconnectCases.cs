@@ -77,6 +77,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                             ComplianceAssert.Error(NtStatus.InvalidParameter, persistent, dialect, "DH2C with SMB2_DHANDLE_FLAG_PERSISTENT for an open that is not persistent (3.3.5.9.12 step 2.16)");
                             ComplianceMessage clean = await peer.CreateAsync("v2-blob.txt", innerToken, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { reconnect }).ConfigureAwait(false);
                             ComplianceAssert.Status(NtStatus.Success, clean, "The failed reconnects leave the open reclaimable");
+                            TestAssertions.True(ComplianceCreateResponse.Parse(clean.Body).FindContext("DH2Q") == null, "A DH2C reconnect response carries no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2 ([MS-SMB2] 3.3.5.9.12 \"Response Construction\").");
                             await peer.CloseAsync(ComplianceCreateResponse.Parse(clean.Body), innerToken).ConfigureAwait(false);
                         });
                     }));

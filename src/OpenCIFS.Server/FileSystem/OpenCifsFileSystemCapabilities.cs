@@ -102,6 +102,30 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// The cluster size the server rounds every reported AllocationSize up to ([MS-FSA] 2.1.5.4 BlockAlign), in
+        /// bytes. It should equal <see cref="OpenCifsFileSystemVolumeInformation.BytesPerSector" /> times
+        /// <see cref="OpenCifsFileSystemVolumeInformation.SectorsPerAllocationUnit" />.
+        /// Default: <c>4096</c>. Must be a power of two from <c>512</c> to <c>2097152</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is not a power of two in range.</exception>
+        public uint ClusterSize
+        {
+            get
+            {
+                return _ClusterSize;
+            }
+            set
+            {
+                if (value < 512 || value > 2097152 || (value & (value - 1)) != 0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(ClusterSize), "ClusterSize must be a power of two from 512 to 2097152.");
+                }
+
+                _ClusterSize = value;
+            }
+        }
+
+        /// <summary>
         /// Create a copy of the capabilities.
         /// </summary>
         /// <returns>An independent copy.</returns>
@@ -118,10 +142,17 @@ namespace OpenCIFS.Server
                 SupportsLocking = SupportsLocking,
                 SupportsNotifications = SupportsNotifications,
                 FileSystemName = FileSystemName,
-                MaximumComponentNameLength = MaximumComponentNameLength
+                MaximumComponentNameLength = MaximumComponentNameLength,
+                ClusterSize = ClusterSize
             };
         }
 
+        /// <summary>
+        /// The default <see cref="ClusterSize" />: 4096 bytes.
+        /// </summary>
+        public const uint DefaultClusterSize = 4096;
+
+        private uint _ClusterSize = DefaultClusterSize;
         private string _FileSystemName = "NTFS";
         private int _MaximumComponentNameLength = 255;
     }

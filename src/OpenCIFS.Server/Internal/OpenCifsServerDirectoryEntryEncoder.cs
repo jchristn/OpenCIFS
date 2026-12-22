@@ -47,8 +47,9 @@ namespace OpenCIFS.Server
         /// <param name="name">Entry name.</param>
         /// <param name="information">Entry metadata.</param>
         /// <param name="nameBytesToCopy">Bytes of the UTF-16 name to copy; FileNameLength always carries the full length.</param>
+        /// <param name="allocationSize">AllocationSize to report, already block-aligned ([MS-FSA] 2.1.5.4).</param>
         /// <returns>Bytes written.</returns>
-        internal static int Write(byte[] buffer, int offset, FileInformationClass informationClass, string name, OpenCifsFileInformation information, int nameBytesToCopy)
+        internal static int Write(byte[] buffer, int offset, FileInformationClass informationClass, string name, OpenCifsFileInformation information, int nameBytesToCopy, ulong allocationSize)
         {
             int fixedLength = GetFixedLength(informationClass);
             Span<byte> entry = buffer.AsSpan(offset, fixedLength + nameBytesToCopy);
@@ -68,7 +69,7 @@ namespace OpenCIFS.Server
             BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(24), ToFileTime(information.LastWriteTimeUtc));
             BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(32), ToFileTime(information.ChangeTimeUtc));
             BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(40), information.IsDirectory ? 0UL : (ulong)information.EndOfFile);
-            BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(48), information.IsDirectory ? 0UL : (ulong)information.AllocationSize);
+            BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(48), information.IsDirectory ? 0UL : allocationSize);
             BinaryPrimitives.WriteUInt32LittleEndian(entry.Slice(56), (uint)NormalizeAttributes(information));
             BinaryPrimitives.WriteUInt32LittleEndian(entry.Slice(60), (uint)fullNameLength);
 

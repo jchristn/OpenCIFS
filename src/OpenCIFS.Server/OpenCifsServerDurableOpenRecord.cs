@@ -73,6 +73,21 @@ namespace OpenCIFS.Server
         /// </summary>
         public long CurrentByteOffset { get; set; }
 
+        /// <summary>
+        /// Open.AppInstanceId and its version ([MS-SMB2] 3.3.5.9.13), kept so another client can reclaim the open.
+        /// </summary>
+        public OpenCifsServerAppInstance? AppInstance { get; set; }
+
+        /// <summary>
+        /// Connection.ClientGuid of the connection the open was detached from.
+        /// </summary>
+        public Guid ClientGuid { get; set; }
+
+        /// <summary>
+        /// Open.CreateOptions of the original CREATE.
+        /// </summary>
+        public Smb2CreateOptions CreateOptions { get; set; }
+
         public DateTimeOffset DetachedAtUtc { get; set; }
 
         public string SharedOpenId { get; set; } = string.Empty;

@@ -113,6 +113,12 @@ namespace OpenCIFS.Protocol
         RangeNotLocked = 0xC000007E,
 
         /// <summary>
+        /// The file was closed because another instance of the application took it over ([MS-ERREF] 2.3.1
+        /// STATUS_FILE_FORCED_CLOSED; [MS-SMB2] 3.3.5.9.13).
+        /// </summary>
+        FileForcedClosed = 0xC00000B6,
+
+        /// <summary>
         /// Internal error ([MS-ERREF] 2.3.1 STATUS_INTERNAL_ERROR).
         /// </summary>
         InternalError = 0xC00000E5,

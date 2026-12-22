@@ -3517,9 +3517,14 @@
                                         new Smb2EchoRequest().ToByteArray())
                                 });
 
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => host.HandleCompoundRequestPacket(requestPacket),
-                                "Expected the server to reject compounded packets that mix unrelated and related SMB2 operation styles.");
+                            Smb2CompoundPacket mixedResponse = host.HandleCompoundRequestPacket(requestPacket);
+                            TestAssertions.Equal(3, mixedResponse.Entries.Count, "Every request of a mixed chain gets a response.");
+
+                            for (int index = 0; index < mixedResponse.Entries.Count; index++)
+                            {
+                                TestAssertions.Equal(NtStatus.InvalidParameter, mixedResponse.Entries[index].Header.Status, "[MS-SMB2] 3.3.5.2.7: each request of a send that mixes related and unrelated requests fails with STATUS_INVALID_PARAMETER.");
+                            }
+
                             return Task.CompletedTask;
                         })
                 });
@@ -4842,7 +4847,7 @@
                                     });
                                 TestAssertions.Equal(NtStatus.Success, standardResult.Status, "Expected FILE_STANDARD_INFORMATION query to succeed.");
                                 FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(standardResult.Response.OutputBuffer);
-                                TestAssertions.Equal(64UL, standardInformation.AllocationSize, "Unexpected FILE_STANDARD_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, standardInformation.AllocationSize, "Unexpected FILE_STANDARD_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, standardInformation.EndOfFile, "Unexpected FILE_STANDARD_INFORMATION EOF size.");
                                 TestAssertions.False(standardInformation.DeletePending, "The open should not be delete-pending before FILE_DISPOSITION_INFORMATION runs.");
 
@@ -5879,7 +5884,7 @@
                                     });
                                 TestAssertions.Equal(NtStatus.Success, movedChildStandardResult.Status, "Expected FILE_STANDARD_INFORMATION on the moved child file to succeed.");
                                 FileStandardInformation movedChildStandardInformation = FileStandardInformation.ReadFrom(movedChildStandardResult.Response.OutputBuffer);
-                                TestAssertions.Equal(128UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state to move with the renamed directory subtree.");
+                                TestAssertions.Equal(4096UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state, block-aligned to the 4096-byte cluster ([MS-FSA] 2.1.5.15.1), to move with the renamed directory subtree.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> movedChildClose = host.HandleClose(
                                     sessionId,
@@ -7625,11 +7630,7 @@
                                 TestAssertions.Equal(firstOpen.Response.PersistentFileId, reconnectResult.Response.PersistentFileId, "Expected SMB 3.0.2 durable-handle v2 reconnect to preserve the persistent file identifier.");
                                 TestAssertions.False(reconnectResult.Response.VolatileFileId == firstOpen.Response.VolatileFileId, "Expected SMB 3.0.2 durable-handle v2 reconnect to allocate a new volatile file identifier.");
                                 Smb2CreateContext[] reconnectCreateContexts = Smb2CreateContextCodec.Decode(reconnectResult.Response.CreateContexts);
-                                TestAssertions.Equal(1, reconnectCreateContexts.Length, "Expected the SMB 3.0.2 durable-handle v2 reconnect to return a single durable response context.");
-                                TestAssertions.True(Smb2DurableHandleResponseV2Context.IsMatch(reconnectCreateContexts[0]), "Expected the SMB 3.0.2 durable-handle v2 reconnect response to retain a durable-handle v2 response context.");
-                                Smb2DurableHandleResponseV2Context reconnectDurableResponse = Smb2DurableHandleResponseV2Context.ReadFrom(reconnectCreateContexts[0]);
-                                TestAssertions.Equal(300000U, reconnectDurableResponse.Timeout, "Expected SMB 3.0.2 durable-handle v2 reconnect to preserve the bounded durable timeout.");
-                                TestAssertions.Equal(Smb2DurableHandleFlags.None, reconnectDurableResponse.Flags, "Expected SMB 3.0.2 durable-handle v2 reconnect to stay non-persistent.");
+                                TestAssertions.Equal(0, reconnectCreateContexts.Length, "Expected the SMB 3.0.2 durable-handle v2 reconnect response to carry no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2 ([MS-SMB2] 3.3.5.9.12 \"Response Construction\").");
                             }
                             finally
                             {

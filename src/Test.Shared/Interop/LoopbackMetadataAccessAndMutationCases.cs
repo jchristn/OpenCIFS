@@ -178,7 +178,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(openState.PersistentFileId, openState.VolatileFileId, FileInformationClass.StandardInformation));
                                 FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, standardResult.Status, standardResult.Response));
-                                TestAssertions.Equal(64UL, standardInformation.AllocationSize, "Unexpected loopback FILE_STANDARD_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, standardInformation.AllocationSize, "Unexpected loopback FILE_STANDARD_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, standardInformation.EndOfFile, "Unexpected loopback FILE_STANDARD_INFORMATION EOF size.");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> basicQueryResult = server.HandleQueryInfo(

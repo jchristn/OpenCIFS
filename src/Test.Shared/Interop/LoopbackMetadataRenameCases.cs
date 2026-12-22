@@ -97,7 +97,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(movedChildOpen.PersistentFileId, movedChildOpen.VolatileFileId, FileInformationClass.StandardInformation));
                                 FileStandardInformation movedChildStandardInformation = FileStandardInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(movedChildOpen.PersistentFileId, movedChildOpen.VolatileFileId, movedChildStandardResult.Status, movedChildStandardResult.Response));
-                                TestAssertions.Equal(96UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state to move with the renamed directory subtree.");
+                                TestAssertions.Equal(4096UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state, block-aligned to the 4096-byte cluster ([MS-FSA] 2.1.5.15.1), to move with the renamed directory subtree.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> movedChildCloseResult = server.HandleClose(
                                     client.SessionId!.Value,

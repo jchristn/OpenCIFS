@@ -9,6 +9,7 @@ namespace OpenCIFS.Server
     public sealed partial class OpenCifsServerHost
     {
         private const uint FsctlQuerySharedVirtualDiskSupport = 0x00090300U;
+        private const uint FileNoIntermediateBuffering = 0x00000008U;
         private const uint FsctlSvhdxSyncTunnelRequest = 0x00090304U;
         private const uint FsctlSvhdxAsyncTunnelRequest = 0x00090364U;
 
@@ -247,6 +248,23 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
             }
 
+            // [MS-SMB2] 3.3.5.13: on SMB 2.1 and later, SMB2_WRITEFLAG_WRITE_THROUGH (without
+            // SMB2_WRITEFLAG_WRITE_UNBUFFERED on SMB 3.0.2 and 3.1.1) on an open whose CreateOptions lack
+            // FILE_NO_INTERMEDIATE_BUFFERING fails with STATUS_INVALID_PARAMETER.
+            bool writeThrough = (request.Flags & Smb2WriteFlags.WriteThrough) != 0 &&
+                _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value != SmbDialect.Smb2002;
+
+            if (writeThrough && !Options.AllowWriteThroughWithoutNoIntermediateBuffering)
+            {
+                bool unbuffered = (request.Flags & Smb2WriteFlags.WriteUnbuffered) != 0 && _NegotiatedDialect!.Value >= SmbDialect.Smb302;
+
+                if (!unbuffered && ((uint)openRecord.CreateOptions & FileNoIntermediateBuffering) == 0)
+                {
+                    return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
+                }
+            }
+
             if (request.DataBuffer.Length == 0)
             {
                 Smb2WriteResponse emptyWriteResponse = new Smb2WriteResponse { Count = 0 };
@@ -272,6 +290,13 @@ namespace OpenCIFS.Server
                 try
                 {
                     await openRecord.FileSystem!.WriteAsync(openRecord.CallerContext!, openRecord.Handle, (long)request.Offset, request.DataBuffer, timestampUpdates, cancellationToken).ConfigureAwait(false);
+
+                    // [MS-SMB2] 3.3.5.13: a write-through write reaches underlying storage before completion.
+                    if (writeThrough)
+                    {
+                        await openRecord.FileSystem.FlushAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false);
+                    }
+
                     storage.Succeed();
                 }
                 catch (Exception exception) when (IsStorageException(exception))
@@ -524,7 +549,7 @@ namespace OpenCIFS.Server
                 {
                     try
                     {
-                        metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false));
+                        metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false), openRecord.FileSystem);
                     }
                     catch (Exception exception) when (IsStorageException(exception))
                     {
@@ -855,6 +880,9 @@ namespace OpenCIFS.Server
                     SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates,
                     CurrentByteOffset = openRecord.CurrentByteOffset,
+                    AppInstance = openRecord.AppInstance,
+                    ClientGuid = _NegotiatedClientGuid,
+                    CreateOptions = openRecord.CreateOptions,
                     SharedOpenId = openRecord.SharedOpenId,
                     FileKey = openRecord.FileKey
                 };

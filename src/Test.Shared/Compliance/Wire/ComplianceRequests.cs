@@ -268,7 +268,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             for (int index = 0; index < contexts.Count; index++)
             {
                 int start = writer.Length;
-                byte[] nameBytes = Encoding.ASCII.GetBytes(contexts[index].Name);
+                byte[] nameBytes = Encoding.Latin1.GetBytes(contexts[index].Name);
                 byte[] data = contexts[index].Data;
                 int dataOffset = data.Length == 0 ? 0 : Align8(16 + nameBytes.Length);
                 writer.U32(0).U16(16).U16((ushort)nameBytes.Length).U16(0).U16((ushort)dataOffset).U32((uint)data.Length);

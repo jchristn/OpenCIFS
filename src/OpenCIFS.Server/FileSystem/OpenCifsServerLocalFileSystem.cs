@@ -109,6 +109,7 @@ namespace OpenCIFS.Server
             ArgumentNullException.ThrowIfNull(context);
             cancellationToken.ThrowIfCancellationRequested();
             OpenCifsFileSystemVolumeInformation information = new OpenCifsFileSystemVolumeInformation();
+            information.SectorsPerAllocationUnit = Math.Max(1U, _Capabilities.ClusterSize / information.BytesPerSector);
             string volumeRoot = Path.GetPathRoot(RootPath) ?? RootPath;
             DriveInfo? drive = TryGetDriveInfo(volumeRoot);
             ulong bytesPerAllocationUnit = (ulong)information.BytesPerSector * information.SectorsPerAllocationUnit;

@@ -104,6 +104,7 @@ namespace OpenCIFS.Server
                 VolumeSerialNumber = _VolumeSerialNumber,
                 VolumeCreationTimeUtc = _VolumeCreationTimeUtc
             };
+            information.SectorsPerAllocationUnit = Math.Max(1U, _Capabilities.ClusterSize / information.BytesPerSector);
             ulong unit = (ulong)information.BytesPerSector * information.SectorsPerAllocationUnit;
 
             lock (_Sync)

@@ -1,6 +1,7 @@
 namespace OpenCIFS.Server
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.Threading;
     using System.Threading.Tasks;
@@ -11,6 +12,12 @@ namespace OpenCIFS.Server
     {
         private const uint InvalidDesiredAccessMask = 0x0CE0FE00U;
         private const int AllocationSizeContextDataLength = 8;
+        private const int AppInstanceIdContextDataLength = 20;
+        private const int AppInstanceVersionContextDataLength = 24;
+
+        // [MS-SMB2] 2.2.13.2: SMB2_CREATE_APP_INSTANCE_ID and SMB2_CREATE_APP_INSTANCE_VERSION context names.
+        private static readonly byte[] AppInstanceIdContextName = new byte[] { 0x45, 0xBC, 0xA6, 0x6A, 0xEF, 0xA7, 0xF7, 0x4A, 0x90, 0x08, 0xFA, 0x46, 0x2E, 0x14, 0x4D, 0x74 };
+        private static readonly byte[] AppInstanceVersionContextName = new byte[] { 0xB9, 0x82, 0xD0, 0xB7, 0x3B, 0x56, 0x07, 0x4F, 0xA0, 0x7B, 0x52, 0x4A, 0x81, 0x16, 0xA0, 0x10 };
         private const uint FileAllAccess = 0x001F01FFU;
         private const uint ReadOnlyClearedAccess = 0x00000046U;
 
@@ -79,6 +86,10 @@ namespace OpenCIFS.Server
             long requestedAllocationSize = 0;
             bool maximalAccessRequested = false;
             bool diskIdRequested = false;
+            OpenCifsServerAppInstance? appInstance = null;
+            bool appInstanceVersionPresent = false;
+            ulong appInstanceVersionHigh = 0;
+            ulong appInstanceVersionLow = 0;
 
             for (int index = 0; index < createContexts.Length; index++)
             {
@@ -94,6 +105,32 @@ namespace OpenCIFS.Server
                 if (IsCreateContextName(createContext, "QFid"))
                 {
                     diskIdRequested = true;
+                    continue;
+                }
+
+                if (IsCreateContextName(createContext, AppInstanceIdContextName))
+                {
+                    // [MS-SMB2] 2.2.13.2.13: StructureSize (20), Reserved, AppInstanceId (16 bytes).
+                    if (createContext.Data.Length < AppInstanceIdContextDataLength)
+                    {
+                        return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
+                    }
+
+                    appInstance = new OpenCifsServerAppInstance { Id = new Guid(createContext.Data.AsSpan(4, 16)) };
+                    continue;
+                }
+
+                if (IsCreateContextName(createContext, AppInstanceVersionContextName))
+                {
+                    // [MS-SMB2] 2.2.13.2.15: StructureSize (24), Reserved, Padding, AppInstanceVersionHigh and Low.
+                    if (createContext.Data.Length < AppInstanceVersionContextDataLength)
+                    {
+                        return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
+                    }
+
+                    appInstanceVersionPresent = true;
+                    appInstanceVersionHigh = BinaryPrimitives.ReadUInt64LittleEndian(createContext.Data.AsSpan(8, 8));
+                    appInstanceVersionLow = BinaryPrimitives.ReadUInt64LittleEndian(createContext.Data.AsSpan(16, 8));
                     continue;
                 }
 
@@ -262,6 +299,28 @@ namespace OpenCIFS.Server
 
             string fullPath = OpenCifsServerPathUtilities.CombineLogical(treeRecord.ShareName, relativePath);
 
+            // [MS-SMB2] 3.3.5.9.13: the contexts belong to the SMB 3.x dialect family, and the version context to 3.1.1.
+            if (appInstance != null && (!_NegotiatedDialect.HasValue || _NegotiatedDialect.Value < SmbDialect.Smb30))
+            {
+                appInstance = null;
+            }
+
+            if (appInstance != null)
+            {
+                if (appInstanceVersionPresent && _NegotiatedDialect!.Value >= SmbDialect.Smb311)
+                {
+                    appInstance.HasVersion = true;
+                    appInstance.VersionHigh = appInstanceVersionHigh;
+                    appInstance.VersionLow = appInstanceVersionLow;
+                }
+
+                NtStatus appInstanceStatus = await CloseOpensOfAppInstanceAsync(fileSystem, treeRecord.ShareName, fullPath, appInstance, cancellationToken).ConfigureAwait(false);
+
+                if (appInstanceStatus != NtStatus.Success)
+                {
+                    return CreateOperationResult(appInstanceStatus, new Smb2CreateResponse());
+                }
+            }
 
             if (Options.RequestCallbacks?.CreateCallback != null)
             {
@@ -410,6 +469,8 @@ namespace OpenCIFS.Server
             ServerOpenRecord openRecord = new ServerOpenRecord
             {
                 OwnerHost = this,
+                AppInstance = appInstance,
+                CreateOptions = request.CreateOptions,
                 SessionId = sessionId,
                 TreeId = treeId,
                 ShareName = treeRecord.ShareName,
@@ -613,7 +674,7 @@ namespace OpenCIFS.Server
                     }
                 }
 
-                FileMetadata metadata = ToFileMetadata(information);
+                FileMetadata metadata = ToFileMetadata(information, fileSystem);
                 List<Smb2CreateContext> responseCreateContexts = new List<Smb2CreateContext>();
 
                 if (durableHandleGranted)
@@ -1152,6 +1213,8 @@ namespace OpenCIFS.Server
                     SuppressModificationTimeUpdates = durableOpenRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = durableOpenRecord.SuppressChangeTimeUpdates,
                     CurrentByteOffset = durableOpenRecord.CurrentByteOffset,
+                    AppInstance = durableOpenRecord.AppInstance,
+                    CreateOptions = durableOpenRecord.CreateOptions,
                     SharedOpenId = durableOpenRecord.SharedOpenId,
                     FileKey = durableOpenRecord.FileKey,
                     IsFinalized = true
@@ -1187,17 +1250,16 @@ namespace OpenCIFS.Server
                     UpdateLeaseStateForTrackedOpens(attachedLeaseRecord);
                 }
 
-                FileMetadata metadata = ToFileMetadata(information);
-                List<Smb2CreateContext> responseCreateContexts = new List<Smb2CreateContext>
+                FileMetadata metadata = ToFileMetadata(information, durableOpenRecord.FileSystem);
+                List<Smb2CreateContext> responseCreateContexts = new List<Smb2CreateContext>();
+
+                // [MS-SMB2] 3.3.5.9.7 step 15: a DHnC reconnect MAY carry SMB2_CREATE_DURABLE_HANDLE_RESPONSE, as Windows
+                // servers do. 3.3.5.9.12 "Response Construction" adds only the lease context, so a DH2C reconnect
+                // response has no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2.
+                if (!reconnect.IsVersion2)
                 {
-                    durableOpenRecord.UsesDurableHandleV2
-                        ? new Smb2DurableHandleResponseV2Context
-                        {
-                            Timeout = durableOpenRecord.DurableTimeoutMs,
-                            Flags = durableOpenRecord.IsPersistent ? Smb2DurableHandleFlags.Persistent : Smb2DurableHandleFlags.None
-                        }.ToCreateContext()
-                        : Smb2DurableHandleResponseContext.Create()
-                };
+                    responseCreateContexts.Add(Smb2DurableHandleResponseContext.Create());
+                }
 
                 if (attachedLeaseRecord != null && leaseRequestContext != null)
                 {
@@ -1380,6 +1442,127 @@ namespace OpenCIFS.Server
             }
 
             return matchingOpens;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.9.13: the opens of another client (Connection.ClientGuid differs) with the same AppInstanceId,
+        /// path and share are closed as in 3.3.4.17, attached or detached; on SMB 3.1.1 an open whose
+        /// application instance version is not lower than the request's fails the CREATE with STATUS_FILE_FORCED_CLOSED.
+        /// </summary>
+        private async Task<NtStatus> CloseOpensOfAppInstanceAsync(IOpenCifsFileSystem fileSystem, string shareName, string fullPath, OpenCifsServerAppInstance appInstance, CancellationToken cancellationToken)
+        {
+            StringComparison pathComparison = GetPathComparison(fileSystem);
+            bool checkVersion = _NegotiatedDialect.HasValue && _NegotiatedDialect.Value >= SmbDialect.Smb311;
+            List<OpenCifsServerHost> attachedHosts = new List<OpenCifsServerHost>();
+            List<ServerSessionRecord> attachedSessions = new List<ServerSessionRecord>();
+            List<ulong> attachedVolatileIds = new List<ulong>();
+            List<OpenCifsServerDurableOpenRecord> detached = new List<OpenCifsServerDurableOpenRecord>();
+
+            foreach (OpenCifsServerHost host in _SharedState.Hosts)
+            {
+                if (host._NegotiatedClientGuid == _NegotiatedClientGuid)
+                {
+                    continue;
+                }
+
+                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
+                {
+                    foreach (KeyValuePair<ulong, ServerOpenRecord> entry in sessionRecord.Opens)
+                    {
+                        ServerOpenRecord openRecord = entry.Value;
+
+                        if (IsAppInstanceMatch(openRecord.AppInstance, openRecord.FileSystem, openRecord.ShareName, openRecord.FullPath, appInstance, fileSystem, shareName, fullPath, pathComparison))
+                        {
+                            if (checkVersion && IsAppInstanceVersionNotLower(openRecord.AppInstance!, appInstance))
+                            {
+                                return NtStatus.FileForcedClosed;
+                            }
+
+                            attachedHosts.Add(host);
+                            attachedSessions.Add(sessionRecord);
+                            attachedVolatileIds.Add(entry.Key);
+                        }
+                    }
+                }
+            }
+
+            OpenCifsServerDurableOpenRecord[] detachedOpens = _SharedState.DetachedDurableOpensSnapshot;
+
+            for (int index = 0; index < detachedOpens.Length; index++)
+            {
+                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedOpens[index];
+
+                if (durableOpenRecord.ClientGuid != _NegotiatedClientGuid &&
+                    IsAppInstanceMatch(durableOpenRecord.AppInstance, durableOpenRecord.FileSystem, durableOpenRecord.ShareName, durableOpenRecord.FullPath, appInstance, fileSystem, shareName, fullPath, pathComparison))
+                {
+                    if (checkVersion && IsAppInstanceVersionNotLower(durableOpenRecord.AppInstance!, appInstance))
+                    {
+                        return NtStatus.FileForcedClosed;
+                    }
+
+                    detached.Add(durableOpenRecord);
+                }
+            }
+
+            // The maximal access of every user includes GENERIC_READ (no security descriptors are kept; see
+            // CreateMaximalAccessResponseContext), so every such open is closed.
+            for (int index = 0; index < attachedHosts.Count; index++)
+            {
+                await attachedHosts[index].CloseOpenRecordAsync(attachedSessions[index], attachedVolatileIds[index], cancellationToken).ConfigureAwait(false);
+            }
+
+            for (int index = 0; index < detached.Count; index++)
+            {
+                if (_SharedState.TryTakeDetachedDurableOpen(detached[index].PersistentFileId, out OpenCifsServerDurableOpenRecord? taken) && taken != null)
+                {
+                    await ReleaseDetachedDurableOpenAsync(taken, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            return NtStatus.Success;
+        }
+
+        private static bool IsAppInstanceMatch(
+            OpenCifsServerAppInstance? existing,
+            IOpenCifsFileSystem? existingFileSystem,
+            string existingShareName,
+            string existingFullPath,
+            OpenCifsServerAppInstance requested,
+            IOpenCifsFileSystem fileSystem,
+            string shareName,
+            string fullPath,
+            StringComparison pathComparison)
+        {
+            return existing != null &&
+                existing.Id == requested.Id &&
+                ReferenceEquals(existingFileSystem, fileSystem) &&
+                string.Equals(existingShareName, shareName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existingFullPath, fullPath, pathComparison);
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.9.13 (SMB 3.1.1): an open with an application instance version fails the CREATE when the
+        /// request carries no version, or a version that is not higher.
+        /// </summary>
+        private static bool IsAppInstanceVersionNotLower(OpenCifsServerAppInstance existing, OpenCifsServerAppInstance requested)
+        {
+            if (!existing.HasVersion)
+            {
+                return false;
+            }
+
+            if (!requested.HasVersion)
+            {
+                return true;
+            }
+
+            return existing.VersionHigh > requested.VersionHigh ||
+                (existing.VersionHigh == requested.VersionHigh && existing.VersionLow >= requested.VersionLow);
+        }
+
+        private static bool IsCreateContextName(Smb2CreateContext createContext, byte[] name)
+        {
+            return createContext.Name.AsSpan().SequenceEqual(name);
         }
 
         private static bool IsCreateContextName(Smb2CreateContext createContext, string name)

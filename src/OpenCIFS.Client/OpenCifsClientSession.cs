@@ -1602,8 +1602,18 @@
 
                     if (Smb2DurableHandleReconnectV2Context.IsMatch(requestCreateContexts[index]))
                     {
+                        // [MS-SMB2] 3.3.5.9.12: a successful DH2C reconnect returns the durable open without a
+                        // SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2, and it stays durable.
                         durableCreateGuid = Smb2DurableHandleReconnectV2Context.ReadFrom(requestCreateContexts[index]).CreateGuid;
+                        durableGranted = status == NtStatus.Success;
+                        durableHandleV2Granted = durableGranted;
                         break;
+                    }
+
+                    if (Smb2DurableHandleReconnectContext.IsMatch(requestCreateContexts[index]))
+                    {
+                        // [MS-SMB2] 3.3.5.9.7: the DHnC response context is optional; the reconnected open stays durable.
+                        durableGranted = status == NtStatus.Success;
                     }
                 }
             }

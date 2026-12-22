@@ -1207,6 +1207,11 @@ namespace OpenCIFS.Server
 
             Smb2ChangeNotifyRequestValidator.Validate(request);
             ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.ChangeNotify, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
+            return HandleChangeNotifyCore(requestHeader, request);
+        }
+
+        private OpenCifsServerAsyncResponse HandleChangeNotifyCore(Smb2Header requestHeader, Smb2ChangeNotifyRequest request)
+        {
 
             if (!TryGetAuthenticatedTree(requestHeader.SessionId, requestHeader.TreeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -1341,11 +1346,7 @@ namespace OpenCIFS.Server
 
             WriteDiagnostic("Dispatching compounded request packet with " + requestPacket.Entries.Count + " entr" + (requestPacket.Entries.Count == 1 ? "y" : "ies") + ".");
 
-            if ((requestPacket.Entries[0].Header.Flags & Smb2HeaderFlags.RelatedOperations) != 0)
-            {
-                throw new ProtocolValidationException("The first compounded SMB2 request cannot set RelatedOperations.", nameof(requestPacket));
-            }
-
+            bool firstEntryRelated = (requestPacket.Entries[0].Header.Flags & Smb2HeaderFlags.RelatedOperations) != 0;
             bool anyRelatedEntries = false;
             bool anyUnrelatedEntriesAfterFirst = false;
 
@@ -1361,9 +1362,20 @@ namespace OpenCIFS.Server
                 }
             }
 
-            if (anyRelatedEntries && anyUnrelatedEntriesAfterFirst)
+            // [MS-SMB2] 3.3.5.2.7: the two styles mixed in one transport send fail each request with
+            // STATUS_INVALID_PARAMETER. 3.3.5.2.7.2: a first request with SMB2_FLAGS_RELATED_OPERATIONS has no
+            // operation to inherit from; as Windows servers do, it fails with STATUS_INVALID_PARAMETER, and the related
+            // requests after it inherit that failure. Neither drops the connection.
+            if ((anyRelatedEntries && anyUnrelatedEntriesAfterFirst) || firstEntryRelated)
             {
-                throw new ProtocolValidationException("SMB2 compounded request chains cannot mix unrelated and related styles in the current surface.", nameof(requestPacket));
+                List<Smb2CompoundPacketEntry> mixedResponses = new List<Smb2CompoundPacketEntry>(requestPacket.Entries.Count);
+
+                for (int index = 0; index < requestPacket.Entries.Count; index++)
+                {
+                    mixedResponses.Add(CreateVerificationFailureEntry(requestPacket.Entries[index].Header, NtStatus.InvalidParameter));
+                }
+
+                return new Smb2CompoundPacket(mixedResponses);
             }
 
             if (anyRelatedEntries)
@@ -1408,6 +1420,7 @@ namespace OpenCIFS.Server
                     effectiveHeader.SessionId = compoundedSessionId;
                 }
 
+                CurrentRequest.CompoundEntryIsLast = index == requestPacket.Entries.Count - 1;
                 Smb2CompoundPacketEntry responseEntry = await HandleCompoundRequestEntryAsync(new Smb2CompoundPacketEntry(effectiveHeader, requestEntry.Payload), cancellationToken).ConfigureAwait(false);
                 WriteDiagnostic(
                     "Completed request entry " +
@@ -3349,6 +3362,44 @@ namespace OpenCIFS.Server
             return responseHeader;
         }
 
+        /// <summary>
+        /// CHANGE_NOTIFY inside a compounded request ([MS-SMB2] 3.3.5.2.7): the server may fail an operation in a chain
+        /// that needs asynchronous processing. As Windows servers do (3.3.5.2.7 behavior note), it fails one that is
+        /// not last with STATUS_INTERNAL_ERROR; the last one is processed like a lone request, so it completes at once
+        /// or is answered with an interim response (3.3.4.2) inside the compounded response and completes later.
+        /// </summary>
+        private Smb2CompoundPacketEntry HandleCompoundedChangeNotify(Smb2Header requestHeader, Smb2ChangeNotifyRequest request, bool isLastEntry, Smb2HeaderFlags responseFlags)
+        {
+            OpenCifsServerAsyncResponse result;
+
+            try
+            {
+                Smb2ChangeNotifyRequestValidator.Validate(request);
+            }
+            catch (ProtocolValidationException)
+            {
+                return CreateCompoundedChangeNotifyError(requestHeader, NtStatus.InvalidParameter, responseFlags);
+            }
+
+            if (!isLastEntry)
+            {
+                return CreateCompoundedChangeNotifyError(requestHeader, NtStatus.InternalError, responseFlags);
+            }
+
+            result = HandleChangeNotifyCore(requestHeader, request);
+            result.Header.Flags |= responseFlags;
+            return new Smb2CompoundPacketEntry(result.Header, result.Payload);
+        }
+
+        private Smb2CompoundPacketEntry CreateCompoundedChangeNotifyError(Smb2Header requestHeader, NtStatus status, Smb2HeaderFlags responseFlags)
+        {
+            Smb2ErrorResponse errorResponse = new Smb2ErrorResponse();
+            Smb2ErrorResponseValidator.Validate(errorResponse);
+            return new Smb2CompoundPacketEntry(
+                CreateResponseHeader(requestHeader, status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId, additionalFlags: responseFlags),
+                errorResponse.ToByteArray());
+        }
+
         private OpenCifsServerAsyncResponse CreateChangeNotifyErrorResponse(Smb2Header requestHeader, NtStatus status, ulong sessionId, uint treeId)
         {
             Smb2ErrorResponse errorResponse = new Smb2ErrorResponse();
@@ -3630,6 +3681,10 @@ namespace OpenCIFS.Server
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, queryDirectoryResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         queryDirectoryResult.Response.ToByteArray());
+                case Smb2Command.ChangeNotify:
+                    Smb2ChangeNotifyRequest unrelatedChangeNotifyRequest = Smb2ChangeNotifyRequest.ReadFrom(trimmedPayload);
+                    ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.ChangeNotify, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
+                    return HandleCompoundedChangeNotify(requestHeader, unrelatedChangeNotifyRequest, CurrentRequest.CompoundEntryIsLast, Smb2HeaderFlags.None);
                 default:
                     throw new ProtocolValidationException("The SMB2 command is not supported by the current compounded-request surface.", nameof(requestEntry));
             }
@@ -3651,6 +3706,7 @@ namespace OpenCIFS.Server
 
             for (int index = 0; index < requestPacket.Entries.Count; index++)
             {
+                context.IsLastEntry = index == requestPacket.Entries.Count - 1;
                 responseEntries.Add(await HandleRelatedCompoundRequestEntryAsync(requestPacket.Entries[index], context, index == 0, cancellationToken).ConfigureAwait(false));
             }
 
@@ -4102,8 +4158,49 @@ namespace OpenCIFS.Server
                         CreateResponseHeader(effectiveHeader, ioctlResult.Status, sessionId: effectiveHeader.SessionId, treeId: effectiveHeader.TreeId, additionalFlags: responseFlags),
                         ioctlResult.Response.ToByteArray());
                 }
+                case Smb2Command.ChangeNotify:
+                {
+                    if (!PrepareRelatedFileId(effectiveHeader, requestHeader.Command, context, out ulong persistentFileId, out ulong volatileFileId, out Smb2CompoundPacketEntry? errorEntry, responseFlags))
+                    {
+                        return errorEntry!;
+                    }
+
+                    ValidateAndAcceptRequestHeader(effectiveHeader, Smb2Command.ChangeNotify, expectedSessionId: effectiveHeader.SessionId, expectedTreeId: effectiveHeader.TreeId, allowedRequestFlags: isFirstEntry ? Smb2HeaderFlags.None : Smb2HeaderFlags.RelatedOperations);
+                    Smb2ChangeNotifyRequest changeNotifyRequest = Smb2ChangeNotifyRequest.ReadFrom(trimmedPayload);
+                    changeNotifyRequest.PersistentFileId = persistentFileId;
+                    changeNotifyRequest.VolatileFileId = volatileFileId;
+                    Smb2CompoundPacketEntry changeNotifyEntry = HandleCompoundedChangeNotify(effectiveHeader, changeNotifyRequest, context.IsLastEntry, responseFlags);
+                    context.Update(
+                        status: changeNotifyEntry.Header.Status,
+                        sessionId: effectiveHeader.SessionId,
+                        hasSessionId: effectiveHeader.SessionId != 0,
+                        treeId: effectiveHeader.TreeId,
+                        hasTreeId: effectiveHeader.TreeId != 0,
+                        persistentFileId: persistentFileId,
+                        volatileFileId: volatileFileId,
+                        hasFileId: true,
+                        previousCouldGenerateFileId: false);
+                    return changeNotifyEntry;
+                }
                 default:
-                    throw new ProtocolValidationException("Related SMB2 compound request chains are only implemented for the current synchronous tree, file, metadata, locking, and open-scoped IOCTL surface.", nameof(requestEntry));
+                {
+                    // [MS-SMB2] 3.3.5.2.7.2: every operation of the chain is handled. Commands that take no part in the
+                    // related-identifier rules (SESSION_SETUP, LOGOFF, OPLOCK_BREAK, NEGOTIATE) are handled as in an
+                    // unrelated chain, with the identifiers the chain has reached.
+                    Smb2CompoundPacketEntry otherEntry = await HandleCompoundRequestEntryAsync(new Smb2CompoundPacketEntry(effectiveHeader, requestEntry.Payload), cancellationToken).ConfigureAwait(false);
+                    otherEntry.Header.Flags |= responseFlags;
+                    context.Update(
+                        status: otherEntry.Header.Status,
+                        sessionId: otherEntry.Header.SessionId,
+                        hasSessionId: otherEntry.Header.SessionId != 0,
+                        treeId: effectiveHeader.TreeId,
+                        hasTreeId: effectiveHeader.TreeId != 0,
+                        persistentFileId: context.PersistentFileId,
+                        volatileFileId: context.VolatileFileId,
+                        hasFileId: context.HasFileId,
+                        previousCouldGenerateFileId: false);
+                    return otherEntry;
+                }
             }
         }
 
@@ -4166,6 +4263,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.Lock:
                 case Smb2Command.Ioctl:
                 case Smb2Command.QueryDirectory:
+                case Smb2Command.ChangeNotify:
                     offset = 8;
                     break;
                 case Smb2Command.Read:
@@ -4207,6 +4305,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.QueryInfo:
                 case Smb2Command.SetInfo:
                 case Smb2Command.QueryDirectory:
+                case Smb2Command.ChangeNotify:
                     return true;
                 default:
                     return false;
@@ -5895,6 +5994,8 @@ namespace OpenCIFS.Server
 
             public bool Encrypted { get; set; }
 
+            public bool CompoundEntryIsLast { get; set; }
+
             /// <summary>
             /// Entries of the packet that failed header verification before dispatch ([MS-SMB2] 3.3.5.2.4), by
             /// MessageId, with the status each is failed with.
@@ -6017,6 +6118,10 @@ namespace OpenCIFS.Server
             public uint Mode { get; set; }
 
             public long CurrentByteOffset { get; set; }
+
+            public OpenCifsServerAppInstance? AppInstance { get; set; }
+
+            public Smb2CreateOptions CreateOptions { get; set; }
 
             public uint ShareAccess { get; set; }
 
@@ -6224,6 +6329,8 @@ namespace OpenCIFS.Server
             public bool PreviousCouldGenerateFileId { get; private set; }
 
             public NtStatus PreviousStatus { get; private set; } = NtStatus.Success;
+
+            public bool IsLastEntry { get; set; }
 
             public void Update(NtStatus status, ulong sessionId, bool hasSessionId, uint treeId, bool hasTreeId, ulong persistentFileId, ulong volatileFileId, bool hasFileId, bool previousCouldGenerateFileId)
             {
