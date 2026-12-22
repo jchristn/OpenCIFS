@@ -1016,6 +1016,11 @@
         /// <summary>
         /// Create the second SMB2 session-setup request that answers the server challenge.
         /// </summary>
+        /// <remarks>
+        /// When the session is already authenticated the request continues a reauthentication ([MS-SMB2] 3.2.5.3.2):
+        /// <paramref name="sessionId" /> must be the authenticated session's identifier and the session keys are not
+        /// regenerated.
+        /// </remarks>
         /// <param name="credential">Client credential material.</param>
         /// <param name="sessionId">Server-assigned session identifier from the first leg.</param>
         /// <param name="status">NTSTATUS from the first session-setup response.</param>
@@ -1060,6 +1065,13 @@
                 OpenCifsClientSessionProtocolSupport.ThrowKerberosNotImplemented();
             }
 
+            bool isReauthentication = _SessionState.IsAuthenticated;
+
+            if (isReauthentication && SessionId != sessionId)
+            {
+                throw new OpenCifsClientStateException("The reauthentication challenge names session " + sessionId + ", not the authenticated session " + SessionId + " ([MS-SMB2] 3.2.5.3.2).");
+            }
+
             if (TryExtractStandardChallengeToken(challengeResponse.SecurityBuffer, out byte[]? challengeTokenBytes, out bool wrapAuthenticateInSpnego) &&
                 challengeTokenBytes != null)
             {
@@ -1087,9 +1099,13 @@
                     serverChallenge: challengeMessage.ServerChallenge,
                     clientChallenge: clientChallenge);
 
-                _SessionBaseKey = responseSet.SessionBaseKey;
-                _SessionSigningKey = responseSet.SessionBaseKey;
-                SessionId = sessionId;
+                // [MS-SMB2] 3.2.5.3.2: a reauthentication MUST NOT regenerate Session.SessionKey.
+                if (!isReauthentication)
+                {
+                    _SessionBaseKey = responseSet.SessionBaseKey;
+                    _SessionSigningKey = responseSet.SessionBaseKey;
+                    SessionId = sessionId;
+                }
 
                 NtlmAuthenticateMessage standardAuthenticateToken = new NtlmAuthenticateMessage
                 {
@@ -1194,9 +1210,13 @@
                 serverChallenge: legacyChallengeToken.ServerChallenge,
                 clientChallenge: legacyClientChallenge);
 
-            _SessionBaseKey = legacyResponseSet.SessionBaseKey;
-            _SessionSigningKey = legacyResponseSet.SessionBaseKey;
-            SessionId = sessionId;
+            // [MS-SMB2] 3.2.5.3.2: a reauthentication MUST NOT regenerate Session.SessionKey.
+            if (!isReauthentication)
+            {
+                _SessionBaseKey = legacyResponseSet.SessionBaseKey;
+                _SessionSigningKey = legacyResponseSet.SessionBaseKey;
+                SessionId = sessionId;
+            }
 
             OpenCifsNtlmAuthenticateToken authenticateToken = new OpenCifsNtlmAuthenticateToken
             {
@@ -1228,6 +1248,10 @@
         /// <summary>
         /// Apply a successful SMB2 session-setup result.
         /// </summary>
+        /// <remarks>
+        /// When the session is already authenticated the result completes a reauthentication ([MS-SMB2] 3.2.5.3.2): the
+        /// session identifier must match, and the session keys and flags are kept.
+        /// </remarks>
         /// <param name="sessionId">Server-assigned session identifier.</param>
         /// <param name="status">NTSTATUS from the server response.</param>
         /// <param name="response">Server session-setup response body.</param>
@@ -1236,6 +1260,13 @@
             if (status != NtStatus.Success)
             {
                 throw new OpenCifsStatusException(Smb2Command.SessionSetup, status);
+            }
+
+            bool isReauthentication = _SessionState.IsAuthenticated;
+
+            if (isReauthentication && SessionId != sessionId)
+            {
+                throw new OpenCifsClientStateException("The reauthentication response names session " + sessionId + ", not the authenticated session " + SessionId + " ([MS-SMB2] 3.2.5.3.2).");
             }
 
             if (_SessionBaseKey == null || _SessionBaseKey.Length == 0)
@@ -1278,6 +1309,12 @@
                 {
                     throw new OpenCifsClientStateException("The server completed session setup with an unsupported mechanism.");
                 }
+            }
+
+            if (isReauthentication)
+            {
+                // [MS-SMB2] 3.2.5.3.2: reauthentication is complete; the session keeps its keys.
+                return;
             }
 
             if (_SessionState.SessionId == 0)
@@ -3280,12 +3317,15 @@
 
         private bool ShouldSignCommand(Smb2Command command, ulong sessionId)
         {
+            // [MS-SMB2] 3.2.4.1.1: a request with a nonzero SessionId for a session with Session.SigningRequired is
+            // signed. A SESSION_SETUP for the already authenticated session is a reauthentication (3.2.4.2.3.1) and is
+            // signed with Session.SigningKey; the SESSION_SETUP legs of a new session have no key yet.
             return IsSigningRequired &&
                 _SessionState.IsAuthenticated &&
                 !IsSessionEncryptionActive(sessionId) &&
                 sessionId != 0 &&
                 command != Smb2Command.Negotiate &&
-                command != Smb2Command.SessionSetup;
+                (command != Smb2Command.SessionSetup || sessionId == SessionId);
         }
 
         private bool ShouldRequireSignedResponse(RequestState requestState, Smb2Header responseHeader)
@@ -3514,7 +3554,10 @@
                     throw new OpenCifsClientStateException("The bounded SMB3 encrypted packet path does not support compounded requests that mix SMB2 session identifiers.");
                 }
 
-                if (header.Command == Smb2Command.Negotiate || header.Command == Smb2Command.SessionSetup)
+                // [MS-SMB2] 3.2.4.1.8: NEGOTIATE is never encrypted; a SESSION_SETUP is encrypted only when it
+                // reauthenticates the session whose Session.EncryptData is TRUE (no binding is ever requested).
+                if (header.Command == Smb2Command.Negotiate ||
+                    (header.Command == Smb2Command.SessionSetup && header.SessionId != SessionId))
                 {
                     throw new OpenCifsClientStateException("The bounded SMB3 encrypted packet path does not support encrypting negotiate or session-setup requests.");
                 }
