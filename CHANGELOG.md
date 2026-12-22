@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **SMB 3.1.1 is on by default.** The client and server default `MaximumDialect` is `Smb311`, and the default interop lanes in `eng/` include SMB 3.1.1. The server answers every [MS-SMB2] 2.2.3.1 negotiate context: SHA-512 preauth integrity with a fresh salt; AES-128-GCM, AES-128-CCM, AES-256-GCM, and AES-256-CCM in server preference order (`OpenCifsServerOptions.EncryptionCiphers`); AES-GMAC, AES-CMAC, and HMAC-SHA256 signing (`OpenCifsServerOptions.SigningAlgorithms`). Compression and RDMA are declined. The client offers all four ciphers and three signing algorithms. See `docs/smb311-and-authentication.md`.
+- **Credentials.** Registered accounts keep only the NT one-way function value of the password. Verification is NTLMv2 only, and the proof is compared in constant time. NTLMv1 and LM responses are refused. An unknown user and a wrong password both return the same `STATUS_LOGON_FAILURE`.
+- The OpenCIFS client maps `STATUS_LOGON_FAILURE` to the `AccessDenied` error category.
 - **Test framework.** Touchstone 0.2.0 -> 1.1.1 (`Touchstone.Core`, `Touchstone.Cli`, `Touchstone.NunitAdapter`, and the new `Touchstone.Xunit3Adapter`); `xunit.v3` 4.0.1 -> 4.0.2 (the adapter's minimum); `Microsoft.Testing.Platform`, `Microsoft.Testing.Platform.MSBuild`, `Microsoft.Testing.Extensions.Telemetry`, `Microsoft.Testing.Extensions.TrxReport.Abstractions`, and `Microsoft.Testing.Extensions.VSTestBridge` 2.4.1 -> 2.5.1 (required by `xunit.v3` 4.0.2). The unused `MSTest` 4.3.3 pin is removed: the repository has no MSTest host.
 - **Security pins.** `System.Text.Json` 10.0.12 -> 10.0.16 (GHSA-jhxf-6qff-p2jg, GHSA-mr7c-36pq-2g89; NuGet audit failed the build of the framework hosts) and the two packages it requires, `System.Text.Encodings.Web` and `System.IO.Pipelines`, 10.0.12 -> 10.0.16. `OpenCIFS.Transport` (and so `OpenCIFS.Client` and `OpenCIFS.Server`) now depends on `System.IO.Pipelines` 10.0.16.
 - **Test project layout.** `src/OpenCIFS.Test.Shared`, `src/OpenCIFS.Test.Automated`, `src/OpenCIFS.Test.Xunit`, and `src/OpenCIFS.Test.Nunit` are renamed `src/Test.Shared`, `src/Test.Automated`, `src/Test.Xunit3`, and `src/Test.Nunit` (project, directory, and assembly names; `InternalsVisibleTo` grants follow). C# namespaces inside `Test.Shared` are unchanged (`OpenCIFS.Test.Shared.AllSuites`, `OpenCIFS.*.Tests.Shared`). `AllSuites` is now a sealed class implementing `ITestSuiteProvider`. `Test.Xunit3` has a fact that runs every suite with hooks and a theory with one row per case; `Test.Nunit` has the same two shapes. `Test.Automated` passes its arguments to `ConsoleRunner.RunMainAsync`, so every Touchstone option (`--results`, `--html`, `--tag`, `--case-timeout`, and so on) works and exit codes are 0, 1, 2 (canceled), and 3 (invalid arguments).
@@ -12,11 +15,39 @@
 
 ### Added
 
+- `IOpenCifsCredentialResolver`, `OpenCifsServerCredentialRequest`, `OpenCifsServerCredential`, and `OpenCifsServerStaticCredentialResolver`: a host credential store consulted during NTLM session setup. It returns the NT hash or declines the user. The direct-TCP server resolves outside its request lock. The builders gain `WithCredentialResolver` and `AddUser`.
+- `OpenCifsServerSessionIdentity` (`OpenCifsServerAuthenticationMechanism`): user, domain, workstation, guest or anonymous state, mechanism, whether the session has a key, and the resolver's principal. It is passed as `Identity` to the authenticated-session and tree-connect callback contexts and is returned by `OpenCifsServerHost.TryGetSessionIdentity`.
+- Explicit guest and anonymous policy: `OpenCifsServerOptions.AllowGuest`, `GuestUserName`, and `MapUnknownUsersToGuest`, and `OpenCifsServerBuilder.WithGuestAccess`. Guest and anonymous sessions set `SMB2_SESSION_FLAG_IS_GUEST` or `SMB2_SESSION_FLAG_IS_NULL`, have no session key, and get an unsigned final response. They are refused with `STATUS_ACCESS_DENIED` while signing or SMB 3.x encryption is required ([MS-SMB2] 3.3.5.5.3). `docs/smb311-and-authentication.md` lists the Windows 11 24H2 client settings that guest access needs.
+- `OpenCifsClientSession.NegotiatedCipher` and `NegotiatedSigningAlgorithm`; `Smb2HeaderFlags.PriorityMask`.
+- Portable AES-CCM and AES-GCM (NIST SP 800-38C and SP 800-38D, constant-time tag comparison), used when the platform has no `AesCcm` or `AesGcm`. SMB 3.x encryption now works on macOS, where `AesCcm` is unavailable.
+- Touchstone suites in `src/Test.Shared/Security`:
+  - `Security-Aead`: NIST, RFC 3610, and GCM vectors, plus cross-checks against the platform implementations.
+  - `Security-Smb311Vectors`: the Microsoft SMB 3.1.1 preauth, KDF, signing, and transform vectors.
+  - `Security-NegotiateContexts`: every 3.3.5.4 MUST.
+  - `Security-SessionSetup`.
+  - `Security-Smb311Loopback`.
+  - `Security-DockerInterop`, tag `docker`: smbclient, mount.cifs, Python smbprotocol, and Samba smbd at SMB 3.1.1, in `ocifs-sec-*` containers on ports 22100-22199. It skips when Docker or privileged mode is unavailable, or when `OPENCIFS_SKIP_DOCKER=1`.
 - `src/Test.Aot`: publishes the full shared suite as a native AOT binary (`TreatWarningsAsErrors`), with the same console output, JSON results, and exit codes as `Test.Automated`.
 - `.github/workflows/tests.yaml`: on every push and pull request, builds the solution, runs `Test.Automated` on net8.0 and net10.0, and publishes and runs `Test.Aot`, on `ubuntu-latest`, `windows-latest`, and `macos-latest` (`fail-fast: false`), uploading JSON results with `if: always()`. It uses no filters, no `continue-on-error`, no self-hosted runner, and no secrets.
 
+### Removed
+
+- `OpenCifsClientOptions.EnableSmb311Preview`, `OpenCifsServerOptions.EnableSmb311Preview`, `WithSmb311Preview()` on both builders, the sample server's `--enable-smb311-preview` flag, and the `-IncludeSmb311Preview` switch of the `eng/` interop scripts.
+
 ### Fixed
 
+- SMB 3.1.1 signing used HMAC-SHA256 regardless of the negotiated algorithm. It now uses the algorithm from the SIGNING_CAPABILITIES context, with AES-CMAC when none was negotiated ([MS-SMB2] 3.1.4.1).
+- The AES-GMAC signing nonce did not set the server-to-client role bit or the CANCEL bit ([MS-SMB2] 3.1.4.1).
+- The SIGNING_CAPABILITIES context was encoded with an extra reserved field ([MS-SMB2] 2.2.3.1.7).
+- For AES-256 ciphers, the signing and application keys were derived with L=256. They are now 128-bit, and only the cipher keys use L=256 with the full session key ([MS-SMB2] 3.3.5.5.3). The full session key was not carried into key derivation.
+- The preauthentication hash was kept per connection rather than per session. SESSION_SETUP exchanges now extend a per-session copy ([MS-SMB2] 3.3.5.5).
+- SMB 3.1.1 responses set `SMB2_GLOBAL_CAP_ENCRYPTION`, and SMB 3.0.x responses set it even when the client had not. It is now set only for SMB 3.0 and 3.0.2, and only when the client set it ([MS-SMB2] 3.3.5.4).
+- Malformed, duplicate, or missing negotiate contexts, and `DialectCount` 0, terminated the connection or were accepted. They now fail with `STATUS_INVALID_PARAMETER`. A missing SHA-512 fails with `STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP`. With no common cipher, the response still carries the encryption context, with cipher 0 ([MS-SMB2] 3.3.5.4).
+- A second NEGOTIATE on a negotiated connection was processed. It now terminates the connection ([MS-SMB2] 3.3.5.4).
+- With encryption required, a session on a connection that cannot encrypt was accepted. It now fails with `STATUS_ACCESS_DENIED` ([MS-SMB2] 3.3.5.5).
+- A wrong password returned `STATUS_ACCESS_DENIED`. It now returns `STATUS_LOGON_FAILURE` ([MS-SMB2] 3.3.5.5.3).
+- VALIDATE_NEGOTIATE_INFO had two problems. It was accepted on SMB 3.1.1 connections. A mismatch returned an error instead of terminating the connection. Both now terminate the connection. The dialect check also uses the greatest common dialect rather than the order of the list ([MS-SMB2] 3.3.5.15.12).
+- Requests with `SMB2_FLAGS_PRIORITY_MASK` bits set, which smbclient sends on every SMB 3.1.1 request, dropped the connection ([MS-SMB2] 2.2.1.2).
 - Three DFS referral codec cases declared suite `Core.Dfs` while being registered in suite `Core.DfsReferral`. Touchstone 1.x rejects that mismatch; they now belong to `Core-DfsReferral`.
 - Trim-unsafe code in the test harness: `Sample.OpenCifsServer` reads and writes its JSON configuration through a source-generated `SampleServerJsonContext` instead of reflection (same case-insensitive names, indented output, and string enums), `Test.Shared` parses golden vectors with `JsonDocument` and writes packet-trace manifests with `Utf8JsonWriter`, and the client API-shape cases annotate their reflection helpers with `DynamicallyAccessedMembers`, so trimming cannot remove the setters they check.
 
