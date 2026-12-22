@@ -613,6 +613,12 @@ dotnet run --project ./src/Sample.OpenCifsServer -- `
   --bind-port 445
 ```
 
+Raise the number of SMB2 credits the sample host grants on one connection (default `64`, accepted range `1` to `65535`; also `MaximumCredits` in the configuration file). The smbtorture harness passes `8192`, as `smb2.credits` expects a server that grants thousands of credits:
+
+```powershell
+dotnet run --project ./src/Sample.OpenCifsServer -- --maximum-credits 8192
+```
+
 Windows Explorer and `net use` cannot target custom SMB ports in UNC paths, so the default `4450` endpoint is for direct-TCP test clients and scripted smoke runs.
 
 Run the bounded real-client smoke against the sample host with runtime overrides:

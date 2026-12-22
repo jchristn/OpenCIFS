@@ -14,6 +14,7 @@ namespace OpenCIFS.Server.Tests.Shared
             List<TestCaseDescriptor> cases = new List<TestCaseDescriptor>();
             cases.AddRange(ServerDefaultsOptionValidationCases.CreateCases());
             cases.AddRange(ServerDefaultsSampleProgramCases.CreateCases());
+            cases.AddRange(ServerDefaultsSampleCreditsCases.CreateCases());
             cases.AddRange(ServerDefaultsShareAndBuilderCases.CreateCases());
             cases.AddRange(ServerDefaultsPublicSurfaceCases.CreateCases());
             return new TestSuiteDescriptor(

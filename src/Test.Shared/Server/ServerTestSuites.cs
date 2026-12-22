@@ -831,7 +831,7 @@
                             TestCaseVariantCoverage.AssertBalancedVariants(All, "Server");
                             return Task.CompletedTask;
                         })
-                });
+                }.Concat(ServerDefaultsSampleCreditsCases.CreateCases()).ToList());
         }
 
         /// <summary>

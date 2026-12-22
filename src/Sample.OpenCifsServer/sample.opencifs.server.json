@@ -13,6 +13,7 @@
   "AllowAnonymous": false,
   "EnableSmb1": false,
   "RequireEncryptionForSmb3": true,
+  "MaximumCredits": 64,
   "AccountUserName": "alice",
   "AccountUserDomain": "WORKGROUP",
   "AccountPassword": "Password123!"

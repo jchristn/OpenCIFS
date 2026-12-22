@@ -93,6 +93,11 @@ namespace Sample.OpenCifsServer
         public bool? RequireEncryptionForSmb3 { get; set; }
 
         /// <summary>
+        /// Optional override of the most SMB2 credits granted on one connection (1 to 65535).
+        /// </summary>
+        public int? MaximumCredits { get; set; }
+
+        /// <summary>
         /// Optional account username override.
         /// </summary>
         public string? AccountUserName { get; set; }
