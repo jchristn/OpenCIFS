@@ -4603,9 +4603,11 @@ namespace OpenCIFS.Server
 
         private static byte[] CreateDefaultResponsePayload(Smb2Command command)
         {
+            // [MS-SMB2] 2.2.2: the ERROR response body is the same for every command, so a command without a typed
+            // default body (CHANGE_NOTIFY, for example) fails within a related chain with the ERROR body.
             if (!TryCreateDefaultResponsePayload(command, out byte[]? payload) || payload == null)
             {
-                throw new ProtocolValidationException("No default error payload is available for the specified SMB2 command.", nameof(command));
+                return new Smb2ErrorResponse().ToByteArray();
             }
 
             return payload;

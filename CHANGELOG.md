@@ -83,6 +83,8 @@
 
 ### Fixed
 
+- Server: a DH2C reconnect with a zero CreateGuid failed with `STATUS_INVALID_PARAMETER` while it was parsed; it now matches no open and fails with `STATUS_OBJECT_NAME_NOT_FOUND` ([MS-SMB2] 2.2.13.2.12, 3.3.5.9.12). `Smb2DurableHandleReconnectV2Context.Validate` no longer rejects an empty CreateGuid.
+- Server: a related CHANGE_NOTIFY after a failed operation dropped the connection because no error body was available for CHANGE_NOTIFY; every command now fails with the [MS-SMB2] 2.2.2 ERROR body and the inherited status (3.3.5.2.7.2). smbtorture `smb2.compound.related8`.
 - A SESSION_SETUP for an established session no longer fails with STATUS_INVALID_PARAMETER and tears the session down; it reauthenticates the session ([MS-SMB2] 3.3.5.5 step 6).
 - The server encrypts its response to an encrypted SESSION_SETUP ([MS-SMB2] 3.3.4.1.4: "any response to a client request for which Request.IsEncrypted is TRUE"); before, SESSION_SETUP responses were never encrypted.
 - The client signs a SESSION_SETUP for its authenticated session with the existing signing key ([MS-SMB2] 3.2.4.1.1) and encrypts it on an encrypting session ([MS-SMB2] 3.2.4.1.8).

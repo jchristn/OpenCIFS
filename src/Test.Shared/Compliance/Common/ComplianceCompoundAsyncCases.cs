@@ -64,6 +64,24 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ComplianceAssert.Error(NtStatus.InternalError, responses[2], dialect, "The related CLOSE after it");
                         ComplianceAssert.Status(NtStatus.Success, await tree.CloseAsync(ComplianceCreateResponse.Parse(created.Body), token).ConfigureAwait(false), "CLOSE of the directory afterward");
                     }),
+                ComplianceCase.Create(dialect, "CompoundAsync.RelatedNotifyAfterFailedCreate", "When the CREATE of a related chain fails, the CHANGE_NOTIFY and CLOSE after it fail with the same status and the connection stays up ([MS-SMB2] 3.3.5.2.7.2)",
+                    ComplianceCase.Ids("CMD.CHANGE_NOTIFY", "FEAT.COMPOUND.RELATED_ERROR"),
+                    async token =>
+                    {
+                        await using ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
+                        List<ComplianceRequest> chain = new List<ComplianceRequest>
+                        {
+                            tree.Request(Smb2Command.Create, ComplianceRequests.Create("missing-watch", ComplianceRequests.GenericRead, ComplianceRequests.ShareAll, ComplianceRequests.DispositionOpen, ComplianceRequests.OptionDirectoryFile)),
+                            tree.Request(Smb2Command.ChangeNotify, ComplianceRequests.ChangeNotify(WildcardFileId, WildcardFileId, 0, 4096, FilterFileName)),
+                            tree.Request(Smb2Command.Close, ComplianceRequests.Close(WildcardFileId, WildcardFileId))
+                        };
+                        IReadOnlyList<ulong> ids = await tree.Connection.SendCompoundAsync(chain, true, token).ConfigureAwait(false);
+                        List<ComplianceMessage> responses = await ReceiveFirstResponsesAsync(tree.Connection, ids, token).ConfigureAwait(false);
+                        ComplianceAssert.Error(NtStatus.ObjectNameNotFound, responses[0], dialect, "CREATE of a missing directory");
+                        ComplianceAssert.Error(NtStatus.ObjectNameNotFound, responses[1], dialect, "The related CHANGE_NOTIFY");
+                        ComplianceAssert.Error(NtStatus.ObjectNameNotFound, responses[2], dialect, "The related CLOSE");
+                        await ComplianceFixtures.ExpectSuccessAsync(tree, Smb2Command.Echo, ComplianceRequests.Empty4(), 4, "The connection survives", token).ConfigureAwait(false);
+                    }),
                 ComplianceCase.Create(dialect, "CompoundAsync.UnrelatedNotify", "In an unrelated chain a CHANGE_NOTIFY that is not last fails with STATUS_INTERNAL_ERROR while the other requests are handled, and one that is last goes pending ([MS-SMB2] 3.3.5.2.7, 3.3.5.2.7.1)",
                     ComplianceCase.Ids("CMD.CHANGE_NOTIFY", "FEAT.COMPOUND.UNRELATED"),
                     async token =>
