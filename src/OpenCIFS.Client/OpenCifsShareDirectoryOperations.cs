@@ -309,7 +309,7 @@ namespace OpenCIFS.Client
                         break;
                     }
 
-                    FileFullDirectoryInformationEntry[] entries = FileFullDirectoryInformationEntry.DecodeEntries(outputBuffer);
+                    FileFullDirectoryInformationEntry[] entries = OpenCifsClientInformationDecoder.FullDirectoryEntries(outputBuffer);
 
                     if (entries.Length == 0)
                     {

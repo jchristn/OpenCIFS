@@ -83,7 +83,7 @@ namespace OpenCIFS.Client
             {
                 try
                 {
-                    await _Connection.CloseAsync(_OpenHandle, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                    await _Connection.CloseWithinDisconnectTimeoutAsync(_OpenHandle).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -93,7 +93,7 @@ namespace OpenCIFS.Client
                 {
                     try
                     {
-                        await _Connection.TreeDisconnectAsync(_TransientTreeHandle, CancellationToken.None).ConfigureAwait(false);
+                        await _Connection.TreeDisconnectWithinDisconnectTimeoutAsync(_TransientTreeHandle).ConfigureAwait(false);
                     }
                     catch
                     {
