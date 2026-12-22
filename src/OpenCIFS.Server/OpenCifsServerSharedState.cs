@@ -284,6 +284,8 @@ namespace OpenCIFS.Server
                 durableOpenRecord.DetachedAtUtc = DateTimeOffset.UtcNow;
                 _DetachedDurableOpens[durableOpenRecord.PersistentFileId] = durableOpenRecord;
             }
+
+            durableOpenRecord.Published.TrySetResult(true);
         }
 
         internal bool TryTakeDetachedDurableOpen(ulong persistentFileId, out OpenCifsServerDurableOpenRecord? durableOpenRecord)

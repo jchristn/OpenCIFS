@@ -852,6 +852,34 @@ namespace OpenCIFS.Server
             started.TrySetResult(acknowledged);
             UpdateLeaseStateForTrackedOpens(leaseRecord);
             await UpdateSharedLeaseAsync(openRecord, leaseRecord, cancellationToken).ConfigureAwait(false);
+
+            if (!acknowledged && openRecord.IsClosed)
+            {
+                // The open's connection was lost during the break, and the close or detach that ended the wait still
+                // holds the open's gate: wait for it, so the caller's next look at the file sees the open gone
+                // ([MS-SMB2] 3.3.4.7 closes it) rather than a sharing conflict with an open that is going away.
+                if (await openRecord.Gate.WaitAsync(_SharedState.BreakAcknowledgmentTimeout, cancellationToken).ConfigureAwait(false))
+                {
+                    openRecord.Gate.Release();
+                }
+
+                // A detach that ran before the break ended keeps the open; without handle caching it cannot be
+                // reconnected, and with no connection left 3.3.4.7 closes it.
+                if ((remaining & Smb2LeaseState.HandleCaching) == 0 &&
+                    _SharedState.TryTakeDetachedDurableOpen(openRecord.State.PersistentFileId, out OpenCifsServerDurableOpenRecord? detached) &&
+                    detached != null)
+                {
+                    if (string.Equals(detached.SharedOpenId, openRecord.SharedOpenId, StringComparison.Ordinal))
+                    {
+                        await ReleaseDetachedDurableOpenAsync(detached, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        _SharedState.PutDetachedDurableOpen(detached);
+                    }
+                }
+            }
+
             return new OpenCifsSharedBreakResult(
                 openRecord.SharedOpenId,
                 acknowledged ? OpenCifsSharedBreakOutcome.Acknowledged : OpenCifsSharedBreakOutcome.TimedOut,
@@ -904,6 +932,16 @@ namespace OpenCIFS.Server
                     },
                     cancellationToken).ConfigureAwait(false);
                 return new OpenCifsSharedBreakResult(durableOpenRecord.SharedOpenId, OpenCifsSharedBreakOutcome.Notified, remaining);
+            }
+
+            // The handler switches to this one before the detach finishes: wait until the record can be taken, so a
+            // break racing the connection loss closes the open ([MS-SMB2] 3.3.4.7) instead of finding nothing.
+            try
+            {
+                await durableOpenRecord.Published.Task.WaitAsync(_SharedState.BreakAcknowledgmentTimeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
             }
 
             if (_SharedState.TryTakeDetachedDurableOpen(durableOpenRecord.PersistentFileId, out OpenCifsServerDurableOpenRecord? taken) && taken != null)
