@@ -227,6 +227,13 @@ namespace OpenCIFS.Server.Tests.Shared
             TestAssertions.Equal(Smb2Command.Negotiate, responsePacket.Entries[0].Header.Command, "Expected a negotiate response command.");
             TestAssertions.Equal(NtStatus.Success, responsePacket.Entries[0].Header.Status, "Expected the negotiate response status to be success.");
 
+            // [MS-SMB2] 3.3.5.3.1: an SMB_COM_NEGOTIATE offering "SMB 2.???" is answered with DialectRevision 0x02FF.
+            if (requestPayload.Length >= 4 && requestPayload[0] == 0xFF && requestPayload[1] == 0x53 && requestPayload[2] == 0x4D && requestPayload[3] == 0x42)
+            {
+                TestAssertions.Equal((ushort)0x02FF, BitConverter.ToUInt16(responsePacket.Entries[0].Payload, 4), "Expected the SMB1 multi-protocol negotiate to be answered with the 0x02FF wildcard.");
+                return;
+            }
+
             byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimResponsePayload(
                 Smb2Command.Negotiate,
                 responsePacket.Entries[0].Payload);

@@ -28,7 +28,9 @@ namespace OpenCIFS.Protocol
 
         /// <summary>
         /// Number of bytes the client has already consumed from <see cref="RequestFileName" /> while
-        /// resolving an earlier referral. Always 0 on the initial request.
+        /// resolving an earlier referral. Kept for callers only: [MS-DFSC] 2.2.3.1 RequestData has no such field
+        /// (it is RequestFileNameLength, RequestFileName, then the optional SiteNameLength and SiteName), so the
+        /// value is never written to or read from the wire. Default value: <c>0</c>.
         /// </summary>
         public ushort PathConsumed { get; set; }
 
@@ -75,7 +77,9 @@ namespace OpenCIFS.Protocol
 
             byte[] requestFileNameBytes = Encoding.Unicode.GetBytes(RequestFileName + '\0');
             byte[] siteNameBytes = IncludeSiteName ? Encoding.Unicode.GetBytes(SiteName + '\0') : Array.Empty<byte>();
-            int requestDataLength = sizeof(ushort) + sizeof(ushort) + requestFileNameBytes.Length;
+            // [MS-DFSC] 2.2.3.1: RequestData is RequestFileNameLength (2), RequestFileName, and, with the SiteName
+            // flag, SiteNameLength (2) and SiteName.
+            int requestDataLength = sizeof(ushort) + requestFileNameBytes.Length;
 
             if (IncludeSiteName)
             {
@@ -88,7 +92,6 @@ namespace OpenCIFS.Protocol
             writer.WriteUInt16(MaxReferralLevel);
             writer.WriteUInt16(requestFlags);
             writer.WriteUInt32((uint)requestDataLength);
-            writer.WriteUInt16(PathConsumed);
             writer.WriteUInt16((ushort)requestFileNameBytes.Length);
             writer.WriteBytes(requestFileNameBytes);
 
@@ -108,7 +111,7 @@ namespace OpenCIFS.Protocol
         /// <returns>Parsed request.</returns>
         public static DfsReferralRequestEx ReadFrom(ReadOnlyMemory<byte> buffer)
         {
-            int minimumLength = sizeof(ushort) + sizeof(ushort) + sizeof(uint) + sizeof(ushort) + sizeof(ushort);
+            int minimumLength = sizeof(ushort) + sizeof(ushort) + sizeof(uint) + sizeof(ushort);
 
             if (buffer.Length < minimumLength)
             {
@@ -126,7 +129,6 @@ namespace OpenCIFS.Protocol
             }
 
             bool includeSiteName = (requestFlags & 0x0001) != 0;
-            ushort pathConsumed = reader.ReadUInt16();
             ushort requestFileNameLength = reader.ReadUInt16();
 
             if (requestFileNameLength > reader.RemainingBytes)
@@ -160,7 +162,6 @@ namespace OpenCIFS.Protocol
             {
                 MaxReferralLevel = maxReferralLevel,
                 IncludeSiteName = includeSiteName,
-                PathConsumed = pathConsumed,
                 RequestFileName = requestFileName,
                 SiteName = siteName
             };

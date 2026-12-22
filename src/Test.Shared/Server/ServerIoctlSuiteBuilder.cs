@@ -79,27 +79,29 @@
                                 TestAssertions.Equal(negotiateResponse.ServerGuid, validateResponse.ServerGuid, "Expected validate-negotiate responses to return the negotiated server GUID.");
                                 TestAssertions.Equal(negotiateResponse.Dialect, validateResponse.Dialect, "Expected validate-negotiate responses to return the negotiated dialect.");
 
-                                OpenCifsServerOperationResult<Smb2IoctlResponse> reorderedValidateResult = host.HandleIoctl(
-                                    sessionId,
-                                    treeId,
-                                    new Smb2IoctlRequest
-                                    {
-                                        CtlCode = (uint)FsctlCode.ValidateNegotiateInfo,
-                                        PersistentFileId = UInt64.MaxValue,
-                                        VolatileFileId = UInt64.MaxValue,
-                                        MaxInputResponse = 0,
-                                        MaxOutputResponse = 256,
-                                        Flags = Smb2IoctlFlags.IsFsctl,
-                                        InputBuffer = new ValidateNegotiateInfoRequest
+                                // [MS-SMB2] 3.3.5.15.12: a server that implements SMB 3.1.1 terminates the connection when the Dialects
+                                // array differs from Connection.ClientDialects, order included.
+                                TestAssertions.Throws<ProtocolValidationException>(
+                                    () => host.HandleIoctl(
+                                        sessionId,
+                                        treeId,
+                                        new Smb2IoctlRequest
                                         {
-                                            Capabilities = negotiateRequest.Capabilities,
-                                            ClientGuid = negotiateRequest.ClientGuid,
-                                            SecurityMode = negotiateRequest.SecurityMode,
-                                            Dialects = new[] { SmbDialect.Smb21, SmbDialect.Smb2002 }
-                                        }.ToByteArray()
-                                    });
-                                // [MS-SMB2] 3.3.5.15.12 compares the greatest common dialect, not the order of the offered list.
-                                TestAssertions.Equal(NtStatus.Success, reorderedValidateResult.Status, "Expected validate-negotiate FSCTL requests with reordered offered dialects to validate, because the greatest common dialect is unchanged.");
+                                            CtlCode = (uint)FsctlCode.ValidateNegotiateInfo,
+                                            PersistentFileId = UInt64.MaxValue,
+                                            VolatileFileId = UInt64.MaxValue,
+                                            MaxInputResponse = 0,
+                                            MaxOutputResponse = 256,
+                                            Flags = Smb2IoctlFlags.IsFsctl,
+                                            InputBuffer = new ValidateNegotiateInfoRequest
+                                            {
+                                                Capabilities = negotiateRequest.Capabilities,
+                                                ClientGuid = negotiateRequest.ClientGuid,
+                                                SecurityMode = negotiateRequest.SecurityMode,
+                                                Dialects = new[] { SmbDialect.Smb21, SmbDialect.Smb2002 }
+                                            }.ToByteArray()
+                                        }),
+                                    "Expected validate-negotiate FSCTL requests with reordered offered dialects to terminate the connection.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> openResult = host.HandleCreate(
                                     sessionId,

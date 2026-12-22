@@ -417,7 +417,7 @@ namespace OpenCIFS.Client.Tests.Shared
                                 TestAssertions.True(sharesResult.Exception is OpenCifsStatusException, "Expected missing IPC$ support to surface as a typed SMB status exception.");
                                 TestAssertions.Equal(OpenCifsErrorCategory.NotFound, sharesResult.ErrorCategory!.Value, "Expected missing IPC$ support to normalize to NotFound.");
                                 TestAssertions.Equal(Smb2Command.TreeConnect, sharesResult.Command!.Value, "Expected missing IPC$ support to fail during the IPC$ tree connect.");
-                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, sharesResult.Status!.Value, "Expected the missing IPC$ tree connect to preserve STATUS_OBJECT_NAME_NOT_FOUND when the managed listener does not register IPC$.");
+                                TestAssertions.Equal(NtStatus.BadNetworkName, sharesResult.Status!.Value, "Expected the missing IPC$ tree connect to preserve STATUS_BAD_NETWORK_NAME ([MS-SMB2] 3.3.5.7) when the managed listener does not register IPC$.");
                             }
                             finally
                             {

@@ -128,9 +128,11 @@ namespace OpenCIFS.Compliance.Tests.Shared
         {
             ComplianceCreateResponse open = await OpenAsync(name, cancellationToken, disposition: ComplianceRequests.DispositionOverwriteIf).ConfigureAwait(false);
 
-            if (content.Length > 0)
+            // One credit's worth per WRITE, so the setup needs no multi-credit charge ([MS-SMB2] 3.1.5.2).
+            for (int offset = 0; offset < content.Length; offset += 65536)
             {
-                await WriteAsync(open, 0, content, cancellationToken).ConfigureAwait(false);
+                int length = Math.Min(65536, content.Length - offset);
+                await WriteAsync(open, (ulong)offset, content.AsSpan(offset, length).ToArray(), cancellationToken).ConfigureAwait(false);
             }
 
             ComplianceAssert.Status(NtStatus.Success, await CloseAsync(open, cancellationToken).ConfigureAwait(false), "Setup: CLOSE");
@@ -139,10 +141,17 @@ namespace OpenCIFS.Compliance.Tests.Shared
         /// <summary>
         /// A second connection to the same server, negotiated at the same dialect and authenticated.
         /// </summary>
-        internal async Task<ComplianceTreeContext> OpenPeerAsync(CancellationToken cancellationToken)
+        internal async Task<ComplianceTreeContext> OpenPeerAsync(CancellationToken cancellationToken, Guid? clientGuid = null)
         {
             ComplianceConnection connection = await Server.ConnectAsync(cancellationToken).ConfigureAwait(false);
-            ComplianceMessage negotiate = await ComplianceSteps.NegotiateAsync(connection, Dialect, cancellationToken).ConfigureAwait(false);
+            ComplianceMessage negotiate = await ComplianceSteps.NegotiateAsync(
+                connection,
+                new ushort[] { ComplianceDialects.Revision(Dialect) },
+                ComplianceSteps.SigningEnabled,
+                ComplianceSteps.DefaultCapabilities(Dialect),
+                clientGuid ?? Guid.NewGuid(),
+                Dialect == SmbDialect.Smb311 ? ComplianceSteps.DefaultContexts() : null,
+                cancellationToken).ConfigureAwait(false);
             ComplianceAssert.Status(NtStatus.Success, negotiate, "Setup: peer NEGOTIATE");
             ComplianceSessionSetupOutcome setup = await ComplianceSteps.SessionSetupAsync(connection, cancellationToken).ConfigureAwait(false);
             ComplianceAssert.Status(NtStatus.Success, setup.Final, "Setup: peer SESSION_SETUP");

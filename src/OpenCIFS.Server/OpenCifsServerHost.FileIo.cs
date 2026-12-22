@@ -8,6 +8,10 @@ namespace OpenCIFS.Server
 
     public sealed partial class OpenCifsServerHost
     {
+        private const uint FsctlQuerySharedVirtualDiskSupport = 0x00090300U;
+        private const uint FsctlSvhdxSyncTunnelRequest = 0x00090304U;
+        private const uint FsctlSvhdxAsyncTunnelRequest = 0x00090364U;
+
         /// <summary>
         /// Handle an SMB2 read request ([MS-SMB2] 3.3.5.12).
         /// </summary>
@@ -321,7 +325,20 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.NotSupported, new Smb2FlushResponse());
             }
 
-            if (openRecord.IsDirectory || openRecord.Handle == null)
+            // [MS-SMB2] 3.3.5.11: a file open without FILE_WRITE_DATA or FILE_APPEND_DATA, or a directory open without
+            // FILE_ADD_FILE or FILE_ADD_SUBDIRECTORY (the same bits), fails with STATUS_ACCESS_DENIED.
+            if (!CanWriteData(openRecord.DesiredAccess))
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2FlushResponse());
+            }
+
+            // A directory has no cached data to flush.
+            if (openRecord.IsDirectory)
+            {
+                return CreateOperationResult(NtStatus.Success, new Smb2FlushResponse());
+            }
+
+            if (openRecord.Handle == null)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2FlushResponse());
             }
@@ -433,6 +450,7 @@ namespace OpenCIFS.Server
             switch ((FsctlCode)request.CtlCode)
             {
                 case FsctlCode.DfsGetReferrals:
+                case FsctlCode.DfsGetReferralsEx:
                     return Task.FromResult(HandleDfsGetReferralsIoctl(request));
                 case FsctlCode.ValidateNegotiateInfo:
                     return Task.FromResult(HandleValidateNegotiateInfoIoctl(request));
@@ -440,7 +458,13 @@ namespace OpenCIFS.Server
                     return Task.FromResult(HandleEnumerateSnapshotsIoctl(request, openRecord!));
                 case FsctlCode.PipeTransceive:
                     return Task.FromResult(HandlePipeTransceiveIoctl(sessionRecord, treeId, request, openRecord));
+                case (FsctlCode)FsctlQuerySharedVirtualDiskSupport:
+                case (FsctlCode)FsctlSvhdxSyncTunnelRequest:
+                case (FsctlCode)FsctlSvhdxAsyncTunnelRequest:
+                    // [MS-SMB2] 3.3.5.15: IsSharedVHDSupported is FALSE.
+                    return Task.FromResult(CreateOperationResult(NtStatus.InvalidDeviceRequest, defaultResponse));
                 default:
+                    // [MS-SMB2] 3.3.5.15: an FSCTL the server does not allow is STATUS_NOT_SUPPORTED.
                     return Task.FromResult(CreateOperationResult(NtStatus.NotSupported, defaultResponse));
             }
         }
@@ -494,7 +518,7 @@ namespace OpenCIFS.Server
                 openRecord.Gate.Release();
             }
 
-            await CloseOpenRecordAsync(sessionRecord, request.VolatileFileId, cancellationToken).ConfigureAwait(false);
+            await CloseOpenRecordAsync(sessionRecord, request.VolatileFileId, cancellationToken, closedByClient: true).ConfigureAwait(false);
             // [MS-SMB2] 3.3.5.10: the response sets only SMB2_CLOSE_FLAG_POSTQUERY_ATTRIB; other request bits are
             // ignored.
             Smb2CloseResponse response = new Smb2CloseResponse
@@ -528,11 +552,13 @@ namespace OpenCIFS.Server
             cancellationToken.ThrowIfCancellationRequested();
             Smb2LogoffRequestValidator.Validate(request);
 
-            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
+            // [MS-SMB2] 3.3.5.2.9: LOGOFF of a session that is not found fails with STATUS_USER_SESSION_DELETED; a
+            // session whose authentication is still in progress is logged off like any other.
+            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord))
             {
                 return new OpenCifsServerOperationResult<Smb2LogoffResponse>
                 {
-                    Status = NtStatus.AccessDenied,
+                    Status = NtStatus.UserSessionDeleted,
                     Response = new Smb2LogoffResponse()
                 };
             }
@@ -576,11 +602,12 @@ namespace OpenCIFS.Server
                 };
             }
 
+            // [MS-SMB2] 3.3.5.2.11: a TreeId that is not found fails with STATUS_NETWORK_NAME_DELETED.
             if (!sessionRecord.Trees.TryGetValue(treeId, out ServerTreeRecord? treeRecord) || treeRecord == null)
             {
                 return new OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>
                 {
-                    Status = NtStatus.ObjectNameNotFound,
+                    Status = NtStatus.NetworkNameDeleted,
                     Response = new Smb2TreeDisconnectResponse()
                 };
             }
@@ -823,7 +850,7 @@ namespace OpenCIFS.Server
             }
         }
 
-        private async Task CloseOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, CancellationToken cancellationToken)
+        private async Task CloseOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, CancellationToken cancellationToken, bool closedByClient = false)
         {
             if (!sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord))
             {
@@ -856,7 +883,7 @@ namespace OpenCIFS.Server
                 }
 
                 OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
-                QueueCancelledChangeNotifyResponsesForOpen(volatileFileId);
+                QueueCancelledChangeNotifyResponsesForOpen(volatileFileId, closedByClient);
                 openRecord.State.Dispose();
 
                 if (leaseRecord != null)

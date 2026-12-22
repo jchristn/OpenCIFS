@@ -5229,7 +5229,6 @@ namespace OpenCIFS.Core.Tests.Shared
                             byte[] withoutSiteBytes = withoutSite.ToByteArray();
                             DfsReferralRequestEx parsedWithoutSite = DfsReferralRequestEx.ReadFrom(withoutSiteBytes);
                             TestAssertions.Equal(false, parsedWithoutSite.IncludeSiteName, "DFS_EX should preserve IncludeSiteName=false.");
-                            TestAssertions.Equal(withoutSite.PathConsumed, parsedWithoutSite.PathConsumed, "Unexpected DFS_EX PathConsumed.");
                             TestAssertions.Equal(string.Empty, parsedWithoutSite.SiteName, "DFS_EX SiteName should be empty when not included.");
 
                             TestAssertions.Throws<ProtocolEncodingException>(

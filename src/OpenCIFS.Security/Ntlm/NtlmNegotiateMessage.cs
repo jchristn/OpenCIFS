@@ -38,8 +38,12 @@ namespace OpenCIFS.Security
             ValidateVersion(Version);
 
             NtlmNegotiateFlags effectiveFlags = Flags;
-            Encoding encoding = NtlmMessageUtilities.GetTextEncoding(effectiveFlags);
-            byte[] versionBytes = Version ?? Array.Empty<byte>();
+
+            // [MS-NLMP] 2.2.1.1: DomainName and WorkstationName in a NEGOTIATE_MESSAGE MUST be OEM encoded whatever
+            // NTLMSSP_NEGOTIATE_UNICODE says, and the 8-byte Version field is always present (all zero unless
+            // NTLMSSP_NEGOTIATE_VERSION is set), so the payload starts at offset 40.
+            Encoding encoding = Encoding.ASCII;
+            byte[] versionBytes = Version == null || Version.Length == 0 ? new byte[8] : Version;
             byte[] domainBytes = string.IsNullOrEmpty(DomainName) ? Array.Empty<byte>() : encoding.GetBytes(DomainName);
             byte[] workstationBytes = string.IsNullOrEmpty(Workstation) ? Array.Empty<byte>() : encoding.GetBytes(Workstation);
 
@@ -53,7 +57,7 @@ namespace OpenCIFS.Security
                 effectiveFlags |= NtlmNegotiateFlags.OemWorkstationSupplied;
             }
 
-            uint payloadOffset = versionBytes.Length == 0 ? 32U : 40U;
+            uint payloadOffset = 40U;
             uint currentOffset = payloadOffset;
 
             LittleEndianWriter payloadWriter = new LittleEndianWriter();
@@ -81,7 +85,8 @@ namespace OpenCIFS.Security
             NtlmMessageUtilities.ValidateMessage(buffer, NtlmMessageType.Negotiate, minimumLength: 32);
 
             NtlmNegotiateFlags flags = (NtlmNegotiateFlags)new LittleEndianReader(buffer.Slice(12, 4)).ReadUInt32();
-            Encoding encoding = NtlmMessageUtilities.GetTextEncoding(flags);
+            // [MS-NLMP] 2.2.1.1: the NEGOTIATE_MESSAGE strings are OEM encoded.
+            Encoding encoding = Encoding.ASCII;
             NtlmFieldDescriptor domainDescriptor = NtlmMessageUtilities.ReadFieldDescriptor(buffer.Span, 16);
             NtlmFieldDescriptor workstationDescriptor = NtlmMessageUtilities.ReadFieldDescriptor(buffer.Span, 24);
             int payloadOffset = NtlmMessageUtilities.GetPayloadOffset(buffer.Span, 16, 24);
@@ -91,7 +96,7 @@ namespace OpenCIFS.Security
                 Flags = flags,
                 DomainName = NtlmMessageUtilities.ReadTextPayload(buffer, domainDescriptor, encoding),
                 Workstation = NtlmMessageUtilities.ReadTextPayload(buffer, workstationDescriptor, encoding),
-                Version = payloadOffset >= 40 && buffer.Length >= 40 ? buffer.Slice(32, 8).ToArray() : null
+                Version = (flags & NtlmNegotiateFlags.Version) != 0 && payloadOffset >= 40 && buffer.Length >= 40 ? buffer.Slice(32, 8).ToArray() : null
             };
         }
 

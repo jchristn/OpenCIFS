@@ -169,7 +169,7 @@ namespace OpenCIFS.Server.Tests.Shared
                         TestAssertions.Equal(16, compression.Length, "FILE_COMPRESSION_INFORMATION is 16 bytes.");
                         TestAssertions.Equal(10UL, BitConverter.ToUInt64(compression, 0), "CompressedFileSize is the file size.");
                         TestAssertions.Equal((ushort)0, BitConverter.ToUInt16(compression, 8), "COMPRESSION_FORMAT_NONE.");
-                        TestAssertions.Equal(NtStatus.NotSupported, context.QueryFile(open, FileInformationClass.NormalizedNameInformation).Status, "FileNormalizedNameInformation is STATUS_NOT_SUPPORTED unless SMB 3.1.1 was negotiated ([MS-SMB2] 3.3.5.20.1).");
+                        TestAssertions.Equal(NtStatus.Success, context.QueryFile(open, FileInformationClass.NormalizedNameInformation).Status, "FileNormalizedNameInformation is STATUS_NOT_SUPPORTED only on 2.0.2, 2.1 and 3.0.2 ([MS-SMB2] 3.3.5.20.1).");
 
                         TestAssertions.Equal(NtStatus.InfoLengthMismatch, QueryVolume(context, open, 0x06, 47), "FileFsControlInformation below 48 bytes is STATUS_INFO_LENGTH_MISMATCH.");
                         TestAssertions.Equal(NtStatus.InvalidParameter, QueryVolume(context, open, 0x06, 48), "Without quotas FileFsControlInformation is STATUS_INVALID_PARAMETER ([MS-FSA] 2.1.5.13.6).");

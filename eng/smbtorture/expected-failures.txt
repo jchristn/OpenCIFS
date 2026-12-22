@@ -46,13 +46,7 @@ smb2.oplock.stream1  # creates a named stream; the in-memory file system does no
 smb2.oplock.levelii500  # acknowledges a break that is not in progress: [MS-SMB2] 3.3.5.22.1 requires STATUS_INVALID_DEVICE_STATE, Windows answers STATUS_INVALID_OPLOCK_PROTOCOL
 smb2.lease.request  # opens a named stream after the lease cases pass; the in-memory file system does not support named streams
 smb2.lease.breaking3  # expects Windows' queueing: one break level at a time while an earlier break is unacknowledged, and every waiting open held until the last break completes; the server completes each open when the break it needs is acknowledged
-smb2.lease.v2_breaking3  # same as breaking3 with lease V2 contexts, which are not implemented
+smb2.lease.v2_breaking3  # same as breaking3 with lease V2 contexts: expects Windows' one-level-at-a-time break queueing
 smb2.lease.breaking4  # expects an overwrite open that breaks a read-handle lease to none to complete before the acknowledgment; the server waits for the acknowledgment of a break that removes handle caching ([MS-FSA] 2.1.4.12)
-smb2.lease.break_twice  # uses lease V2 create contexts (SMB2_CREATE_REQUEST_LEASE_V2 with an epoch); only V1 lease contexts are implemented, so the V2 context is ignored
-smb2.lease.v2_epoch1  # lease V2 contexts and epochs are not implemented
-smb2.lease.v2_epoch2  # lease V2 contexts and epochs are not implemented
-smb2.lease.v2_epoch3  # lease V2 contexts and epochs are not implemented
-smb2.lease.v2_complex1  # lease V2 contexts and epochs are not implemented
-smb2.lease.v2_complex2  # lease V2 contexts and epochs are not implemented
-smb2.lease.v2_rename  # lease V2 contexts and epochs are not implemented
-smb2.lease.v2_bug15148  # lease V2 contexts and epochs are not implemented
+smb2.lease.v2_epoch2  # expects Windows' V2 response to a V1 request for a V2 lease; [MS-SMB2] 3.3.5.9.8 answers an SMB2_CREATE_REQUEST_LEASE with an SMB2_CREATE_RESPONSE_LEASE
+smb2.lease.v2_epoch3  # expects Windows' V1 response to a V2 request for a V1 lease; [MS-SMB2] 3.3.5.9.11 answers an SMB2_CREATE_REQUEST_LEASE_V2 with an SMB2_CREATE_RESPONSE_LEASE_V2

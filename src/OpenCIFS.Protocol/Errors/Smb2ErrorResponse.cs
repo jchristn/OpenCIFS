@@ -26,6 +26,12 @@ namespace OpenCIFS.Protocol
         }
 
         /// <summary>
+        /// Number of SMB2_ERROR_CONTEXT entries carried in <see cref="ErrorData" /> ([MS-SMB2] 2.2.2, 2.2.2.1). Only
+        /// SMB 3.1.1 uses error contexts; below 3.1.1 the byte is reserved and MUST be zero. Default value: <c>0</c>.
+        /// </summary>
+        public byte ErrorContextCount { get; set; }
+
+        /// <summary>
         /// Serialize the payload to wire format.
         /// </summary>
         /// <returns>Encoded bytes.</returns>
@@ -33,10 +39,18 @@ namespace OpenCIFS.Protocol
         {
             LittleEndianWriter writer = new LittleEndianWriter();
             writer.WriteUInt16(StructureSize);
-            writer.WriteByte(0);
+            writer.WriteByte(ErrorContextCount);
             writer.WriteByte(0);
             writer.WriteUInt32((uint)ErrorData.Length);
             writer.WriteBytes(ErrorData);
+
+            if (ErrorData.Length == 0)
+            {
+                // [MS-SMB2] 2.2.2: when ByteCount is zero the server MUST supply an ErrorData field one byte long
+                // (StructureSize 9 counts it), so an empty error response body is nine bytes, not eight.
+                writer.WriteByte(0);
+            }
+
             return writer.ToArray();
         }
 
@@ -59,13 +73,9 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The SMB2 error response structure size must be 9 bytes.");
             }
 
+            // [MS-SMB2] 2.2.2: ErrorContextCount is non-zero only in SMB 3.1.1, where ErrorData holds that many
+            // 8-byte aligned SMB2_ERROR_CONTEXT entries (2.2.2.1); the entries stay in ErrorData as raw bytes.
             byte errorContextCount = reader.ReadByte();
-
-            if (errorContextCount != 0)
-            {
-                throw new ProtocolEncodingException("The current SMB 2.0.2 slice does not support SMB2 error contexts.");
-            }
-
             reader.Skip(1);
             uint byteCount = reader.ReadUInt32();
 
@@ -76,13 +86,19 @@ namespace OpenCIFS.Protocol
 
             int byteCountValue = checked((int)byteCount);
 
-            if (FixedBodyLength + byteCountValue != buffer.Length)
+            // [MS-SMB2] 2.2.2: a zero ByteCount comes with a one-byte ErrorData pad; a peer that omits the pad is
+            // still accepted.
+            bool exactLength = FixedBodyLength + byteCountValue == buffer.Length;
+            bool paddedEmpty = byteCountValue == 0 && buffer.Length == FixedBodyLength + 1;
+
+            if (!exactLength && !paddedEmpty)
             {
                 throw new ProtocolEncodingException("The SMB2 error response byte count does not match the available payload.");
             }
 
             return new Smb2ErrorResponse
             {
+                ErrorContextCount = errorContextCount,
                 ErrorData = buffer.Slice(FixedBodyLength, byteCountValue).ToArray()
             };
         }

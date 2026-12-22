@@ -42,6 +42,8 @@
         private SmbCipherAlgorithmId _NegotiatedCipher = SmbCipherAlgorithmId.Aes128Ccm;
         private bool _Smb311CipherNegotiated;
         private SigningAlgorithmId _NegotiatedSigningAlgorithm = SigningAlgorithmId.AesCmac;
+        private bool _SupportsMultiCredit;
+        private bool _SupportsFileLeasing;
 
         /// <summary>
         /// Initialize a client session.
@@ -234,6 +236,11 @@
         /// <returns>Credits required for the request.</returns>
         public ushort GetRequiredReadWriteCredits(uint length)
         {
+            if (!_SupportsMultiCredit)
+            {
+                return 1;
+            }
+
             return Smb2CreditChargeHelper.GetRequiredReadWriteCredits(NegotiatedDialect, length);
         }
 
@@ -244,7 +251,9 @@
         /// <returns>Header credit charge.</returns>
         public ushort GetReadWriteCreditCharge(uint length)
         {
-            return Smb2CreditChargeHelper.GetReadWriteCreditCharge(NegotiatedDialect, length);
+            // [MS-SMB2] 3.2.4.1.5 and 3.1.5.2: on a multi-credit connection the charge is 1 + (length - 1) / 65536,
+            // never 0; without multi-credit support it is 0.
+            return _SupportsMultiCredit ? GetRequiredReadWriteCredits(length) : (ushort)0;
         }
 
         /// <summary>
@@ -298,6 +307,11 @@
 
             ValidateCompatibleCreditCharge(command, creditCharge);
             int creditsToConsume = DetermineCreditsToConsume(command, creditCharge);
+
+            // [MS-SMB2] 3.2.4.1.5: with Connection.SupportsMultiCredit every request carries a CreditCharge of at least
+            // 1 (exactly 1 for commands other than READ, WRITE, IOCTL and QUERY_DIRECTORY); otherwise it is 0
+            // ([MS-SMB2] 2.2.1.2 makes it reserved in SMB 2.0.2).
+            creditCharge = _SupportsMultiCredit ? Math.Max((ushort)1, creditCharge) : (ushort)0;
 
             if (_AvailableMessageIds.Count < creditsToConsume)
             {
@@ -356,7 +370,9 @@
             Smb2Header pendingHeader = requestState.Header;
             Smb2Header header = new Smb2Header
             {
-                CreditCharge = 0,
+                // [MS-SMB2] 3.2.4.1.5: CANCEL is one of the "other requests", so CreditCharge is 1 on a multi-credit
+                // connection; it consumes no sequence number either way ([MS-SMB2] 3.2.4.1.6).
+                CreditCharge = _SupportsMultiCredit ? (ushort)1 : (ushort)0,
                 Status = NtStatus.Success,
                 Command = Smb2Command.Cancel,
                 CreditRequest = 0,
@@ -398,11 +414,6 @@
         /// <param name="responseHeader">Response header from the server.</param>
         public void ApplyResponseHeader(Smb2Header responseHeader)
         {
-            ApplyResponseHeader(responseHeader, allowZeroSynchronousCreditGrant: false);
-        }
-
-        private void ApplyResponseHeader(Smb2Header responseHeader, bool allowZeroSynchronousCreditGrant)
-        {
             if (responseHeader == null)
             {
                 throw new ArgumentNullException(nameof(responseHeader), "ResponseHeader cannot be null.");
@@ -436,43 +447,26 @@
                     throw new OpenCifsClientProtocolException("Async SMB2 responses are not supported inside related compounded chains in the current slice.", nameof(responseHeader));
                 }
 
+                // [MS-SMB2] 3.2.5.1.4: the credits of any response, interim or final, go into the sequence window; a
+                // grant of 0 is legal and adds nothing.
                 if (responseHeader.Status == NtStatus.Pending)
                 {
-                    if (responseHeader.CreditRequest == 0)
-                    {
-                        throw new OpenCifsClientProtocolException("Interim async SMB2 responses must grant at least one credit.", nameof(responseHeader));
-                    }
-
                     GrantCredits(responseHeader.CreditRequest);
                     requestState.MarkAsync(responseHeader.AsyncId);
                     return;
-                }
-
-                if (responseHeader.CreditRequest != 0)
-                {
-                    throw new OpenCifsClientProtocolException("Final async SMB2 responses must not grant additional credits in the current slice.", nameof(responseHeader));
                 }
 
                 if (requestState.AsyncId == 0 || requestState.AsyncId != responseHeader.AsyncId)
                 {
                     throw new OpenCifsClientProtocolException("The async SMB2 response does not match the pending request AsyncId.", nameof(responseHeader));
                 }
+
+                GrantCredits(responseHeader.CreditRequest);
             }
             else
             {
-                if (responseHeader.CreditRequest == 0)
-                {
-                    if (allowZeroSynchronousCreditGrant)
-                    {
-                        requestState.Complete();
-                        requestState.Dispose();
-                        _PendingRequests.Remove(responseHeader.MessageId);
-                        return;
-                    }
-
-                    throw new OpenCifsClientProtocolException("SMB 2.0.2 synchronous response headers must grant at least one credit.", nameof(responseHeader));
-                }
-
+                // [MS-SMB2] 3.2.5.1.4: "If CreditResponse is greater than 0" the credits are added; a response that grants
+                // none is still a valid response to its request.
                 GrantCredits(responseHeader.CreditRequest);
             }
 
@@ -496,7 +490,7 @@
 
             for (int index = 0; index < entries.Count; index++)
             {
-                ApplyResponseHeader(entries[index].Header, allowZeroSynchronousCreditGrant: index < entries.Count - 1);
+                ApplyResponseHeader(entries[index].Header);
             }
         }
 
@@ -613,6 +607,54 @@
                 }
 
                 offset += entryLength;
+            }
+        }
+
+        internal void ValidateFinalSessionSetupResponse(byte[] packetBytes)
+        {
+            if (packetBytes == null || packetBytes.Length < Smb2HeaderSignatureOffset + Smb2HeaderSignatureLength + 4)
+            {
+                throw new OpenCifsClientProtocolException("The final SMB2 SESSION_SETUP response is missing.", nameof(packetBytes));
+            }
+
+            Smb2CompoundPacket packet = Smb2CompoundPacket.ReadFrom(packetBytes);
+            Smb2Header header = packet.Entries[0].Header;
+            Smb2SessionFlags sessionFlags = (Smb2SessionFlags)System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(packetBytes.AsSpan(66, 2));
+
+            if ((sessionFlags & (Smb2SessionFlags.IsGuest | Smb2SessionFlags.IsNull)) != 0)
+            {
+                return;
+            }
+
+            if ((header.Flags & Smb2HeaderFlags.Signed) == 0)
+            {
+                // [MS-SMB2] 3.2.5.3.1: on SMB 3.1.1 an unsigned final SESSION_SETUP response is an error. On other dialects
+                // a session that requires signing cannot accept an unsigned response ([MS-SMB2] 3.2.5.1.3).
+                if (NegotiatedDialect == SmbDialect.Smb311)
+                {
+                    throw new OpenCifsClientProtocolException("The SMB 3.1.1 final SESSION_SETUP response is not signed ([MS-SMB2] 3.2.5.3.1).", nameof(packetBytes));
+                }
+
+                if (IsSigningRequired && !_IsSessionEncryptionRequired)
+                {
+                    throw new OpenCifsClientProtocolException("The final SESSION_SETUP response of a session that requires signing is not signed ([MS-SMB2] 3.2.5.1.3).", nameof(packetBytes));
+                }
+
+                return;
+            }
+
+            int entryLength = header.NextCommand == 0 ? packetBytes.Length : checked((int)header.NextCommand);
+            byte[] message = packetBytes.AsSpan(0, entryLength).ToArray();
+            Array.Clear(message, Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
+            IMessageSigner signer = CreateNegotiatedMessageSigner();
+            ReadOnlySpan<byte> nonce = signer.RequiresNonce
+                ? Smb2SigningNonce.BuildSmb311GmacNonce(header.MessageId, isServerToClient: true)
+                : ReadOnlySpan<byte>.Empty;
+
+            // [MS-SMB2] 3.2.5.1.3: the response is verified with the session's (channel's) signing key.
+            if (!signer.Verify(message, GetSessionSigningKey(header.SessionId), nonce, header.Signature))
+            {
+                throw new OpenCifsClientProtocolException("The final SESSION_SETUP response signature did not verify ([MS-SMB2] 3.2.5.1.3, 3.2.5.3.1).", nameof(packetBytes));
             }
         }
 
@@ -820,6 +862,10 @@
                 _PreauthHashAccumulator = null;
             }
 
+            // [MS-SMB2] 3.2.5.2: Connection.SupportsFileLeasing and Connection.SupportsMultiCredit come from the server's
+            // LEASING and LARGE_MTU capabilities, for SMB 2.1 and later.
+            _SupportsFileLeasing = response.Dialect >= SmbDialect.Smb21 && (response.Capabilities & Smb2GlobalCapabilities.Leasing) != 0;
+            _SupportsMultiCredit = response.Dialect >= SmbDialect.Smb21 && (response.Capabilities & Smb2GlobalCapabilities.LargeMtu) != 0;
             _ConnectionState.Negotiate(response.Dialect);
         }
 
@@ -1397,15 +1443,11 @@
 
             if (requestedOplockLevel == Smb2OplockLevel.Lease)
             {
+                EnsureLeaseRequestSupported(createOptions);
                 Smb2LeaseState effectiveLeaseState = requestedLeaseState == Smb2LeaseState.None
                     ? Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching
                     : requestedLeaseState;
-                byte[] effectiveLeaseKey = CreateLeaseKey(leaseKey);
-                createContexts.Add(new Smb2CreateRequestLeaseContext
-                {
-                    LeaseKey = effectiveLeaseKey,
-                    LeaseState = effectiveLeaseState
-                }.ToCreateContext());
+                createContexts.Add(CreateLeaseRequestContext(CreateLeaseKey(leaseKey), effectiveLeaseState));
             }
 
             return CreateCreateRequestCore(
@@ -1484,13 +1526,12 @@
 
             if (requestedOplockLevel == Smb2OplockLevel.Lease && leaseKey != null)
             {
-                createContexts.Add(new Smb2CreateRequestLeaseContext
-                {
-                    LeaseKey = CreateLeaseKey(leaseKey),
-                    LeaseState = requestedLeaseState == Smb2LeaseState.None
+                EnsureLeaseRequestSupported(createOptions);
+                createContexts.Add(CreateLeaseRequestContext(
+                    CreateLeaseKey(leaseKey),
+                    requestedLeaseState == Smb2LeaseState.None
                         ? Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching
-                        : requestedLeaseState
-                }.ToCreateContext());
+                        : requestedLeaseState));
             }
 
             return CreateCreateRequestCore(
@@ -1587,7 +1628,26 @@
 
                 if (Smb2CreateResponseLeaseContext.IsMatch(createContexts[index]))
                 {
+                    // [MS-SMB2] 3.2.5.7.4: past SMB 2.0.2, a lease response on a connection without SupportsFileLeasing
+                    // fails the create.
+                    if (NegotiatedDialect.HasValue && NegotiatedDialect.Value != SmbDialect.Smb2002 && !_SupportsFileLeasing)
+                    {
+                        throw new OpenCifsClientProtocolException("The server returned a lease create context although it did not offer SMB2_GLOBAL_CAP_LEASING.", nameof(response));
+                    }
+
                     leaseResponseContext = Smb2CreateResponseLeaseContext.ReadFrom(createContexts[index]);
+                    continue;
+                }
+
+                if (Smb2CreateResponseLeaseV2Context.IsMatch(createContexts[index]))
+                {
+                    // [MS-SMB2] 3.2.5.7.5: an SMB 3.x server answers a lease V2 request with SMB2_CREATE_RESPONSE_LEASE_V2.
+                    Smb2CreateResponseLeaseV2Context leaseV2 = Smb2CreateResponseLeaseV2Context.ReadFrom(createContexts[index]);
+                    leaseResponseContext = new Smb2CreateResponseLeaseContext
+                    {
+                        LeaseKey = leaseV2.LeaseKey,
+                        LeaseState = leaseV2.LeaseState
+                    };
                 }
             }
 
@@ -2879,6 +2939,11 @@
 
         private void GrantCredits(ushort creditCount)
         {
+            if (creditCount == 0)
+            {
+                return;
+            }
+
             _ConnectionState.Credits.Grant(creditCount);
 
             for (ushort index = 0; index < creditCount; index++)
@@ -3096,6 +3161,41 @@
             {
                 throw new OpenCifsClientProtocolException("The unsolicited SMB2 " + notificationName + " notification signature did not verify.", nameof(responsePacket));
             }
+        }
+
+        private void EnsureLeaseRequestSupported(Smb2CreateOptions createOptions)
+        {
+            // [MS-SMB2] 3.2.4.3.8: the client MUST fail a lease request with STATUS_NOT_SUPPORTED on SMB 2.0.2, when the
+            // server did not offer SMB2_GLOBAL_CAP_LEASING, and on SMB 2.1 for a directory.
+            if (!NegotiatedDialect.HasValue ||
+                NegotiatedDialect.Value == SmbDialect.Smb2002 ||
+                !_SupportsFileLeasing ||
+                (NegotiatedDialect.Value == SmbDialect.Smb21 && (createOptions & Smb2CreateOptions.DirectoryFile) != 0))
+            {
+                throw new OpenCifsStatusException(Smb2Command.Create, NtStatus.NotSupported);
+            }
+        }
+
+        private Smb2CreateContext CreateLeaseRequestContext(byte[] leaseKey, Smb2LeaseState leaseState)
+        {
+            // [MS-SMB2] 3.2.4.3.8: SMB 3.x attaches SMB2_CREATE_REQUEST_LEASE_V2 (2.2.13.2.10) with Epoch 0; SMB 2.1
+            // attaches SMB2_CREATE_REQUEST_LEASE (2.2.13.2.8). The client holds no directory leases, so no parent
+            // lease key is ever set.
+            if (NegotiatedDialect.HasValue && NegotiatedDialect.Value >= SmbDialect.Smb30)
+            {
+                return new Smb2CreateRequestLeaseV2Context
+                {
+                    LeaseKey = leaseKey,
+                    LeaseState = leaseState,
+                    Epoch = 0
+                }.ToCreateContext();
+            }
+
+            return new Smb2CreateRequestLeaseContext
+            {
+                LeaseKey = leaseKey,
+                LeaseState = leaseState
+            }.ToCreateContext();
         }
 
         private static byte[] CreateLeaseKey(byte[]? leaseKey)

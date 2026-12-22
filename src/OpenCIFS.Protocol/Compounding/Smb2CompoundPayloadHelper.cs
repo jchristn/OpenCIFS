@@ -334,7 +334,7 @@ namespace OpenCIFS.Protocol
             {
                 24 => GetFixedPayloadLength(payload, 24, "The buffer does not contain a complete SMB2 oplock-break acknowledgment."),
                 36 => GetFixedPayloadLength(payload, 36, "The buffer does not contain a complete SMB2 lease-break acknowledgment."),
-                _ => throw new ProtocolValidationException("The SMB2 oplock-break request structure size is not supported in the current SMB 2.1 slice.", nameof(payload))
+                _ => GetFixedPayloadLength(payload, 24, "The buffer does not contain a complete SMB2 oplock-break acknowledgment.")
             };
         }
 
