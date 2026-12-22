@@ -97,6 +97,13 @@ namespace Sample.OpenCifsServer
         public int MaximumCredits { get; set; } = 64;
 
         /// <summary>
+        /// Interop opt-out: accept SMB2_WRITEFLAG_WRITE_THROUGH on an open without FILE_NO_INTERMEDIATE_BUFFERING
+        /// (and flush it) instead of failing it with STATUS_INVALID_PARAMETER as [MS-SMB2] 3.3.5.13 requires. Default
+        /// false.
+        /// </summary>
+        public bool AllowWriteThroughWithoutNoIntermediateBuffering { get; set; } = false;
+
+        /// <summary>
         /// Test account user name.
         /// </summary>
         public string AccountUserName { get; set; } = "alice";
@@ -135,6 +142,7 @@ namespace Sample.OpenCifsServer
                 EnableSmb1 = options.EnableSmb1 ?? EnableSmb1,
                 RequireEncryptionForSmb3 = options.RequireEncryptionForSmb3 ?? RequireEncryptionForSmb3,
                 MaximumCredits = options.MaximumCredits ?? MaximumCredits,
+                AllowWriteThroughWithoutNoIntermediateBuffering = options.AllowWriteThroughWithoutNoIntermediateBuffering ?? AllowWriteThroughWithoutNoIntermediateBuffering,
                 AccountUserName = options.AccountUserName ?? AccountUserName,
                 AccountUserDomain = options.AccountUserDomain ?? AccountUserDomain,
                 AccountPassword = options.AccountPassword ?? AccountPassword
@@ -170,7 +178,8 @@ namespace Sample.OpenCifsServer
                 RequireNtlmV2 = RequireNtlmV2,
                 AllowAnonymous = AllowAnonymous,
                 EnableSmb1 = EnableSmb1,
-                RequireEncryptionForSmb3 = RequireEncryptionForSmb3
+                RequireEncryptionForSmb3 = RequireEncryptionForSmb3,
+                AllowWriteThroughWithoutNoIntermediateBuffering = AllowWriteThroughWithoutNoIntermediateBuffering
             };
 
             if (MaximumCredits < MinimumMaximumCredits || MaximumCredits > MaximumMaximumCredits)

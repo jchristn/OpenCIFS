@@ -74,6 +74,29 @@ namespace OpenCIFS.Server.Tests.Shared
                         TestAssertions.True(configurationRejected, "A configuration file MaximumCredits outside 1 to 65535 is rejected.");
                         return Task.CompletedTask;
                     }),
+                new TestCaseDescriptor(
+                    suiteId: "Server-Defaults",
+                    caseId: "SampleAllowWriteThroughOption",
+                    displayName: "Sample --allow-write-through-without-no-intermediate-buffering defaults to false and sets OpenCifsServerOptions.AllowWriteThroughWithoutNoIntermediateBuffering",
+                    executeAsync: token =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        string configurationPath = Path.Combine(Path.GetTempPath(), "opencifs-sample-write-through.json");
+                        SampleServerConfiguration defaults = new SampleServerConfiguration();
+                        TestAssertions.False(defaults.ToServerOptions(configurationPath).AllowWriteThroughWithoutNoIntermediateBuffering, "The default keeps the [MS-SMB2] 3.3.5.13 rejection.");
+
+                        string[] values = new string[] { "true", "false" };
+
+                        for (int index = 0; index < values.Length; index++)
+                        {
+                            SampleServerCommandLineOptions options = SampleServerCommandLineParser.Parse(new string[] { "--allow-write-through-without-no-intermediate-buffering", values[index] });
+                            bool expected = values[index] == "true";
+                            TestAssertions.Equal(expected, options.AllowWriteThroughWithoutNoIntermediateBuffering, "The option value " + values[index] + " is parsed.");
+                            TestAssertions.Equal(expected, defaults.ApplyCommandLineOptions(options).ToServerOptions(configurationPath).AllowWriteThroughWithoutNoIntermediateBuffering, "The option value " + values[index] + " reaches the server options.");
+                        }
+
+                        return Task.CompletedTask;
+                    }),
             };
         }
     }

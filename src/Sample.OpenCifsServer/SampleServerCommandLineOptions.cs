@@ -98,6 +98,11 @@ namespace Sample.OpenCifsServer
         public int? MaximumCredits { get; set; }
 
         /// <summary>
+        /// Optional override of <see cref="OpenCIFS.Server.OpenCifsServerOptions.AllowWriteThroughWithoutNoIntermediateBuffering" />.
+        /// </summary>
+        public bool? AllowWriteThroughWithoutNoIntermediateBuffering { get; set; }
+
+        /// <summary>
         /// Optional account username override.
         /// </summary>
         public string? AccountUserName { get; set; }

@@ -40,6 +40,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             cases.AddRange(ComplianceAllocationSizeCases.Create(dialect));
             cases.AddRange(ComplianceAppInstanceCases.Create(dialect));
             cases.AddRange(ComplianceWriteThroughLockSequenceCases.Create(dialect));
+            cases.AddRange(ComplianceWriteThroughFlushCases.Create(dialect));
             cases.AddRange(ComplianceReauthenticationCases.Create(dialect));
             cases.AddRange(ComplianceClientReauthenticationCases.Create(dialect));
             cases.AddRange(ComplianceClientCases.Create(dialect));

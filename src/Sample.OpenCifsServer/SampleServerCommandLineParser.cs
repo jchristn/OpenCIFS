@@ -74,6 +74,9 @@ namespace Sample.OpenCifsServer
                     case "--require-encryption-for-smb3":
                         options.RequireEncryptionForSmb3 = ParseBoolean(argument, ReadValue(args, ref index, argument));
                         break;
+                    case "--allow-write-through-without-no-intermediate-buffering":
+                        options.AllowWriteThroughWithoutNoIntermediateBuffering = ParseBoolean(argument, ReadValue(args, ref index, argument));
+                        break;
                     case "--maximum-credits":
                         options.MaximumCredits = ParseMaximumCredits(argument, ReadValue(args, ref index, argument));
                         break;

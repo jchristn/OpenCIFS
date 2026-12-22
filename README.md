@@ -619,6 +619,12 @@ Raise the number of SMB2 credits the sample host grants on one connection (defau
 dotnet run --project ./src/Sample.OpenCifsServer -- --maximum-credits 8192
 ```
 
+Accept `SMB2_WRITEFLAG_WRITE_THROUGH` on opens created without `FILE_NO_INTERMEDIATE_BUFFERING` (default `false`, which fails such a WRITE with `STATUS_INVALID_PARAMETER` as [MS-SMB2] 3.3.5.13 requires; also `AllowWriteThroughWithoutNoIntermediateBuffering` in the configuration file). The accepted write is flushed. See docs/compliance.md "Write-through":
+
+```powershell
+dotnet run --project ./src/Sample.OpenCifsServer -- --allow-write-through-without-no-intermediate-buffering true
+```
+
 Windows Explorer and `net use` cannot target custom SMB ports in UNC paths, so the default `4450` endpoint is for direct-TCP test clients and scripted smoke runs.
 
 Run the bounded real-client smoke against the sample host with runtime overrides:
