@@ -143,7 +143,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     (hiddenCreateResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0,
                                     "Expected hidden file create to surface the Hidden attribute in the create response.");
                                 TestAssertions.True(
-                                    (new FileInfo(Path.Combine(sharePath, "created-hidden.txt")).Attributes & System.IO.FileAttributes.Hidden) != 0,
+                                    BackingFileAttributes.IsHidden(Path.Combine(sharePath, "created-hidden.txt")),
                                     "Expected the backing file to receive the Hidden attribute on create.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> hiddenCreateClose = host.HandleClose(
@@ -170,7 +170,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     (hiddenOverwriteResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0,
                                     "Expected hidden overwrite-if to surface the Hidden attribute in the create response.");
                                 TestAssertions.True(
-                                    (new FileInfo(Path.Combine(sharePath, "overwrite-hidden.txt")).Attributes & System.IO.FileAttributes.Hidden) != 0,
+                                    BackingFileAttributes.IsHidden(Path.Combine(sharePath, "overwrite-hidden.txt")),
                                     "Expected overwrite-if to apply the Hidden attribute to the backing file.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> hiddenOverwriteClose = host.HandleClose(

@@ -7,6 +7,8 @@
     <PackageTags>smb;cifs;server;fileserver;dotnet</PackageTags>
     <PackageReadmeFile>PackageReadme.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
+    <!-- Source-generated P/Invoke (LibraryImport) for the extended-attribute calls behind DOS attributes on Linux and macOS. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

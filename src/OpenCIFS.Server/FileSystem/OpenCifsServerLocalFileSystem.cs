@@ -298,14 +298,7 @@ namespace OpenCIFS.Server
 
             if (change.FileAttributes.HasValue)
             {
-                SystemFileAttributes attributes = OpenCifsServerLocalFileAttributeMapper.ToSystem(change.FileAttributes.Value);
-
-                if (localHandle.IsDirectory)
-                {
-                    attributes |= SystemFileAttributes.Directory;
-                }
-
-                File.SetAttributes(fullPath, attributes);
+                WriteAttributes(fullPath, localHandle.FileId, localHandle.IsDirectory, change.FileAttributes.Value, throwOnFailure: true);
             }
 
             if (change.CreationTimeUtc.HasValue)
@@ -550,6 +543,7 @@ namespace OpenCIFS.Server
         private readonly Dictionary<ulong, string> _PathsById = new Dictionary<ulong, string>();
         private readonly Dictionary<ulong, OpenCifsServerLocalTrackedTimes> _TrackedTimes = new Dictionary<ulong, OpenCifsServerLocalTrackedTimes>();
         private readonly Dictionary<ulong, long> _DeclaredAllocationSizes = new Dictionary<ulong, long>();
+        private readonly OpenCifsServerDosAttributeStore _DosAttributes = new OpenCifsServerDosAttributeStore();
         private ulong _NextFileId = 1;
 
         private enum TimeField
@@ -611,7 +605,7 @@ namespace OpenCIFS.Server
 
                 if (request.FileAttributes != ProtocolFileAttributes.None)
                 {
-                    TryApplyCreateAttributes(fullPath, request.FileAttributes | ProtocolFileAttributes.Directory);
+                    WriteAttributes(fullPath, fileId, isDirectory: true, request.FileAttributes, throwOnFailure: false);
                 }
             }
 
@@ -714,7 +708,7 @@ namespace OpenCIFS.Server
             {
                 try
                 {
-                    File.SetAttributes(fullPath, OpenCifsServerLocalFileAttributeMapper.ToSystem(request.FileAttributes));
+                    WriteAttributes(fullPath, fileId, isDirectory: false, request.FileAttributes, throwOnFailure: true);
                 }
                 catch (Exception exception) when (exception is UnauthorizedAccessException || exception is IOException)
                 {
@@ -871,6 +865,8 @@ namespace OpenCIFS.Server
                 _TrackedTimes.Remove(fileId);
                 _DeclaredAllocationSizes.Remove(fileId);
             }
+
+            _DosAttributes.Forget(fileId);
         }
 
         private void ForgetPath_NoLock(string relativePath)
@@ -893,6 +889,7 @@ namespace OpenCIFS.Server
                     _PathsById.Remove(fileId);
                     _TrackedTimes.Remove(fileId);
                     _DeclaredAllocationSizes.Remove(fileId);
+                    _DosAttributes.Forget(fileId);
                 }
             }
         }
@@ -949,7 +946,7 @@ namespace OpenCIFS.Server
             {
                 DirectoryInfo directoryInfo = new DirectoryInfo(fullPath);
                 information.FileAttributes = directoryInfo.Exists
-                    ? OpenCifsServerLocalFileAttributeMapper.ToProtocol(directoryInfo.Attributes) | ProtocolFileAttributes.Directory
+                    ? ReadAttributes(fullPath, fileId, directoryInfo.Attributes) | ProtocolFileAttributes.Directory
                     : ProtocolFileAttributes.Directory;
                 return information;
             }
@@ -970,7 +967,7 @@ namespace OpenCIFS.Server
             }
 
             information.EndOfFile = length;
-            information.FileAttributes = OpenCifsServerLocalFileAttributeMapper.ToProtocol(attributes);
+            information.FileAttributes = ReadAttributes(fullPath, fileId, attributes);
 
             lock (_Sync)
             {
@@ -1158,18 +1155,63 @@ namespace OpenCIFS.Server
             }
         }
 
-        private static void TryApplyCreateAttributes(string fullPath, ProtocolFileAttributes attributes)
+        private void WriteAttributes(string fullPath, ulong fileId, bool isDirectory, ProtocolFileAttributes attributes, bool throwOnFailure)
         {
             try
             {
-                File.SetAttributes(fullPath, OpenCifsServerLocalFileAttributeMapper.ToSystem(attributes) | SystemFileAttributes.Directory);
+                if (OperatingSystem.IsWindows())
+                {
+                    SystemFileAttributes mapped = OpenCifsServerLocalFileAttributeMapper.ToSystem(attributes);
+                    File.SetAttributes(fullPath, isDirectory ? mapped | SystemFileAttributes.Directory : mapped);
+                    return;
+                }
+
+                // Linux and macOS have no native DOS attributes: the full set goes to user.DOSATTRIB, and read-only also
+                // clears the write permission bits of a file so local programs see it. Changing an extended attribute
+                // needs write permission, so read-only is lifted before and applied after the attribute is written.
+                bool readOnly = (attributes & ProtocolFileAttributes.ReadOnly) != 0;
+
+                if (!isDirectory && !readOnly)
+                {
+                    SetNativeReadOnly(fullPath, readOnly: false);
+                }
+
+                _DosAttributes.Write(fullPath, fileId, attributes);
+
+                if (!isDirectory && readOnly)
+                {
+                    SetNativeReadOnly(fullPath, readOnly: true);
+                }
             }
-            catch (UnauthorizedAccessException)
+            catch (Exception exception) when (!throwOnFailure && (exception is UnauthorizedAccessException || exception is IOException))
             {
             }
-            catch (IOException)
+        }
+
+        private static void SetNativeReadOnly(string fullPath, bool readOnly)
+        {
+            SystemFileAttributes current = File.GetAttributes(fullPath);
+            SystemFileAttributes desired = readOnly ? current | SystemFileAttributes.ReadOnly : current & ~SystemFileAttributes.ReadOnly;
+
+            if (desired != current)
             {
+                File.SetAttributes(fullPath, desired);
             }
+        }
+
+        private ProtocolFileAttributes ReadAttributes(string fullPath, ulong fileId, SystemFileAttributes native)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                ProtocolFileAttributes? stored = _DosAttributes.TryRead(fullPath, fileId);
+
+                if (stored.HasValue)
+                {
+                    return stored.Value;
+                }
+            }
+
+            return OpenCifsServerLocalFileAttributeMapper.ToProtocol(native) & ~ProtocolFileAttributes.Directory;
         }
 
         private static void TryClearReadOnly(string fullPath)

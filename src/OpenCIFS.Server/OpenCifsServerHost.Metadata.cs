@@ -587,8 +587,7 @@ namespace OpenCIFS.Server
                     return NtStatus.InvalidParameter;
                 }
 
-                ProtocolFileAttributes attributes = information.FileAttributes & SettableFileAttributes;
-                change.FileAttributes = openRecord.IsDirectory ? attributes | ProtocolFileAttributes.Directory : attributes;
+                change.FileAttributes = information.FileAttributes & SettableFileAttributes;
             }
 
             bool mutatedCreation = change.CreationTimeUtc.HasValue;

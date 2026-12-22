@@ -3325,7 +3325,7 @@
                                 SrvSnapshotArray snapshotArray = SrvSnapshotArray.ReadFrom(ioctlResponse.OutputBuffer);
                                 TestAssertions.Equal(0U, snapshotArray.NumberOfSnapshots, "Expected related compounded snapshot enumeration to return no snapshots.");
                                 TestAssertions.Equal(0, snapshotArray.Snapshots.Length, "Expected related compounded snapshot enumeration to return an empty list.");
-                                TestAssertions.True((File.GetAttributes(Path.Combine(sharePath, "related.txt")) & System.IO.FileAttributes.Hidden) != 0, "Expected the related compounded set-info request to persist the Hidden attribute.");
+                                TestAssertions.True(BackingFileAttributes.IsHidden(Path.Combine(sharePath, "related.txt")), "Expected the related compounded set-info request to persist the Hidden attribute.");
                             }
                             finally
                             {
@@ -4362,7 +4362,7 @@
                                     (hiddenCreateResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0,
                                     "Expected hidden file create to surface the Hidden attribute in the create response.");
                                 TestAssertions.True(
-                                    (new FileInfo(Path.Combine(sharePath, "created-hidden.txt")).Attributes & System.IO.FileAttributes.Hidden) != 0,
+                                    BackingFileAttributes.IsHidden(Path.Combine(sharePath, "created-hidden.txt")),
                                     "Expected the backing file to receive the Hidden attribute on create.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> hiddenCreateClose = host.HandleClose(
@@ -4389,7 +4389,7 @@
                                     (hiddenOverwriteResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0,
                                     "Expected hidden overwrite-if to surface the Hidden attribute in the create response.");
                                 TestAssertions.True(
-                                    (new FileInfo(Path.Combine(sharePath, "overwrite-hidden.txt")).Attributes & System.IO.FileAttributes.Hidden) != 0,
+                                    BackingFileAttributes.IsHidden(Path.Combine(sharePath, "overwrite-hidden.txt")),
                                     "Expected overwrite-if to apply the Hidden attribute to the backing file.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> hiddenOverwriteClose = host.HandleClose(

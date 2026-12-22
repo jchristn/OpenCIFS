@@ -253,7 +253,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.Equal(0, client.ConnectedTreeIds.Length, "Expected the related compounded tree-disconnect response to clear the connected tree.");
                                 TestAssertions.Equal(9, client.AvailableCredits, "Expected the related compounded loopback response to restore the negotiated client credit window.");
                                 TestAssertions.Equal(9, server.AvailableCredits, "Expected the related compounded loopback response to restore the negotiated server credit window.");
-                                TestAssertions.True((File.GetAttributes(Path.Combine(sharePath, "related.txt")) & System.IO.FileAttributes.Hidden) != 0, "Expected the related compounded loopback set-info request to persist the Hidden attribute.");
+                                TestAssertions.True(OpenCIFS.Server.Tests.Shared.BackingFileAttributes.IsHidden(Path.Combine(sharePath, "related.txt")), "Expected the related compounded loopback set-info request to persist the Hidden attribute.");
                             }
                             finally
                             {
