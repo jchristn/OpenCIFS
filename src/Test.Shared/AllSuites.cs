@@ -44,6 +44,7 @@
                 suites.Add(ServerCachingGrantSuite.Create());
                 suites.Add(ServerLeaseV2Suite.Create());
                 suites.Add(ClusterDockerInteropSuite.Create());
+                suites.Add(DetachedDurableLeaseBreakSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 suites.AddRange(ComplianceTestSuites.All);
                 suites.AddRange(HardeningTestSuites.All);
