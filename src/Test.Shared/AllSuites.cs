@@ -34,6 +34,7 @@
                 suites.AddRange(TelemetryTestSuites.All);
                 suites.Add(SeamSuite.Create());
                 suites.Add(SampleShareStorageSuite.Create());
+                suites.Add(SmbtortureSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 return suites;
             }

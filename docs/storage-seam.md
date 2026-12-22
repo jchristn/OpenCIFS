@@ -28,12 +28,17 @@ default `LocalDisk`).
 
 The server, not the file system:
 
-- validates every CREATE, QUERY_INFO, SET_INFO and QUERY_DIRECTORY field and answers with the status [MS-SMB2]
-  3.3.5.9, 3.3.5.18, 3.3.5.20 and 3.3.5.21 specify (the client-side request validators in `OpenCIFS.Protocol` are no
+- validates every CREATE, READ, WRITE, FLUSH, CLOSE, QUERY_INFO, SET_INFO and QUERY_DIRECTORY field and answers with
+  the status [MS-SMB2] 3.3.5.9 to 3.3.5.21 specify (the client-side request validators in `OpenCIFS.Protocol` are no
   longer used on inbound requests, because they rejected some well-formed requests by dropping the connection);
+- answers the CREATE contexts `AlSi` (sets the allocation of a new or overwritten file), `MxAc` (maximal access),
+  `QFid` (the stable file ID as DiskFileId, the volume serial number as VolumeId) and `TWrp`
+  (`STATUS_OBJECT_NAME_NOT_FOUND`: no snapshots);
 - applies the [MS-FSA] 2.1.5.1 create checks: desired-access validity, `FILE_DIRECTORY_FILE` /
   `FILE_NON_DIRECTORY_FILE` rules, the read-only and HIDDEN/SYSTEM overwrite rules, delete-on-close checks;
-- applies share access ([MS-FSA] 2.1.5.1.2.2), oplocks, leases, byte-range locks and durable handles;
+- applies share access ([MS-FSA] 2.1.5.1.2.2; only FILE_READ_DATA, FILE_EXECUTE, FILE_WRITE_DATA, FILE_APPEND_DATA
+  and DELETE take part), oplocks, leases, byte-range locks and durable handles;
+- keeps the per-open FilePositionInformation and FileModeInformation values ([MS-FSA] 2.1.5.15.9, 2.1.5.15.10);
 - keeps delete-pending state and deletes on the last close ([MS-FSA] 2.1.5.4);
 - evaluates directory search patterns ([MS-FSA] 2.1.4.4) and pages QUERY_DIRECTORY results;
 - applies the FILE_BASIC_INFORMATION timestamp special values ([MS-FSCC] 2.4.7);
@@ -87,13 +92,32 @@ Where the specifications leave room, the server does the following.
   `STATUS_NOT_SUPPORTED`; any other class is `STATUS_INVALID_INFO_CLASS`. Security and quota information are
   `STATUS_NOT_SUPPORTED`.
 - **Rename** ([MS-SMB2] 3.3.5.21.1): `RootDirectory` must be zero (otherwise `STATUS_INVALID_PARAMETER`) and
-  `FileName` is a full share-relative path. A stream rename (`:name`) on a file system without named streams is
+  `FileName` is a full share-relative path. The destination directory is checked for sharing as if opened for
+  FILE_ADD_FILE (FILE_ADD_SUBDIRECTORY for a directory) sharing read and write, as Windows does ([MS-FSA] 2.1.5.15.12
+  and its note <185>), so an open of it holding DELETE is `STATUS_SHARING_VIOLATION`. A stream rename (`:name`) on a file system without named streams is
   `STATUS_NOT_SUPPORTED`. Renaming a directory with open files beneath it is `STATUS_ACCESS_DENIED`.
 - **FILE_DELETE_ON_CLOSE** is recorded on the open ([MS-FSA] 2.1.5.1 `Open.Mode`) and makes the file delete-pending
   when that open closes. Other opens succeed until then. The delete checks (read-only, non-empty directory, share root)
   are made at create time.
 - **The share root** cannot be created, overwritten, superseded or deleted (`STATUS_ACCESS_DENIED`,
   `STATUS_CANNOT_DELETE`).
+- **CREATE fields.** Reserved CreateOptions bits (0xFF000000), FILE_ATTRIBUTE_VOLUME, FILE_ATTRIBUTE_DEVICE and
+  attribute bits from 0x8000 up, and a name with a leading separator are `STATUS_INVALID_PARAMETER`;
+  FILE_RESERVE_OPFILTER, FILE_OPEN_BY_FILE_ID and FILE_CREATE_TREE_CONNECTION are `STATUS_NOT_SUPPORTED`. The
+  desired-access check comes before the attribute check, as on Windows. Creating, overwriting or superseding needs no
+  write access in the request: [MS-FSA] 2.1.5.1.1 and 2.1.5.1.2 check that against the file's security descriptor,
+  which the seam does not have.
+- **READ and WRITE.** A directory is `STATUS_INVALID_DEVICE_REQUEST` ([MS-FSA] 2.1.5.2, 2.1.5.3). FILE_EXECUTE allows
+  reads. A read returning fewer bytes than `MinimumCount`, or no bytes when `Length` is non-zero, is
+  `STATUS_END_OF_FILE`; a zero-length read succeeds. A non-zero `Channel` is `STATUS_INVALID_PARAMETER` (no RDMA).
+  FilePositionInformation is not advanced by READ or WRITE, as on Windows.
+- **Information classes without a backing feature.** FileAlternateNameInformation is `STATUS_OBJECT_NAME_NOT_FOUND`
+  (no short names). FileStreamInformation lists `::$DATA` for a data file and nothing for a directory.
+  FileCompressionInformation reports COMPRESSION_FORMAT_NONE. FileNormalizedNameInformation is `STATUS_NOT_SUPPORTED`
+  unless SMB 3.1.1 was negotiated ([MS-SMB2] 3.3.5.20.1). FileFsControlInformation and FileFsObjectIdInformation are
+  `STATUS_INFO_LENGTH_MISMATCH` below their size and `STATUS_INVALID_PARAMETER` otherwise ([MS-FSA] 2.1.5.13.6,
+  2.1.5.13.8). The QUERY_INFO minimum sizes of variable-length classes are the Windows structure sizes (for example
+  24 for FileFsVolumeInformation, 104 for FileAllInformation).
 
 ## Local disk specifics
 
@@ -119,4 +143,8 @@ Where the specifications leave room, the server does the following.
 - `eng/run-linux-touchstone.ps1` runs the whole suite on Linux in Docker, as root and as an unprivileged user.
 - `eng/run-smbtorture.ps1` runs Samba's smbtorture `smb2.create`, `smb2.read`, `smb2.rename`, `smb2.dir`,
   `smb2.getinfo`, `smb2.setinfo` and `smb2.delete-on-close-perms` against the sample server with an in-memory share,
-  both in Linux containers. Every expected failure is listed with its reason in `eng/smbtorture/expected-failures.txt`.
+  both in Linux containers. Every expected failure is listed with its reason in `eng/smbtorture/expected-failures.txt`
+  (security descriptors, short names, named streams, quotas, and two Samba-only expectations); the script fails when
+  the results differ from the list in either direction. The `Interop-Smbtorture` Touchstone suite runs it when
+  `OPENCIFS_SMBTORTURE_DOCKER=1` (`OPENCIFS_SMBTORTURE_PREFIX` sets the Docker name prefix) and otherwise skips with
+  that reason; it always checks that every expected-failures entry has a reason.
