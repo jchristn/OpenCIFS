@@ -85,6 +85,14 @@ namespace OpenCIFS.Hardening.Tests.Shared
         /// or <see cref="ProtocolValidationException" />, or one of those wrapping another exception type (a parser
         /// that failed on its own checks rather than validating), is unexpected.
         /// </summary>
+        /// <summary>
+        /// Every exception the listener reported so far, expected or not, without removing them.
+        /// </summary>
+        internal Exception[] ReportedExceptions()
+        {
+            return _Exceptions.ToArray();
+        }
+
         internal List<string> DrainUnexpected()
         {
             List<string> unexpected = new List<string>();

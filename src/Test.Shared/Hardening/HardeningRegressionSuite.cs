@@ -3,6 +3,9 @@ namespace OpenCIFS.Hardening.Tests.Shared
     using System;
     using System.Buffers.Binary;
     using System.Collections.Generic;
+    using System.IO;
+    using System.Net;
+    using System.Net.Sockets;
     using System.Threading;
     using System.Threading.Tasks;
     using OpenCIFS.Compliance.Tests.Shared;
@@ -32,7 +35,8 @@ namespace OpenCIFS.Hardening.Tests.Shared
                     Case("Transform.MatchingSessionAnswered", "[MS-SMB2] 3.3.5.2.1.1: the control case, a request encrypted for the session it names, is answered", TransformMatchingAsync),
                     Case("Credits.ReadLengthNear4GiB", "[MS-SMB2] 3.3.5.2.5, 3.1.5.2: a READ of 0xFFFFFFFF bytes with CreditCharge 1 fails with STATUS_INVALID_PARAMETER and the connection stays usable", ReadLengthNear4GiBAsync),
                     Case("Compound.CancelInChain", "[MS-SMB2] 3.3.5.2.3, 3.3.5.2.7: a CANCEL in a chain that mixes related and unrelated requests consumes no credit and does not end the connection", CancelInChainAsync),
-                    Case("DirectTcp.ConnectionTasksReleased", "A closed connection's task is released by the listener, not kept until the listener stops", ConnectionTasksReleasedAsync)
+                    Case("DirectTcp.ConnectionTasksReleased", "A closed connection's task is released by the listener, not kept until the listener stops", ConnectionTasksReleasedAsync),
+                    Case("DirectTcp.CloseMidFrameIsADisconnect", "[MS-SMB2] 3.3.5.2: a peer that closes the transport partway through a frame is disconnected, and the listener reports no server exception", CloseMidFrameAsync)
                 });
         }
 
@@ -180,6 +184,45 @@ namespace OpenCIFS.Hardening.Tests.Shared
                 int tracked = server.Server.TrackedConnectionTaskCount;
                 TestAssertions.True(tracked <= 2, "The listener tracks only live connection tasks; it tracks " + tracked + " after 65 connections.");
             }
+        }
+
+        private static async Task CloseMidFrameAsync(CancellationToken token)
+        {
+            await using HardeningServer server = await HardeningServer.StartAsync(null, token).ConfigureAwait(false);
+
+            for (int index = 0; index < 8; index++)
+            {
+                using TcpClient client = new TcpClient();
+                await client.ConnectAsync(IPAddress.Loopback, server.Port, token).ConfigureAwait(false);
+                NetworkStream stream = client.GetStream();
+
+                // A direct-TCP header announcing 100 bytes ([MS-SMB2] 2.1), then only 10 of them and an orderly close.
+                byte[] partial = new byte[14];
+                partial[3] = 100;
+                await stream.WriteAsync(partial, token).ConfigureAwait(false);
+                await stream.FlushAsync(token).ConfigureAwait(false);
+                client.Client.Shutdown(SocketShutdown.Send);
+
+                byte[] buffer = new byte[64];
+                using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                int read;
+
+                try
+                {
+                    read = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
+                }
+                catch (IOException)
+                {
+                    read = 0;
+                }
+
+                TestAssertions.Equal(0, read, "The server closes the connection without a response.");
+            }
+
+            TestAssertions.True(await server.WaitForQuiescenceAsync(TimeSpan.FromSeconds(10), token).ConfigureAwait(false), "Every connection closed.");
+            Exception[] reported = server.ReportedExceptions();
+            TestAssertions.Equal(0, reported.Length, "The listener reported no exception: " + (reported.Length == 0 ? string.Empty : reported[0].ToString()));
         }
     }
 }

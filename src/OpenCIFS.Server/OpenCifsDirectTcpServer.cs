@@ -304,6 +304,13 @@
                             context.Fault(OpenCifsServerTelemetry.CloseReasonTimeout, null);
                             break;
                         }
+                        catch (ChannelClosedException exception) when (exception.InnerException is ProtocolValidationException)
+                        {
+                            // The peer closed the transport partway through a frame: a malformed request, so the
+                            // connection is dropped ([MS-SMB2] 3.3.5.2), but nothing in the server failed.
+                            context.Fault(OpenCifsServerTelemetry.CloseReasonProtocolError, null);
+                            break;
+                        }
                         catch (ChannelClosedException)
                         {
                             break;
@@ -400,6 +407,10 @@
                     }
                     catch (IOException)
                     {
+                    }
+                    catch (ProtocolValidationException)
+                    {
+                        // The read loop ended on a frame the peer never finished; that was handled as a disconnect above.
                     }
                     catch (Exception exception) when (context.FaultException != null)
                     {
