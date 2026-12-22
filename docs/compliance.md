@@ -145,4 +145,4 @@ The guard fails until both are done.
 - smbclient with `--option=client min protocol` and `client max protocol` per dialect
 - the Linux kernel's `mount.cifs` with `vers=2.0`, `2.1`, `3.0`, `3.02` and `3.1.1`, with `seal` and signing variants
 
-Each dialect has a list of expected smbtorture failures in `eng/smbtorture/`. Each listed failure gives its reason. A mount variant that the kernel in the container refuses is skipped with the kernel's message. Ubuntu CI runs all of them. See [interop.md](interop.md) for the images and ports.
+Each dialect has a list of expected smbtorture failures in `eng/smbtorture/`. Each listed failure gives its reason. A mount variant that the kernel in the container refuses is skipped with the kernel's message. Ubuntu CI runs all of them. See [conformance.md](conformance.md) for the images, how to run each lane, and the latest per-dialect results.

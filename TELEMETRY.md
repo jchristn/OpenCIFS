@@ -35,7 +35,7 @@ OpenCIFS is a set of libraries, so it emits and the host collects:
 | Meter | `OpenCIFS.Client` | `OpenCifsTelemetryNames.ClientMeterName` |
 | Activity source | `OpenCIFS.Client` | `OpenCifsTelemetryNames.ClientActivitySourceName` |
 
-The meter and activity-source version is the package version (for example `0.2.1-alpha`). Treat these names as a public API; they will not change without a breaking-change note in `CHANGELOG.md`.
+The meter and activity-source version is the package version (for example `0.3.0`). Treat these names as a public API; they will not change without a breaking-change note in `CHANGELOG.md`.
 
 ## Enabling and subscribing
 
@@ -154,8 +154,8 @@ Every label value comes from a fixed set, including when a peer sends unknown va
 | `smb.packet.kind` | `smb2`, `smb2_compound`, `smb1_negotiate`. |
 | `auth.mechanism` | `ntlm`, `spnego_ntlm`, `legacy_ntlm`, `kerberos` (rejected as unsupported), `unknown` (malformed first leg). |
 | `smb.session.kind` | `user`, `guest`, `anonymous`, `none` (failed). |
-| `smb.async.kind` | `oplock_break`, `lease_break`, `change_notify`, `change_notify_cancelled`, `other`. |
-| `storage.operation` | `open`, `read`, `write`, `flush`, `enumerate`, `stat`, `create_directory`, `delete`, `rename`. |
+| `smb.async.kind` | `oplock_break`, `lease_break`, `change_notify`, `change_notify_cancelled`, `interim` (the `STATUS_PENDING` interim response of a request that waits), `other`. |
+| `storage.operation` | `open`, `read`, `write`, `flush`, `enumerate`, `create_directory`, `delete`, `rename`. |
 | `smb.io.direction` | `read`, `write`. |
 | `network.io.direction` | `receive`, `transmit`. |
 | `opencifs.operation` | The public `OpenCifsClientConnection` method name without `Async` (for example `ConnectAndAuthenticate`, `TreeConnect`, `CompoundOpenReadClose`, `Read`, `Write`, `QueryDirectory`, `ChangeNotify`, `Echo`), about 40 values. |

@@ -41,7 +41,7 @@ internal static class OpenCifsClientHappyPathSample
             Console.WriteLine($"{exception.Command} failed with {exception.Status} ({exception.Category}).");
         }
 
-        await share.Files.RenameAsync("/docs/hello.txt", "/docs/hello-renamed.txt", cancellationToken).ConfigureAwait(false);
+        await share.Files.RenameAsync("/docs/hello.txt", "/docs/hello-renamed.txt", cancellationToken: cancellationToken).ConfigureAwait(false);
         await share.Files.DeleteAsync("/docs/hello-renamed.txt", cancellationToken).ConfigureAwait(false);
         await share.Directories.DeleteAsync("/docs", cancellationToken).ConfigureAwait(false);
         await client.DisconnectAsync(cancellationToken).ConfigureAwait(false);

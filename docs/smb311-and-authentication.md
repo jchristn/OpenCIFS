@@ -89,8 +89,9 @@ one of these:
 - `OpenCifsServerCredential.FromPassword(password)`
 - `null`, to decline the user.
 
-Static accounts are checked first. The direct-TCP server calls the resolver before it takes its request lock, so a
-slow store does not block other connections. The resolver must be thread safe.
+Static accounts are checked first. The direct-TCP server calls the resolver before it dispatches the SESSION_SETUP
+and before it takes the connection's setup gate, so a slow store holds up only the session being set up. Requests of
+other connections and sessions keep running, so the resolver must be thread safe.
 
 ```csharp
 public sealed class DirectoryResolver : IOpenCifsCredentialResolver
@@ -169,7 +170,7 @@ Both are off by default.
 
 | Option | Effect |
 | --- | --- |
-| `AllowGuest` | The user named `GuestUserName` (default `guest`), with any password, gets a guest session. |
+| `AllowGuest` | The user named `GuestUserName` (default `Guest`; user names compare case-insensitively), with any password, gets a guest session. |
 | `MapUnknownUsersToGuest` | With `AllowGuest`, a user the server does not know becomes a guest (Samba's `map to guest = bad user`). A known user with a wrong password still fails, and so does a resolver exception. |
 | `AllowAnonymous` | An anonymous AUTHENTICATE (empty user name, empty NT response, empty or one-byte zero LM response, [MS-NLMP] 3.2.5.1.2) gets a null session. Without it, the request fails with `STATUS_LOGON_FAILURE`. |
 
