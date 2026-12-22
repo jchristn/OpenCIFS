@@ -23,7 +23,9 @@ namespace OpenCIFS.Client
             }
             catch (ProtocolEncodingException exception)
             {
-                throw new OpenCifsClientStateException(
+                // [MS-SMB2] 3.2.5.1.7: offsets and lengths that do not describe the response are an invalid network
+                // response, not a client state problem.
+                throw new OpenCifsClientProtocolException(
                     "The server response payload could not be trimmed for command " +
                     responseEntry.Header.Command +
                     " with status " +

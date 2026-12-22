@@ -359,11 +359,25 @@ namespace OpenCIFS.Client
                 return;
             }
 
+            await TreeDisconnectWithinTimeoutAsync(shareSession, cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task TreeDisconnectWithinTimeoutAsync(OpenCifsShareSession shareSession, CancellationToken cancellationToken)
+        {
+            // DisposeAsync passes no token; DisconnectTimeoutMs bounds the TREE_DISCONNECT exchange (and the drain of
+            // responses to abandoned requests before it) so closing a share never waits on a server that stopped
+            // answering ([MS-SMB2] 3.2.6.1).
+            using CancellationTokenSource timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutSource.CancelAfter(Settings.DisconnectTimeoutMs);
+
             try
             {
-                await _Connection.TreeDisconnectAsync(shareSession.TreeHandle, cancellationToken).ConfigureAwait(false);
+                await _Connection.TreeDisconnectAsync(shareSession.TreeHandle, timeoutSource.Token).ConfigureAwait(false);
             }
             catch (InvalidOperationException)
+            {
+            }
+            catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
             }
         }
@@ -392,13 +406,7 @@ namespace OpenCIFS.Client
                     continue;
                 }
 
-                try
-                {
-                    await _Connection.TreeDisconnectAsync(shareSession.TreeHandle, cancellationToken).ConfigureAwait(false);
-                }
-                catch (InvalidOperationException)
-                {
-                }
+                await TreeDisconnectWithinTimeoutAsync(shareSession, cancellationToken).ConfigureAwait(false);
             }
         }
 

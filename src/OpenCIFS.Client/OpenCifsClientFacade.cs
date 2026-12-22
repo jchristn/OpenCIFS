@@ -624,7 +624,7 @@
         {
             try
             {
-                await _Connection.CloseAsync(openHandle, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                await _Connection.CloseWithinDisconnectTimeoutAsync(openHandle).ConfigureAwait(false);
             }
             catch
             {

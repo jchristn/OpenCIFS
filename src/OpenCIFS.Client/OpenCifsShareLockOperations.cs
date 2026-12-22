@@ -147,7 +147,7 @@ namespace OpenCIFS.Client
                     {
                         try
                         {
-                            await _ShareSession.Connection.TreeDisconnectAsync(transientTreeHandle, CancellationToken.None).ConfigureAwait(false);
+                            await _ShareSession.Connection.TreeDisconnectWithinDisconnectTimeoutAsync(transientTreeHandle).ConfigureAwait(false);
                         }
                         catch
                         {
@@ -205,7 +205,7 @@ namespace OpenCIFS.Client
                 {
                     try
                     {
-                        await connection.TreeDisconnectAsync(transientTreeHandle, CancellationToken.None).ConfigureAwait(false);
+                        await connection.TreeDisconnectWithinDisconnectTimeoutAsync(transientTreeHandle).ConfigureAwait(false);
                     }
                     catch
                     {

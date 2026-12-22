@@ -478,7 +478,7 @@
                 {
                     try
                     {
-                        await CloseAsync(pipeHandle, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                        await CloseWithinDisconnectTimeoutAsync(pipeHandle).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -489,7 +489,7 @@
                 {
                     try
                     {
-                        await TreeDisconnectAsync(ipcTreeHandle, CancellationToken.None).ConfigureAwait(false);
+                        await TreeDisconnectWithinDisconnectTimeoutAsync(ipcTreeHandle).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -547,7 +547,7 @@
                 {
                     try
                     {
-                        await CloseAsync(pipeHandle, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                        await CloseWithinDisconnectTimeoutAsync(pipeHandle).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -558,7 +558,7 @@
                 {
                     try
                     {
-                        await TreeDisconnectAsync(ipcTreeHandle, CancellationToken.None).ConfigureAwait(false);
+                        await TreeDisconnectWithinDisconnectTimeoutAsync(ipcTreeHandle).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -643,7 +643,7 @@
                 {
                     try
                     {
-                        await TreeDisconnectAsync(ipcTreeHandle, CancellationToken.None).ConfigureAwait(false);
+                        await TreeDisconnectWithinDisconnectTimeoutAsync(ipcTreeHandle).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -753,7 +753,7 @@
                 {
                     try
                     {
-                        await CloseAsync(pipeHandle, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                        await CloseWithinDisconnectTimeoutAsync(pipeHandle).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -764,7 +764,7 @@
                 {
                     try
                     {
-                        await TreeDisconnectAsync(ipcTreeHandle, CancellationToken.None).ConfigureAwait(false);
+                        await TreeDisconnectWithinDisconnectTimeoutAsync(ipcTreeHandle).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -2589,6 +2589,26 @@
         }
 
         /// <summary>
+        /// CLOSE for cleanup paths that have no caller token: bounded by <see cref="OpenCifsClientOptions.DisconnectTimeoutMs" />,
+        /// so a server that stopped answering cannot hold the cleanup (and the drain of abandoned responses before it)
+        /// forever ([MS-SMB2] 3.2.6.1).
+        /// </summary>
+        internal async Task CloseWithinDisconnectTimeoutAsync(OpenCifsClientOpenHandle openHandle)
+        {
+            using CancellationTokenSource timeout = new CancellationTokenSource(Options.DisconnectTimeoutMs);
+            await CloseAsync(openHandle, cancellationToken: timeout.Token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// TREE_DISCONNECT for cleanup paths that have no caller token, bounded like <see cref="CloseWithinDisconnectTimeoutAsync" />.
+        /// </summary>
+        internal async Task TreeDisconnectWithinDisconnectTimeoutAsync(OpenCifsClientTreeHandle treeHandle)
+        {
+            using CancellationTokenSource timeout = new CancellationTokenSource(Options.DisconnectTimeoutMs);
+            await TreeDisconnectAsync(treeHandle, timeout.Token).ConfigureAwait(false);
+        }
+
+        /// <summary>
         /// Close an existing file or directory open.
         /// </summary>
         /// <param name="openHandle">Tracked open handle.</param>
@@ -4200,7 +4220,9 @@
             }
             catch (ProtocolEncodingException exception)
             {
-                throw new OpenCifsClientStateException(
+                // [MS-SMB2] 3.2.5.1.7: offsets and lengths that do not describe the response are an invalid network
+                // response, not a client state problem.
+                throw new OpenCifsClientProtocolException(
                     "The server response payload could not be trimmed for command " +
                     responseEntry.Header.Command +
                     " with status " +
