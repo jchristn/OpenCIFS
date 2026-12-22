@@ -111,12 +111,7 @@ namespace OpenCIFS.Server.Tests.Shared
 
             await using (StressServer server = await StressServer.StartAsync(options => options.BreakAcknowledgmentTimeout = TimeSpan.FromSeconds(30), token).ConfigureAwait(false))
             {
-                File.WriteAllBytes(Path.Combine(server.SharePath, "shared.bin"), new byte[RegionCount * RegionSize]);
-
-                for (int index = 0; index < clients; index++)
-                {
-                    Directory.CreateDirectory(Path.Combine(server.SharePath, WorkerDirectory(index)));
-                }
+                PrepareShare(server, clients);
 
                 DateTime stopAt = DateTime.UtcNow + duration;
                 using CancellationTokenSource monitorStop = new CancellationTokenSource();
@@ -240,7 +235,7 @@ namespace OpenCIFS.Server.Tests.Shared
             TestAssertions.True(Interlocked.Read(ref churn) > 1000 && Interlocked.Read(ref snapshots) > 1000, "The churn (" + churn + " connections) and the reads (" + snapshots + " snapshots) both ran.");
         }
 
-        private static async Task RunWorkerAsync(StressServer server, int workerIndex, DateTime stopAt, StressLedger ledger, ConcurrentDictionary<string, string> survivingFiles, CancellationToken token)
+        internal static async Task RunWorkerAsync(StressServer server, int workerIndex, DateTime stopAt, StressLedger ledger, ConcurrentDictionary<string, string> survivingFiles, CancellationToken token)
         {
             string worker = "worker-" + workerIndex.ToString(CultureInfo.InvariantCulture);
 
@@ -265,6 +260,19 @@ namespace OpenCIFS.Server.Tests.Shared
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 ledger.Fail(worker, exception);
+            }
+        }
+
+        /// <summary>
+        /// Create the shared region file and one directory per worker in the share.
+        /// </summary>
+        internal static void PrepareShare(StressServer server, int clients)
+        {
+            File.WriteAllBytes(Path.Combine(server.SharePath, "shared.bin"), new byte[RegionCount * RegionSize]);
+
+            for (int index = 0; index < clients; index++)
+            {
+                Directory.CreateDirectory(Path.Combine(server.SharePath, WorkerDirectory(index)));
             }
         }
 

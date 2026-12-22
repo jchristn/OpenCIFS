@@ -5,6 +5,8 @@ namespace OpenCIFS.Server.Tests.Shared
     using System.Collections.Generic;
     using System.Diagnostics;
     using System.Globalization;
+    using System.Net;
+    using System.Text;
     using System.Threading;
     using System.Threading.Tasks;
     using OpenCIFS.Client;
@@ -196,7 +198,43 @@ namespace OpenCIFS.Server.Tests.Shared
                 PendingNotifyCount,
                 FileSystem.OpenHandles,
                 Store.FileCount,
-                _Exceptions.Count);
+                _Exceptions.Count) + DescribeHosts();
+        }
+
+        /// <summary>
+        /// The remote TCP ports of the connections the server still has.
+        /// </summary>
+        internal IReadOnlyList<int> RemotePorts()
+        {
+            List<int> ports = new List<int>();
+            IReadOnlyList<OpenCifsServerHost> hosts = Server.SharedState.Hosts;
+
+            for (int index = 0; index < hosts.Count; index++)
+            {
+                IPEndPoint? endPoint = hosts[index].RemoteEndPoint;
+
+                if (endPoint != null)
+                {
+                    ports.Add(endPoint.Port);
+                }
+            }
+
+            return ports;
+        }
+
+        private string DescribeHosts()
+        {
+            StringBuilder builder = new StringBuilder();
+            IReadOnlyList<OpenCifsServerHost> hosts = Server.SharedState.Hosts;
+
+            for (int index = 0; index < hosts.Count; index++)
+            {
+                builder.Append(index == 0 ? "; connections from " : ", ");
+                IPEndPoint? endPoint = hosts[index].RemoteEndPoint;
+                builder.Append(endPoint == null ? "(no endpoint)" : endPoint.ToString());
+            }
+
+            return builder.ToString();
         }
 
         /// <summary>
