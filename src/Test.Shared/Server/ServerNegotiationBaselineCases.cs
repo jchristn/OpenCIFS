@@ -36,17 +36,18 @@ namespace OpenCIFS.Server.Tests.Shared
                             OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions());
                             SmbDialect[] advertisedDialects = host.GetAdvertisedDialects();
 
-                            if (advertisedDialects.Length != 4)
+                            if (advertisedDialects.Length != 5)
                             {
-                                throw new InvalidOperationException("Expected exactly four currently implemented server dialects.");
+                                throw new InvalidOperationException("Expected exactly five currently implemented server dialects.");
                             }
 
                             if (advertisedDialects[0] != SmbDialect.Smb2002 ||
                                 advertisedDialects[1] != SmbDialect.Smb21 ||
                                 advertisedDialects[2] != SmbDialect.Smb30 ||
-                                advertisedDialects[3] != SmbDialect.Smb302)
+                                advertisedDialects[3] != SmbDialect.Smb302 ||
+                                advertisedDialects[4] != SmbDialect.Smb311)
                             {
-                                throw new InvalidOperationException("Expected SMB 2.0.2, SMB 2.1, SMB 3.0, and SMB 3.0.2 to be the currently implemented server dialects.");
+                                throw new InvalidOperationException("Expected SMB 2.0.2, SMB 2.1, SMB 3.0, SMB 3.0.2, and SMB 3.1.1 to be the currently implemented server dialects.");
                             }
 
                             return Task.CompletedTask;
@@ -99,7 +100,10 @@ namespace OpenCIFS.Server.Tests.Shared
                         {
                             token.ThrowIfCancellationRequested();
 
-                            OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions());
+                            OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions
+                            {
+                                MaximumDialect = SmbDialect.Smb302
+                            });
                             Smb2NegotiateRequest request = new Smb2NegotiateRequest
                             {
                                 SecurityMode = Smb2SecurityMode.SigningEnabled,
@@ -148,7 +152,7 @@ namespace OpenCIFS.Server.Tests.Shared
                             OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions());
                             SmbDialect[] advertisedDialects = host.GetAdvertisedDialects();
 
-                            TestAssertions.Equal(4, advertisedDialects.Length, "Expected the default server dialect list to include SMB 3.0 and SMB 3.0.2.");
+                            TestAssertions.Equal(5, advertisedDialects.Length, "Expected the default server dialect list to include SMB 3.0, SMB 3.0.2, and SMB 3.1.1.");
                             TestAssertions.Equal(SmbDialect.Smb2002, advertisedDialects[0], "Unexpected first default server dialect.");
                             TestAssertions.Equal(SmbDialect.Smb21, advertisedDialects[1], "Unexpected second default server dialect.");
                             TestAssertions.Equal(SmbDialect.Smb30, advertisedDialects[2], "Unexpected third default server dialect.");

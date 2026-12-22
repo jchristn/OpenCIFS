@@ -150,7 +150,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     UserDomain = TestEnvironmentDefaults.DefaultUserDomain,
                                     Password = TestEnvironmentDefaults.DefaultPassword
                                 });
-                                NegotiateDialect(host, new[] { SmbDialect.Smb302 }, SmbDialect.Smb302);
+                                NegotiateDialect(host, new[] { SmbDialect.Smb302 }, SmbDialect.Smb302, capabilities: Smb2GlobalCapabilities.Encryption);
                                 AuthenticatedTreeContext treeContext = AuthenticateAndConnectTree(host);
                                 ulong sessionId = treeContext.SessionId;
                                 uint treeId = treeContext.TreeId;

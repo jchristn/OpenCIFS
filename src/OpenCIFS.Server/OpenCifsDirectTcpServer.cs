@@ -187,6 +187,19 @@
                             try
                             {
                                 byte[]? responsePayload;
+                                IReadOnlyList<OpenCifsServerCredentialRequest>? credentialRequests;
+
+                                // Host credential lookups (IOpenCifsCredentialResolver) may be slow or remote, so they
+                                // run before the state lock is taken and their results are handed to the dispatch.
+                                lock (host.SyncRoot)
+                                {
+                                    credentialRequests = host.CollectSessionSetupCredentialRequests(requestPayload);
+                                }
+
+                                if (credentialRequests != null)
+                                {
+                                    await host.PrefetchSessionSetupCredentialsAsync(credentialRequests, cancellationToken).ConfigureAwait(false);
+                                }
 
                                 // Every connection serializes on the server-wide state lock; the queued stage is the
                                 // contention signal an operator needs when latency climbs with connection count.
@@ -196,7 +209,14 @@
                                 lock (host.SyncRoot)
                                 {
                                     OpenCifsServerTelemetry.LockWaiting.Add(-1);
-                                    responsePayload = DispatchRequest(host, requestPayload, packetScope);
+                                    try
+                                    {
+                                        responsePayload = DispatchRequest(host, requestPayload, packetScope);
+                                    }
+                                    finally
+                                    {
+                                        host.ClearPrefetchedCredentials();
+                                    }
                                 }
 
                                 if (responsePayload != null)
@@ -490,7 +510,9 @@
                 throw new ProtocolValidationException("The bounded SMB1 multi-protocol negotiate bridge requires the SMB 2.002 dialect string.", nameof(requestPayload));
             }
 
-            SmbDialect[] advertisedDialects = host.GetAdvertisedDialects();
+            // An SMB1 NEGOTIATE carries no SMB2 negotiate contexts, so SMB 3.1.1 (which requires them) cannot be
+            // selected through the bridge; the client negotiates 3.1.1 on its follow-up SMB2 NEGOTIATE.
+            SmbDialect[] advertisedDialects = Array.FindAll(host.GetAdvertisedDialects(), dialect => dialect != SmbDialect.Smb311);
 
             if (advertisedDialects.Length == 0)
             {
@@ -523,6 +545,7 @@
             {
                 new Smb2CompoundPacketEntry(syntheticHeader, bridgedRequest.ToByteArray())
             }));
+            host.ResetNegotiateCompletedForSmb1Bridge();
             packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
             return host.FinalizeResponsePacket(responsePacket);
         }

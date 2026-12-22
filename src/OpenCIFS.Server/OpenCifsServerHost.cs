@@ -17,7 +17,7 @@ namespace OpenCIFS.Server
     using SystemFileAttributes = System.IO.FileAttributes;
 
     /// <summary>
-        /// In-memory server host for the currently implemented SMB 3.0.2-or-earlier negotiate, session, tree, and file-I/O slices.
+    /// In-memory server host for SMB 2.0.2 through SMB 3.1.1 negotiate, session, tree, and file-I/O processing.
     /// </summary>
     public sealed class OpenCifsServerHost
     {
@@ -47,7 +47,9 @@ namespace OpenCIFS.Server
         private const string IpcShareName = "IPC$";
         private const string NamedPipePseudoRootPath = "[named-pipes]";
 
-        private readonly Dictionary<string, OpenCifsServerAccount> _Accounts = new Dictionary<string, OpenCifsServerAccount>(StringComparer.OrdinalIgnoreCase);
+        private readonly OpenCifsServerStaticCredentialResolver _RegisteredAccounts = new OpenCifsServerStaticCredentialResolver();
+        private readonly List<string> _RegisteredAccountDomains = new List<string>();
+        private readonly Dictionary<string, OpenCifsServerCredentialLookup> _PrefetchedCredentials = new Dictionary<string, OpenCifsServerCredentialLookup>(StringComparer.Ordinal);
         private readonly HashSet<ulong> _AvailableMessageIds = new HashSet<ulong>();
         private readonly CreditState _Credits = new CreditState();
         private readonly Dictionary<ulong, RequestState> _PendingRequests = new Dictionary<ulong, RequestState>();
@@ -74,7 +76,11 @@ namespace OpenCIFS.Server
         private SmbDialect? _NegotiatedDialect;
         private PreauthIntegrityHashAccumulator? _PreauthHashAccumulator;
         private SmbCipherAlgorithmId _NegotiatedCipher = SmbCipherAlgorithmId.Aes128Ccm;
+        private SmbCipherAlgorithmId? _Smb311Cipher;
+        private SigningAlgorithmId _NegotiatedSigningAlgorithm = SigningAlgorithmId.HmacSha256;
         private string? _ReceivedClientNetname;
+        private byte[]? _CurrentSessionSetupRequestMessage;
+        private bool _Smb2NegotiateCompleted;
         private ulong _NextMessageIdToGrant = 1;
         private ulong _NextSessionId = 1;
         private uint _NextTreeId = 1;
@@ -314,13 +320,208 @@ namespace OpenCIFS.Server
                 throw new ArgumentNullException(nameof(account), "Account cannot be null.");
             }
 
-            OpenCifsServerAccount clonedAccount = new OpenCifsServerAccount
+            if (!account.HasCredential)
             {
-                UserName = account.UserName,
-                UserDomain = account.UserDomain,
-                Password = account.Password
-            };
-            _Accounts[GetAccountKey(clonedAccount.UserName, clonedAccount.UserDomain)] = clonedAccount;
+                throw new ArgumentException("The account '" + account.UserName + "' has neither a Password nor an NtHash.", nameof(account));
+            }
+
+            byte[] ntHash = account.NtHash;
+
+            try
+            {
+                _RegisteredAccounts.AddUserNtHash(account.UserName, ntHash, account.UserDomain);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(ntHash);
+            }
+
+            _RegisteredAccountDomains.Add(account.UserDomain);
+        }
+
+        internal IReadOnlyList<OpenCifsServerCredentialRequest>? CollectSessionSetupCredentialRequests(ReadOnlyMemory<byte> requestPayload)
+        {
+            if (Options.CredentialResolver == null)
+            {
+                return null;
+            }
+
+            List<OpenCifsServerCredentialRequest>? requests = null;
+
+            try
+            {
+                byte[] plainPayload = UnwrapRequestPacket(requestPayload, out bool _);
+
+                if (plainPayload.Length < 4 || plainPayload[0] != 0xFE)
+                {
+                    return null;
+                }
+
+                Smb2CompoundPacket packet = Smb2CompoundPacket.ReadFrom(plainPayload);
+
+                for (int index = 0; index < packet.Entries.Count; index++)
+                {
+                    Smb2CompoundPacketEntry entry = packet.Entries[index];
+
+                    if (entry.Header.Command != Smb2Command.SessionSetup || entry.Header.SessionId == 0)
+                    {
+                        continue;
+                    }
+
+                    Smb2SessionSetupRequest sessionSetupRequest = Smb2SessionSetupRequest.ReadFrom(
+                        Smb2CompoundPayloadHelper.TrimRequestPayload(Smb2Command.SessionSetup, entry.Payload));
+
+                    if (!TryExtractAuthenticateIdentity(sessionSetupRequest.SecurityBuffer, out string userName, out string userDomain, out string workstation) ||
+                        userName.Length == 0 ||
+                        _RegisteredAccounts.Resolve(userName, userDomain) != null)
+                    {
+                        continue;
+                    }
+
+                    requests ??= new List<OpenCifsServerCredentialRequest>();
+                    requests.Add(new OpenCifsServerCredentialRequest(userName, userDomain, workstation));
+                }
+            }
+            catch (ProtocolEncodingException)
+            {
+                return null;
+            }
+            catch (ProtocolValidationException)
+            {
+                return null;
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+
+            return requests;
+        }
+
+        internal async Task PrefetchSessionSetupCredentialsAsync(IReadOnlyList<OpenCifsServerCredentialRequest> requests, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(requests);
+            IOpenCifsCredentialResolver? resolver = Options.CredentialResolver;
+
+            if (resolver == null)
+            {
+                return;
+            }
+
+            List<OpenCifsServerCredentialLookup> lookups = new List<OpenCifsServerCredentialLookup>(requests.Count);
+
+            for (int index = 0; index < requests.Count; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                OpenCifsServerCredentialRequest request = requests[index];
+
+                try
+                {
+                    OpenCifsServerCredential? credential = await resolver.ResolveAsync(request, cancellationToken).ConfigureAwait(false);
+                    lookups.Add(new OpenCifsServerCredentialLookup(credential, failed: false));
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    WriteDiagnostic("The credential resolver failed for '" + request.UserDomain + "\\" + request.UserName + "': " + exception.GetType().Name + ": " + exception.Message);
+                    lookups.Add(new OpenCifsServerCredentialLookup(null, failed: true));
+                }
+            }
+
+            lock (SyncRoot)
+            {
+                for (int index = 0; index < requests.Count; index++)
+                {
+                    OpenCifsServerCredentialRequest request = requests[index];
+                    _PrefetchedCredentials[GetCredentialLookupKey(request.UserName, request.UserDomain, request.Workstation)] = lookups[index];
+                }
+            }
+        }
+
+        internal void ResetNegotiateCompletedForSmb1Bridge()
+        {
+            // The SMB1 multi-protocol bridge answers with an SMB2 NEGOTIATE response, after which a client that saw the
+            // "SMB 2.???" wildcard sends its own SMB2 NEGOTIATE ([MS-SMB2] 3.3.5.3.1).
+            _Smb2NegotiateCompleted = false;
+        }
+
+        internal void ClearPrefetchedCredentials()
+        {
+            _PrefetchedCredentials.Clear();
+        }
+
+        private static bool TryExtractAuthenticateIdentity(ReadOnlyMemory<byte> securityBuffer, out string userName, out string userDomain, out string workstation)
+        {
+            userName = string.Empty;
+            userDomain = string.Empty;
+            workstation = string.Empty;
+            byte[]? token = null;
+
+            if (StartsWithNtlmSignature(securityBuffer))
+            {
+                token = securityBuffer.ToArray();
+            }
+            else
+            {
+                try
+                {
+                    token = SpnegoTokenCodec.DecodeNegTokenResp(securityBuffer).ResponseToken;
+                }
+                catch (ProtocolEncodingException)
+                {
+                    return false;
+                }
+            }
+
+            if (token == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (StartsWithNtlmSignature(token))
+                {
+                    NtlmAuthenticateMessage message = NtlmAuthenticateMessage.ReadFrom(token);
+                    userName = message.UserName;
+                    userDomain = message.DomainName;
+                    workstation = message.Workstation;
+                    return true;
+                }
+
+                OpenCifsNtlmAuthenticateToken legacyToken = OpenCifsNtlmAuthenticateToken.ReadFrom(token);
+                userName = legacyToken.UserName;
+                userDomain = legacyToken.UserDomain;
+                return true;
+            }
+            catch (ProtocolEncodingException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Get the identity of an authenticated session, for building a per-request caller context.
+        /// </summary>
+        /// <param name="sessionId">SMB2 session identifier.</param>
+        /// <param name="identity">The identity when the session exists and is authenticated; otherwise <c>null</c>.</param>
+        /// <returns><c>true</c> when the session exists and is authenticated.</returns>
+        /// <remarks>Not thread safe on its own: call it from request processing or while holding the host's state lock.</remarks>
+        public bool TryGetSessionIdentity(ulong sessionId, out OpenCifsServerSessionIdentity? identity)
+        {
+            if (_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) &&
+                sessionRecord.State.IsAuthenticated &&
+                sessionRecord.Identity != null)
+            {
+                identity = sessionRecord.Identity;
+                return true;
+            }
+
+            identity = null;
+            return false;
         }
 
         /// <summary>
@@ -657,7 +858,7 @@ namespace OpenCIFS.Server
                 throw new ProtocolValidationException("The SMB2 request header command does not match the expected request body.", nameof(requestHeader));
             }
 
-            Smb2HeaderFlags unsupportedFlags = requestHeader.Flags & ~(allowedRequestFlags | Smb2HeaderFlags.Signed);
+            Smb2HeaderFlags unsupportedFlags = requestHeader.Flags & ~(allowedRequestFlags | Smb2HeaderFlags.Signed | GetAllowedPriorityFlags());
 
             if (unsupportedFlags != Smb2HeaderFlags.None)
             {
@@ -885,7 +1086,7 @@ namespace OpenCIFS.Server
                 byte[] expectedMessage = packetBytes.Slice(offset, entryLength).ToArray();
                 Array.Clear(expectedMessage, Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
                 ReadOnlySpan<byte> serverVerifyNonce = signer.RequiresNonce
-                    ? Smb2SigningNonce.BuildSmb311GmacNonce(requestHeader.MessageId, isServerToClient: false)
+                    ? Smb2SigningNonce.BuildSmb311GmacNonce(requestHeader.MessageId, isServerToClient: false, isCancel: requestHeader.Command == Smb2Command.Cancel)
                     : ReadOnlySpan<byte>.Empty;
 
                 if (!signer.Verify(expectedMessage, signingKey, serverVerifyNonce, requestHeader.Signature))
@@ -931,7 +1132,7 @@ namespace OpenCIFS.Server
         /// <returns>Cancellation result. SMB2 cancel requests do not receive direct responses; any returned header or payload targets the cancelled request.</returns>
         public OpenCifsServerCancelResult HandleCancel(Smb2Header requestHeader, Smb2CancelRequest request)
         {
-            ValidateCancelRequestHeader(requestHeader);
+            ValidateCancelRequestHeader(requestHeader, GetAllowedPriorityFlags());
             Smb2CancelRequestValidator.Validate(request);
 
             OpenCifsServerCancelResult result = new OpenCifsServerCancelResult();
@@ -1160,13 +1361,50 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 negotiate request.
+        /// Handle an SMB2 negotiate request ([MS-SMB2] 3.3.5.4).
         /// </summary>
         /// <param name="request">Client negotiate request.</param>
         /// <returns>Negotiated response.</returns>
+        /// <exception cref="OpenCifsServerStateException">Thrown when no common dialect exists (STATUS_NOT_SUPPORTED on the wire).</exception>
+        /// <exception cref="ProtocolValidationException">Thrown when the request is malformed or its negotiate contexts are invalid (STATUS_INVALID_PARAMETER or STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP on the wire); the message names the status. The direct-TCP dispatch path answers such requests with an SMB2 error response instead.</exception>
+        /// <exception cref="OpenCifsServerConfigurationException">Thrown when the configured dialect range is empty.</exception>
         public Smb2NegotiateResponse HandleNegotiate(Smb2NegotiateRequest request)
         {
-            Smb2NegotiateRequestValidator.Validate(request);
+            NtStatus status = TryHandleNegotiate(request, out Smb2NegotiateResponse? response, out string failureReason);
+
+            if (status == NtStatus.NotSupported)
+            {
+                throw new OpenCifsServerStateException("The SMB2 negotiate request failed with " + status + ": " + failureReason);
+            }
+
+            if (status != NtStatus.Success || response == null)
+            {
+                throw new ProtocolValidationException("The SMB2 negotiate request failed with " + status + ": " + failureReason, nameof(request));
+            }
+
+            return response;
+        }
+
+        private NtStatus TryHandleNegotiate(Smb2NegotiateRequest request, out Smb2NegotiateResponse? response, out string failureReason)
+        {
+            response = null;
+            failureReason = String.Empty;
+
+            if (request == null)
+            {
+                throw new ArgumentNullException(nameof(request), "Request cannot be null.");
+            }
+
+            try
+            {
+                Smb2NegotiateRequestValidator.Validate(request);
+            }
+            catch (ProtocolValidationException exception)
+            {
+                failureReason = exception.Message;
+                return NtStatus.InvalidParameter;
+            }
+
             SmbDialect[] advertisedDialects = GetAdvertisedDialects();
             WriteDiagnostic(
                 "Negotiate request received: capabilities=" + request.Capabilities +
@@ -1182,13 +1420,14 @@ namespace OpenCIFS.Server
 
             SmbDialect maximumAdvertisedDialect = advertisedDialects[advertisedDialects.Length - 1];
             bool clientAdvertisedLegacySmb3Encryption = (request.Capabilities & Smb2GlobalCapabilities.Encryption) != 0;
-            bool clientAdvertisedSmb311NegotiationShape =
-                Array.IndexOf(request.Dialects, SmbDialect.Smb311) >= 0 &&
-                (request.NegotiateContextCount != 0 || request.NegotiateContextData.Length != 0);
+            bool clientAdvertisedSmb311 = Array.IndexOf(request.Dialects, SmbDialect.Smb311) >= 0;
 
+            // An SMB 3.0.x client that cannot encrypt is held at SMB 2.1 when encryption is required, so it can still
+            // connect unencrypted. SMB 3.1.1 clients negotiate encryption through the negotiate contexts instead, and a
+            // 3.1.1 connection without a common cipher is refused at SESSION_SETUP ([MS-SMB2] 3.3.5.5).
             if (Options.RequireEncryptionForSmb3 &&
                 !clientAdvertisedLegacySmb3Encryption &&
-                !clientAdvertisedSmb311NegotiationShape &&
+                !clientAdvertisedSmb311 &&
                 advertisedDialects[0] <= SmbDialect.Smb21 &&
                 maximumAdvertisedDialect > SmbDialect.Smb21)
             {
@@ -1201,7 +1440,22 @@ namespace OpenCIFS.Server
                 maximumServerDialect: maximumAdvertisedDialect,
                 negotiatedDialect: out SmbDialect negotiatedDialect))
             {
-                throw new OpenCifsServerStateException("No common SMB2 dialect is available for negotiation.");
+                failureReason = "No common SMB2 dialect is available for negotiation.";
+                return NtStatus.NotSupported;
+            }
+
+            OpenCifsServerNegotiateContextResult? contextResult = null;
+
+            if (negotiatedDialect == SmbDialect.Smb311)
+            {
+                contextResult = OpenCifsServerNegotiateContextProcessor.Process(request, Options.EncryptionCiphers, Options.SigningAlgorithms);
+
+                if (contextResult.Status != NtStatus.Success)
+                {
+                    failureReason = contextResult.FailureReason;
+                    WriteDiagnostic("SMB 3.1.1 negotiate request rejected with " + contextResult.Status + ": " + contextResult.FailureReason);
+                    return contextResult.Status;
+                }
             }
 
             Smb2SecurityMode securityMode = Smb2SecurityMode.SigningEnabled;
@@ -1211,12 +1465,12 @@ namespace OpenCIFS.Server
                 securityMode |= Smb2SecurityMode.SigningRequired;
             }
 
-            Smb2NegotiateResponse response = new Smb2NegotiateResponse
+            Smb2NegotiateResponse negotiateResponse = new Smb2NegotiateResponse
             {
                 SecurityMode = securityMode,
                 Dialect = negotiatedDialect,
                 ServerGuid = ServerGuid,
-                Capabilities = GetNegotiatedServerCapabilities(negotiatedDialect),
+                Capabilities = GetNegotiatedServerCapabilities(negotiatedDialect, request.Capabilities),
                 MaxTransactSize = ImplementedMaxTransactSize,
                 MaxReadSize = GetImplementedReadWriteSizeForDialect(negotiatedDialect),
                 MaxWriteSize = GetImplementedReadWriteSizeForDialect(negotiatedDialect),
@@ -1229,123 +1483,77 @@ namespace OpenCIFS.Server
             _NegotiatedClientCapabilities = request.Capabilities;
             _NegotiatedClientSecurityMode = request.SecurityMode;
             _NegotiatedClientDialects = (SmbDialect[])request.Dialects.Clone();
-            _NegotiatedServerSecurityMode = response.SecurityMode;
-            _NegotiatedServerCapabilities = response.Capabilities;
-            _NegotiatedDialect = response.Dialect;
+            _NegotiatedServerSecurityMode = negotiateResponse.SecurityMode;
+            _NegotiatedServerCapabilities = negotiateResponse.Capabilities;
+            _NegotiatedDialect = negotiateResponse.Dialect;
 
-            if (Options.EnableSmb311Preview && clientAdvertisedSmb311NegotiationShape)
+            if (contextResult != null)
             {
-                _PreauthHashAccumulator = new PreauthIntegrityHashAccumulator(HashAlgorithmId.Sha512);
-
-                if (negotiatedDialect == SmbDialect.Smb311)
-                {
-                    PopulateSmb311NegotiateResponseContexts(request, response);
-                }
-                else
-                {
-                    _NegotiatedCipher = SmbCipherAlgorithmId.Aes128Ccm;
-                    _ReceivedClientNetname = null;
-                }
+                negotiateResponse.SetNegotiateContextEntries(contextResult.ResponseEntries);
+                _PreauthHashAccumulator = new PreauthIntegrityHashAccumulator(contextResult.PreauthHashAlgorithm);
+                _Smb311Cipher = contextResult.Cipher;
+                _NegotiatedCipher = contextResult.Cipher ?? SmbCipherAlgorithmId.Aes128Ccm;
+                _NegotiatedSigningAlgorithm = contextResult.SigningAlgorithm;
+                _ReceivedClientNetname = contextResult.ClientNetname;
             }
             else
             {
                 _PreauthHashAccumulator = null;
+                _Smb311Cipher = null;
                 _NegotiatedCipher = SmbCipherAlgorithmId.Aes128Ccm;
+                _NegotiatedSigningAlgorithm = negotiatedDialect >= SmbDialect.Smb30 ? SigningAlgorithmId.AesCmac : SigningAlgorithmId.HmacSha256;
                 _ReceivedClientNetname = null;
             }
 
-            Smb2NegotiateResponseValidator.Validate(response);
-            return response;
+            Smb2NegotiateResponseValidator.Validate(negotiateResponse);
+            response = negotiateResponse;
+            return NtStatus.Success;
         }
 
-        private void PopulateSmb311NegotiateResponseContexts(Smb2NegotiateRequest request, Smb2NegotiateResponse response)
+        private Smb2CompoundPacketEntry HandleNegotiateEntry(Smb2Header requestHeader, byte[] rawPayload)
         {
-            Smb2NegotiateContextEntry[] clientEntries = request.DecodeNegotiateContextEntries();
-            PreauthIntegrityCapabilities? clientPreauth = null;
-            EncryptionCapabilities? clientEncryption = null;
-            SigningCapabilities? clientSigning = null;
-
-            for (int index = 0; index < clientEntries.Length; index++)
+            // [MS-SMB2] 3.3.5.4: a NEGOTIATE on a connection that already completed SMB2 negotiation disconnects the
+            // connection without a reply.
+            if (_Smb2NegotiateCompleted)
             {
-                Smb2NegotiateContextEntry entry = clientEntries[index];
-
-                switch (entry.ContextType)
-                {
-                    case Smb2NegotiateContextType.PreauthIntegrityCapabilities:
-                        clientPreauth = PreauthIntegrityCapabilities.ReadFrom(entry.Payload);
-                        break;
-                    case Smb2NegotiateContextType.EncryptionCapabilities:
-                        clientEncryption = EncryptionCapabilities.ReadFrom(entry.Payload);
-                        break;
-                    case Smb2NegotiateContextType.SigningCapabilities:
-                        clientSigning = SigningCapabilities.ReadFrom(entry.Payload);
-                        break;
-                    default:
-                        break;
-                }
+                throw new ProtocolValidationException("A second SMB2 NEGOTIATE was received on a negotiated connection; the connection is terminated ([MS-SMB2] 3.3.5.4).", nameof(requestHeader));
             }
 
-            if (clientPreauth == null)
+            ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Negotiate);
+            Smb2NegotiateRequest negotiateRequest;
+            NtStatus status;
+            Smb2NegotiateResponse? negotiateResponse = null;
+
+            try
             {
-                throw new ProtocolEncodingException("SMB 3.1.1 negotiate requests must include a preauth integrity context.");
+                // [MS-SMB2] 3.3.5.4: a malformed request, including DialectCount 0, fails with STATUS_INVALID_PARAMETER.
+                byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(Smb2Command.Negotiate, rawPayload);
+                negotiateRequest = Smb2NegotiateRequest.ReadFrom(trimmedPayload);
+                status = TryHandleNegotiate(negotiateRequest, out negotiateResponse, out string _);
+            }
+            catch (ProtocolEncodingException exception)
+            {
+                WriteDiagnostic("Negotiate request rejected with STATUS_INVALID_PARAMETER: " + exception.Message);
+                status = NtStatus.InvalidParameter;
             }
 
-            HashAlgorithmId selectedHash = Smb311NegotiateContextSelector.SelectPreauthHashAlgorithm(clientPreauth);
-            SigningAlgorithmId selectedSigning = Smb311NegotiateContextSelector.SelectSigningAlgorithm(clientSigning);
-            SmbCipherAlgorithmId? selectedCipher = Smb311NegotiateContextSelector.SelectCipher(clientEncryption);
-            _NegotiatedCipher = selectedCipher ?? SmbCipherAlgorithmId.Aes128Ccm;
-
-            for (int index = 0; index < clientEntries.Length; index++)
+            if (status != NtStatus.Success || negotiateResponse == null)
             {
-                if (clientEntries[index].ContextType == Smb2NegotiateContextType.Netname)
-                {
-                    NetnameNegotiateContext clientNetname = NetnameNegotiateContext.ReadFrom(clientEntries[index].Payload);
-                    _ReceivedClientNetname = clientNetname.ServerName;
-                    break;
-                }
+                Smb2ErrorResponse errorResponse = new Smb2ErrorResponse();
+                Smb2ErrorResponseValidator.Validate(errorResponse);
+                return new Smb2CompoundPacketEntry(CreateResponseHeader(requestHeader, status), errorResponse.ToByteArray());
             }
 
-            byte[] serverSalt = new byte[32];
-            System.Security.Cryptography.RandomNumberGenerator.Fill(serverSalt);
+            OpenCifsServerTelemetry.RecordNegotiation(_NegotiatedDialect);
+            _Smb2NegotiateCompleted = true;
+            Smb2Header negotiateResponseHeader = CreateResponseHeader(requestHeader, NtStatus.Success);
+            byte[] negotiateResponseBody = negotiateResponse.ToByteArray();
 
-            List<Smb2NegotiateContextEntry> responseEntries = new List<Smb2NegotiateContextEntry>(3)
-            {
-                new Smb2NegotiateContextEntry
-                {
-                    ContextType = Smb2NegotiateContextType.PreauthIntegrityCapabilities,
-                    Payload = new PreauthIntegrityCapabilities
-                    {
-                        HashAlgorithms = new HashAlgorithmId[] { selectedHash },
-                        Salt = serverSalt
-                    }.ToByteArray()
-                }
-            };
-
-            if (selectedCipher.HasValue)
-            {
-                responseEntries.Add(new Smb2NegotiateContextEntry
-                {
-                    ContextType = Smb2NegotiateContextType.EncryptionCapabilities,
-                    Payload = new EncryptionCapabilities
-                    {
-                        Ciphers = new SmbCipherAlgorithmId[] { selectedCipher.Value }
-                    }.ToByteArray()
-                });
-            }
-
-            if (clientSigning != null)
-            {
-                responseEntries.Add(new Smb2NegotiateContextEntry
-                {
-                    ContextType = Smb2NegotiateContextType.SigningCapabilities,
-                    Payload = new SigningCapabilities
-                    {
-                        SigningAlgorithms = new SigningAlgorithmId[] { selectedSigning }
-                    }.ToByteArray()
-                });
-            }
-
-            response.SetNegotiateContextEntries(responseEntries);
+            // [MS-SMB2] 3.3.5.4: the connection preauthentication hash covers the NEGOTIATE request as received and
+            // the NEGOTIATE response as sent, from the SMB2 header to the last byte.
+            AppendPreauthMessageBytes(requestHeader, rawPayload);
+            AppendPreauthMessageBytes(negotiateResponseHeader, negotiateResponseBody);
+            return new Smb2CompoundPacketEntry(negotiateResponseHeader, negotiateResponseBody);
         }
 
         /// <summary>
@@ -1354,10 +1562,10 @@ namespace OpenCIFS.Server
         /// <param name="header">Message header.</param>
         /// <param name="body">Message body bytes.</param>
         /// <remarks>
-        /// This is a no-op when the SMB 3.1.1 preview opt-in is not enabled or when the negotiate
-        /// request did not carry SMB 3.1.1-shaped contexts. The bytes appended are the concatenation
-        /// of <see cref="Smb2Header.ToByteArray()" /> and the supplied body, matching the wire-message
-        /// form per MS-SMB2.
+        /// This appends to <c>Connection.PreauthIntegrityHashValue</c>, which covers the NEGOTIATE exchange
+        /// ([MS-SMB2] 3.3.5.4); SESSION_SETUP exchanges are hashed per session by the dispatch path. It is a no-op
+        /// unless the connection negotiated SMB 3.1.1. The bytes appended are the concatenation of
+        /// <see cref="Smb2Header.ToByteArray()" /> and the supplied body, the message as it appears on the wire.
         /// </remarks>
         public void AppendPreauthMessageBytes(Smb2Header header, byte[] body)
         {
@@ -1384,8 +1592,8 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Get the current SMB 3.1.1 preauthentication transcript hash, or <c>null</c> when the
-        /// preview opt-in is not enabled or the host has not yet allocated the accumulator.
+        /// Get the connection's SMB 3.1.1 preauthentication integrity hash (<c>Connection.PreauthIntegrityHashValue</c>,
+        /// covering the NEGOTIATE exchange), or <c>null</c> when the connection did not negotiate SMB 3.1.1.
         /// </summary>
         /// <returns>Current transcript hash bytes, or <c>null</c>.</returns>
         public byte[]? GetCurrentPreauthIntegrityHash()
@@ -1395,7 +1603,7 @@ namespace OpenCIFS.Server
 
         /// <summary>
         /// Get the most-recent <c>SMB2_NETNAME_NEGOTIATE_CONTEXT_ID</c> server name
-        /// received from an SMB 3.1.1 preview client during negotiate.
+        /// received from an SMB 3.1.1 client during negotiate.
         /// </summary>
         /// <remarks>
         /// Per MS-SMB2 §3.3.5.4 the NETNAME context is informational; the server SHOULD record
@@ -1417,6 +1625,19 @@ namespace OpenCIFS.Server
         public OpenCifsServerSessionSetupResult HandleSessionSetup(ulong sessionId, Smb2SessionSetupRequest request)
         {
             Smb2SessionSetupRequestValidator.Validate(request);
+
+            // [MS-SMB2] 3.3.5.5 step 2: with encryption required, an SMB 3.x connection that cannot encrypt (no
+            // SMB2_GLOBAL_CAP_ENCRYPTION for 3.0.x, Connection.CipherId 0 for 3.1.1) fails with STATUS_ACCESS_DENIED.
+            if (Options.RequireEncryptionForSmb3 &&
+                _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value >= SmbDialect.Smb30 &&
+                !IsConnectionEncryptionCapable())
+            {
+                WriteDiagnostic("Session setup refused with STATUS_ACCESS_DENIED: encryption is required but the connection negotiated no usable cipher.");
+                OpenCifsServerSessionSetupResult refused = CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
+                OpenCifsServerTelemetry.RecordAuthAttempt(OpenCifsTelemetryFormat.Unknown, refused.Status, refused.Response.SessionFlags);
+                return refused;
+            }
 
             if (sessionId == 0)
             {
@@ -1557,7 +1778,8 @@ namespace OpenCIFS.Server
                     SessionId = sessionId,
                     ShareName = shareRecord.ShareName,
                     ShareRootPath = shareRecord.RootPath,
-                    Request = request
+                    Request = request,
+                    Identity = sessionRecord.Identity
                 });
 
                 if (callbackStatus.HasValue && callbackStatus.Value != NtStatus.Success)
@@ -3741,8 +3963,12 @@ namespace OpenCIFS.Server
         {
             if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord))
             {
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
+                return CreateSessionSetupResult(NtStatus.UserSessionDeleted, sessionId, new Smb2SessionSetupResponse());
             }
+
+            // [MS-SMB2] 3.3.5.5.3: the final SESSION_SETUP request is hashed into Session.PreauthIntegrityHashValue
+            // before the session keys are derived from it.
+            AppendSessionPreauthRequest(sessionRecord);
 
             if (sessionRecord.SessionSetupFlavor != SessionSetupFlavor.LegacyOpenCifs)
             {
@@ -3750,6 +3976,46 @@ namespace OpenCIFS.Server
             }
 
             return CompleteLegacySessionSetup(sessionId, request, sessionRecord);
+        }
+
+        private void InitializeSessionPreauth(ServerSessionRecord sessionRecord)
+        {
+            if (_NegotiatedDialect != SmbDialect.Smb311 || _PreauthHashAccumulator == null)
+            {
+                sessionRecord.PreauthHash = null;
+                return;
+            }
+
+            // [MS-SMB2] 3.3.5.5.1: Session.PreauthIntegrityHashValue starts from Connection.PreauthIntegrityHashValue.
+            sessionRecord.PreauthHash = _PreauthHashAccumulator.Clone();
+            AppendSessionPreauthRequest(sessionRecord);
+        }
+
+        private void AppendSessionPreauthRequest(ServerSessionRecord sessionRecord)
+        {
+            if (sessionRecord.PreauthHash != null && _CurrentSessionSetupRequestMessage != null && !sessionRecord.State.IsAuthenticated)
+            {
+                sessionRecord.PreauthHash.Append(_CurrentSessionSetupRequestMessage);
+            }
+        }
+
+        private void AppendSessionPreauthResponse(ulong sessionId, Smb2Header responseHeader, byte[] responseBody)
+        {
+            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || sessionRecord.PreauthHash == null)
+            {
+                return;
+            }
+
+            sessionRecord.PreauthHash.Append(ConcatenateMessage(responseHeader, responseBody));
+        }
+
+        private static byte[] ConcatenateMessage(Smb2Header header, byte[] body)
+        {
+            byte[] headerBytes = header.ToByteArray();
+            byte[] message = new byte[headerBytes.Length + body.Length];
+            Buffer.BlockCopy(headerBytes, 0, message, 0, headerBytes.Length);
+            Buffer.BlockCopy(body, 0, message, headerBytes.Length, body.Length);
+            return message;
         }
 
         private OpenCifsServerSessionSetupResult BeginLegacySessionSetup(InitialSessionSetupToken initialToken)
@@ -3772,6 +4038,7 @@ namespace OpenCIFS.Server
             };
             sessionRecord.State.Bind(assignedSessionId);
             _Sessions[assignedSessionId] = sessionRecord;
+            InitializeSessionPreauth(sessionRecord);
 
             OpenCifsNtlmChallengeToken challengeToken = new OpenCifsNtlmChallengeToken
             {
@@ -3826,6 +4093,7 @@ namespace OpenCIFS.Server
             };
             sessionRecord.State.Bind(assignedSessionId);
             _Sessions[assignedSessionId] = sessionRecord;
+            InitializeSessionPreauth(sessionRecord);
 
             byte[] responseSecurityBuffer = initialToken.Flavor == SessionSetupFlavor.RawNtlm
                 ? challengeBytes
@@ -3844,6 +4112,14 @@ namespace OpenCIFS.Server
             return CreateSessionSetupResult(NtStatus.MoreProcessingRequired, assignedSessionId, response);
         }
 
+        private OpenCifsServerSessionSetupResult FailSessionSetup(ulong sessionId, ServerSessionRecord sessionRecord, NtStatus status, string diagnostic)
+        {
+            WriteDiagnostic(diagnostic);
+            CleanupSessionRecord(sessionRecord);
+            _Sessions.Remove(sessionId);
+            return CreateSessionSetupResult(status, sessionId, new Smb2SessionSetupResponse());
+        }
+
         private OpenCifsServerSessionSetupResult CompleteLegacySessionSetup(ulong sessionId, Smb2SessionSetupRequest request, ServerSessionRecord sessionRecord)
         {
             SpnegoNegTokenResp responseToken;
@@ -3854,16 +4130,12 @@ namespace OpenCIFS.Server
             }
             catch (ProtocolEncodingException)
             {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.InvalidParameter, sessionId, new Smb2SessionSetupResponse());
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "Legacy NTLM session setup failed because the SPNEGO response token was malformed.");
             }
 
             if (responseToken.ResponseToken == null)
             {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.InvalidParameter, sessionId, new Smb2SessionSetupResponse());
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "Legacy NTLM session setup failed because the SPNEGO response token was empty.");
             }
 
             OpenCifsNtlmAuthenticateToken authenticateToken;
@@ -3874,78 +4146,41 @@ namespace OpenCIFS.Server
             }
             catch (ProtocolEncodingException)
             {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.InvalidParameter, sessionId, new Smb2SessionSetupResponse());
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "Legacy NTLM session setup failed because the authenticate token was malformed.");
             }
 
             if (!string.Equals(authenticateToken.UserName, sessionRecord.UserName, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(authenticateToken.UserDomain, sessionRecord.UserDomain, StringComparison.OrdinalIgnoreCase))
             {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.LogonFailure, "Legacy NTLM session setup failed because the authenticate identity differs from the negotiate identity.");
             }
 
-            if (!TryGetAccount(authenticateToken.UserName, authenticateToken.UserDomain, out OpenCifsServerAccount? account) || account == null)
-            {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-            }
-
-            if (!ValidateAuthenticateTokenTargetInfo(authenticateToken, sessionRecord.ExpectedServerName, sessionRecord.ExpectedUserDomain))
-            {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-            }
-
-            bool verified = NtlmV2Authentication.TryVerifyChallengeResponseSet(
-                password: account.Password,
-                userName: authenticateToken.UserName,
-                userDomain: authenticateToken.UserDomain,
-                serverChallenge: sessionRecord.ServerChallenge,
-                ntChallengeResponse: authenticateToken.NtChallengeResponse,
-                lmChallengeResponse: authenticateToken.LmChallengeResponse,
-                verifiedResponseSet: out NtlmV2ChallengeResponseSet? verifiedResponseSet);
-
-            if (!verified || verifiedResponseSet == null)
-            {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-            }
-
-            NtStatus? legacyCallbackStatus = InvokeAuthenticatedSessionCallback(
-                sessionId,
+            NtStatus authenticationStatus = AuthenticateNtlmResponse(
+                sessionRecord,
                 authenticateToken.UserName,
                 authenticateToken.UserDomain,
-                sessionRecord.SessionSetupFlavor);
+                string.Empty,
+                authenticateToken.NtChallengeResponse,
+                authenticateToken.LmChallengeResponse,
+                isAnonymousShape: false,
+                out NtlmV2ChallengeResponseSet? verifiedResponseSet);
 
-            if (legacyCallbackStatus.HasValue && legacyCallbackStatus.Value != NtStatus.Success)
+            if (authenticationStatus != NtStatus.Success)
             {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(legacyCallbackStatus.Value, sessionId, new Smb2SessionSetupResponse());
+                return FailSessionSetup(sessionId, sessionRecord, authenticationStatus, "Legacy NTLM session setup failed with " + authenticationStatus + ".");
             }
 
-            sessionRecord.State.Authenticate();
-            sessionRecord.SessionBaseKey = verifiedResponseSet.SessionBaseKey;
-            ApplyAuthenticatedSessionKeys(sessionRecord, verifiedResponseSet.SessionBaseKey);
-
-            Smb2SessionSetupResponse response = new Smb2SessionSetupResponse
-            {
-                SessionFlags = sessionRecord.EncryptData ? Smb2SessionFlags.EncryptData : Smb2SessionFlags.None,
-                SecurityBuffer = SpnegoTokenCodec.EncodeNegTokenResp(new SpnegoNegTokenResp
-                {
-                    NegotiationState = SpnegoNegState.AcceptCompleted,
-                    SupportedMechanism = SpnegoMechanismOid.Ntlm
-                })
-            };
-            Smb2SessionSetupResponseValidator.Validate(response);
-            WriteDiagnostic("Legacy NTLM session setup authenticated session " + sessionId + " for '" + authenticateToken.UserDomain + "\\" + authenticateToken.UserName + "'.");
-            return CreateSessionSetupResult(NtStatus.Success, sessionId, response);
+            return FinishSessionSetup(
+                sessionId,
+                request,
+                sessionRecord,
+                authenticateToken.UserName,
+                authenticateToken.UserDomain,
+                string.Empty,
+                verifiedResponseSet,
+                verifiedResponseSet?.SessionBaseKey,
+                mechanismListMic: null,
+                encodeSpnegoResponse: true);
         }
 
         private OpenCifsServerSessionSetupResult CompleteStandardSessionSetup(ulong sessionId, Smb2SessionSetupRequest request, ServerSessionRecord sessionRecord)
@@ -3956,10 +4191,7 @@ namespace OpenCIFS.Server
                 out byte[]? authenticateBytes,
                 out NtStatus extractionStatus) || authenticateBytes == null)
             {
-                WriteDiagnostic("Standard NTLM session setup failed during authenticate-token extraction with status " + extractionStatus + ".");
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(extractionStatus, sessionId, new Smb2SessionSetupResponse());
+                return FailSessionSetup(sessionId, sessionRecord, extractionStatus, "Standard NTLM session setup failed during authenticate-token extraction with status " + extractionStatus + ".");
             }
 
             NtlmAuthenticateMessage authenticateMessage;
@@ -3970,132 +4202,254 @@ namespace OpenCIFS.Server
             }
             catch (ProtocolEncodingException)
             {
-                WriteDiagnostic("Standard NTLM session setup failed because the authenticate message was malformed.");
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.InvalidParameter, sessionId, new Smb2SessionSetupResponse());
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "Standard NTLM session setup failed because the authenticate message was malformed.");
             }
 
             string userName = authenticateMessage.UserName;
             string userDomain = authenticateMessage.DomainName;
+            string workstation = authenticateMessage.Workstation;
 
-            if (string.IsNullOrWhiteSpace(userName))
-            {
-                WriteDiagnostic("Standard NTLM session setup failed because the authenticate message did not contain a user name.");
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-            }
+            // [MS-NLMP] 3.2.5.1.2: an anonymous AUTHENTICATE carries an empty user name, an empty NtChallengeResponse,
+            // and an empty or Z(1) LmChallengeResponse.
+            bool isAnonymousShape = userName.Length == 0 &&
+                authenticateMessage.NtChallengeResponse.Length == 0 &&
+                (authenticateMessage.LmChallengeResponse.Length == 0 ||
+                    (authenticateMessage.LmChallengeResponse.Length == 1 && authenticateMessage.LmChallengeResponse[0] == 0));
 
-            if (!TryGetAccount(userName, userDomain, out OpenCifsServerAccount? account) || account == null)
-            {
-                WriteDiagnostic("Standard NTLM session setup failed because no registered account matched '" + userDomain + "\\" + userName + "'.");
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-            }
-
-            if (!ValidateAuthenticateTokenTargetInfo(authenticateMessage.NtChallengeResponse, sessionRecord.ExpectedServerName, sessionRecord.ExpectedUserDomain))
-            {
-                WriteDiagnostic("Standard NTLM session setup failed because the client target-info AV pairs did not match the issued challenge target.");
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-            }
-
-            bool verified = NtlmV2Authentication.TryVerifyChallengeResponseSet(
-                password: account.Password,
-                userName: userName,
-                userDomain: userDomain,
-                serverChallenge: sessionRecord.ServerChallenge,
-                ntChallengeResponse: authenticateMessage.NtChallengeResponse,
-                lmChallengeResponse: authenticateMessage.LmChallengeResponse,
-                verifiedResponseSet: out NtlmV2ChallengeResponseSet? verifiedResponseSet);
-
-            if (!verified || verifiedResponseSet == null)
-            {
-                WriteDiagnostic("Standard NTLM session setup failed because the NTLMv2 challenge-response set did not verify for '" + userDomain + "\\" + userName + "'.");
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-            }
-
-            byte[] sessionKey = verifiedResponseSet.SessionBaseKey;
-
-            if ((authenticateMessage.Flags & NtlmNegotiateFlags.KeyExchange) != 0 &&
-                (authenticateMessage.Flags & (NtlmNegotiateFlags.Sign | NtlmNegotiateFlags.Seal)) != 0)
-            {
-                if (authenticateMessage.EncryptedRandomSessionKey.Length == 0)
-                {
-                    WriteDiagnostic("Standard NTLM session setup failed because key exchange was negotiated without an encrypted random session key.");
-                    CleanupSessionRecord(sessionRecord);
-                    _Sessions.Remove(sessionId);
-                    return CreateSessionSetupResult(NtStatus.InvalidParameter, sessionId, new Smb2SessionSetupResponse());
-                }
-
-                sessionKey = Rc4.Transform(verifiedResponseSet.SessionBaseKey, authenticateMessage.EncryptedRandomSessionKey);
-            }
-
-            if (authenticateMessage.MessageIntegrityCodeOffset != 0)
-            {
-                if (sessionRecord.NegotiateMessage == null || sessionRecord.ChallengeMessage == null || authenticateMessage.MessageIntegrityCode == null)
-                {
-                    WriteDiagnostic("Standard NTLM session setup failed because the MIC prerequisites were incomplete.");
-                    CleanupSessionRecord(sessionRecord);
-                    _Sessions.Remove(sessionId);
-                    return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-                }
-
-                byte[] authenticateBytesWithZeroMic = (byte[])authenticateBytes.Clone();
-                Array.Clear(authenticateBytesWithZeroMic, authenticateMessage.MessageIntegrityCodeOffset, 16);
-
-                if (!NtlmMessageIntegrityCode.Verify(
-                    exportedSessionKey: sessionKey,
-                    negotiateMessage: sessionRecord.NegotiateMessage,
-                    challengeMessage: sessionRecord.ChallengeMessage,
-                    authenticateMessageWithZeroMic: authenticateBytesWithZeroMic,
-                    messageIntegrityCode: authenticateMessage.MessageIntegrityCode))
-                {
-                    WriteDiagnostic("Standard NTLM session setup failed because the NTLM MIC did not verify for '" + userDomain + "\\" + userName + "'.");
-                    CleanupSessionRecord(sessionRecord);
-                    _Sessions.Remove(sessionId);
-                    return CreateSessionSetupResult(NtStatus.AccessDenied, sessionId, new Smb2SessionSetupResponse());
-                }
-            }
-
-            NtStatus? standardCallbackStatus = InvokeAuthenticatedSessionCallback(
-                sessionId,
+            NtStatus authenticationStatus = AuthenticateNtlmResponse(
+                sessionRecord,
                 userName,
                 userDomain,
-                sessionRecord.SessionSetupFlavor);
+                workstation,
+                authenticateMessage.NtChallengeResponse,
+                authenticateMessage.LmChallengeResponse,
+                isAnonymousShape,
+                out NtlmV2ChallengeResponseSet? verifiedResponseSet);
 
-            if (standardCallbackStatus.HasValue && standardCallbackStatus.Value != NtStatus.Success)
+            if (authenticationStatus != NtStatus.Success)
             {
-                CleanupSessionRecord(sessionRecord);
-                _Sessions.Remove(sessionId);
-                return CreateSessionSetupResult(standardCallbackStatus.Value, sessionId, new Smb2SessionSetupResponse());
+                return FailSessionSetup(sessionId, sessionRecord, authenticationStatus, "Standard NTLM session setup failed with " + authenticationStatus + " for '" + userDomain + "\\" + userName + "'.");
             }
 
-            sessionRecord.UserName = userName;
-            sessionRecord.UserDomain = userDomain;
-            sessionRecord.State.Authenticate();
-            sessionRecord.SessionBaseKey = verifiedResponseSet.SessionBaseKey;
-            ApplyAuthenticatedSessionKeys(sessionRecord, sessionKey);
-
+            byte[]? exportedSessionKey = null;
             byte[]? mechanismListMic = null;
 
-            if (sessionRecord.SessionSetupFlavor == SessionSetupFlavor.SpnegoNtlm &&
-                authenticateMessage.MessageIntegrityCodeOffset != 0 &&
-                sessionRecord.SpnegoMechanismTypes != null &&
-                sessionRecord.SpnegoMechanismTypes.Length != 0)
+            if (verifiedResponseSet != null)
             {
-                mechanismListMic = ComputeSpnegoMechanismListMic(
-                    sessionRecord.SpnegoMechanismTypes,
-                    authenticateMessage.Flags,
-                    sessionKey);
+                exportedSessionKey = verifiedResponseSet.SessionBaseKey;
+
+                if ((authenticateMessage.Flags & NtlmNegotiateFlags.KeyExchange) != 0 &&
+                    (authenticateMessage.Flags & (NtlmNegotiateFlags.Sign | NtlmNegotiateFlags.Seal)) != 0)
+                {
+                    if (authenticateMessage.EncryptedRandomSessionKey.Length == 0)
+                    {
+                        return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "Standard NTLM session setup failed because key exchange was negotiated without an encrypted random session key.");
+                    }
+
+                    exportedSessionKey = Rc4.Transform(verifiedResponseSet.SessionBaseKey, authenticateMessage.EncryptedRandomSessionKey);
+                }
+
+                if (authenticateMessage.MessageIntegrityCodeOffset != 0)
+                {
+                    if (sessionRecord.NegotiateMessage == null || sessionRecord.ChallengeMessage == null || authenticateMessage.MessageIntegrityCode == null)
+                    {
+                        return FailSessionSetup(sessionId, sessionRecord, NtStatus.LogonFailure, "Standard NTLM session setup failed because the MIC prerequisites were incomplete.");
+                    }
+
+                    byte[] authenticateBytesWithZeroMic = (byte[])authenticateBytes.Clone();
+                    Array.Clear(authenticateBytesWithZeroMic, authenticateMessage.MessageIntegrityCodeOffset, 16);
+
+                    if (!NtlmMessageIntegrityCode.Verify(
+                        exportedSessionKey: exportedSessionKey,
+                        negotiateMessage: sessionRecord.NegotiateMessage,
+                        challengeMessage: sessionRecord.ChallengeMessage,
+                        authenticateMessageWithZeroMic: authenticateBytesWithZeroMic,
+                        messageIntegrityCode: authenticateMessage.MessageIntegrityCode))
+                    {
+                        return FailSessionSetup(sessionId, sessionRecord, NtStatus.LogonFailure, "Standard NTLM session setup failed because the NTLM MIC did not verify for '" + userDomain + "\\" + userName + "'.");
+                    }
+                }
+
+                if (sessionRecord.SessionSetupFlavor == SessionSetupFlavor.SpnegoNtlm &&
+                    authenticateMessage.MessageIntegrityCodeOffset != 0 &&
+                    sessionRecord.SpnegoMechanismTypes != null &&
+                    sessionRecord.SpnegoMechanismTypes.Length != 0)
+                {
+                    mechanismListMic = ComputeSpnegoMechanismListMic(
+                        sessionRecord.SpnegoMechanismTypes,
+                        authenticateMessage.Flags,
+                        exportedSessionKey);
+                }
             }
 
-            byte[] responseSecurityBuffer = sessionRecord.SessionSetupFlavor == SessionSetupFlavor.SpnegoNtlm
+            return FinishSessionSetup(
+                sessionId,
+                request,
+                sessionRecord,
+                userName,
+                userDomain,
+                workstation,
+                verifiedResponseSet,
+                exportedSessionKey,
+                mechanismListMic,
+                encodeSpnegoResponse: sessionRecord.SessionSetupFlavor == SessionSetupFlavor.SpnegoNtlm);
+        }
+
+        private NtStatus AuthenticateNtlmResponse(
+            ServerSessionRecord sessionRecord,
+            string userName,
+            string userDomain,
+            string workstation,
+            byte[] ntChallengeResponse,
+            byte[] lmChallengeResponse,
+            bool isAnonymousShape,
+            out NtlmV2ChallengeResponseSet? verifiedResponseSet)
+        {
+            verifiedResponseSet = null;
+            sessionRecord.IsGuest = false;
+            sessionRecord.IsAnonymous = false;
+            sessionRecord.Principal = null;
+
+            if (isAnonymousShape)
+            {
+                if (!Options.AllowAnonymous)
+                {
+                    WriteDiagnostic("Anonymous NTLM authentication refused because AllowAnonymous is false.");
+                    return NtStatus.LogonFailure;
+                }
+
+                sessionRecord.IsAnonymous = true;
+                return NtStatus.Success;
+            }
+
+            if (userName.Length == 0)
+            {
+                WriteDiagnostic("NTLM authentication refused because the AUTHENTICATE message carried no user name.");
+                return NtStatus.LogonFailure;
+            }
+
+            // NTLMv1, NTLM2 session security, and LM-only responses are never accepted.
+            if (!NtlmV2Authentication.IsNtlmV2ChallengeResponse(ntChallengeResponse))
+            {
+                WriteDiagnostic("NTLM authentication refused because the NT challenge response is not NTLMv2 (NTLMv1 and LM are not supported).");
+                return NtStatus.LogonFailure;
+            }
+
+            OpenCifsServerCredential? credential = ResolveCredential(userName, userDomain, workstation, out bool resolverFailed);
+
+            // An unknown user is verified against a random decoy hash so that the work, and the answer, are the same
+            // as for a known user with a wrong password.
+            OpenCifsServerCredential effectiveCredential = credential ?? OpenCifsServerCredential.CreateUnknownUserDecoy();
+            bool proofVerified = NtlmV2Authentication.TryVerifyChallengeResponseSet(
+                effectiveCredential.NtHashSpan,
+                userName,
+                userDomain,
+                sessionRecord.ServerChallenge,
+                ntChallengeResponse,
+                lmChallengeResponse,
+                out NtlmV2ChallengeResponseSet? candidate);
+            bool targetVerified = ValidateAuthenticateTokenTargetInfo(ntChallengeResponse, sessionRecord.ExpectedServerName, sessionRecord.ExpectedUserDomain);
+
+            if (credential != null && proofVerified && targetVerified && candidate != null)
+            {
+                verifiedResponseSet = candidate;
+                sessionRecord.Principal = credential.Principal;
+                return NtStatus.Success;
+            }
+
+            if (credential == null &&
+                !resolverFailed &&
+                Options.AllowGuest &&
+                (Options.MapUnknownUsersToGuest || string.Equals(userName, Options.GuestUserName, StringComparison.OrdinalIgnoreCase)))
+            {
+                sessionRecord.IsGuest = true;
+                return NtStatus.Success;
+            }
+
+            return NtStatus.LogonFailure;
+        }
+
+        private OpenCifsServerSessionSetupResult FinishSessionSetup(
+            ulong sessionId,
+            Smb2SessionSetupRequest request,
+            ServerSessionRecord sessionRecord,
+            string userName,
+            string userDomain,
+            string workstation,
+            NtlmV2ChallengeResponseSet? verifiedResponseSet,
+            byte[]? exportedSessionKey,
+            byte[]? mechanismListMic,
+            bool encodeSpnegoResponse)
+        {
+            bool isGuestOrAnonymous = sessionRecord.IsGuest || sessionRecord.IsAnonymous;
+
+            if (isGuestOrAnonymous)
+            {
+                // A guest or anonymous session has no session key, so it can neither sign nor encrypt. With signing
+                // or encryption required it cannot meet Session.SigningRequired / Session.EncryptData and is refused
+                // ([MS-SMB2] 3.3.5.5.3 steps 5, 10, and 11).
+                bool clientRequiresSigning = (request.SecurityMode & Smb2SecurityMode.SigningRequired) != 0;
+                bool encryptionRequired = Options.RequireEncryptionForSmb3 && _NegotiatedDialect.HasValue && _NegotiatedDialect.Value >= SmbDialect.Smb30;
+
+                if (Options.RequireSigning || clientRequiresSigning || encryptionRequired)
+                {
+                    return FailSessionSetup(
+                        sessionId,
+                        sessionRecord,
+                        NtStatus.AccessDenied,
+                        (sessionRecord.IsGuest ? "Guest" : "Anonymous") + " session refused with STATUS_ACCESS_DENIED because " +
+                        (Options.RequireSigning ? "RequireSigning is true" : clientRequiresSigning ? "the client requires signing" : "SMB 3.x encryption is required") +
+                        " and the session has no session key.");
+                }
+            }
+            else if (verifiedResponseSet == null || exportedSessionKey == null)
+            {
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.LogonFailure, "Session setup failed because no session key was established.");
+            }
+
+            OpenCifsServerSessionIdentity identity = new OpenCifsServerSessionIdentity(
+                sessionId,
+                sessionRecord.IsAnonymous ? string.Empty : userName,
+                userDomain,
+                workstation,
+                sessionRecord.IsGuest,
+                sessionRecord.IsAnonymous,
+                GetAuthenticationMechanism(sessionRecord.SessionSetupFlavor),
+                hasSessionKey: !isGuestOrAnonymous,
+                sessionRecord.Principal);
+
+            NtStatus? callbackStatus = InvokeAuthenticatedSessionCallback(identity, sessionRecord.SessionSetupFlavor);
+
+            if (callbackStatus.HasValue && callbackStatus.Value != NtStatus.Success)
+            {
+                return FailSessionSetup(sessionId, sessionRecord, callbackStatus.Value, "The authenticated-session callback rejected session " + sessionId + " with " + callbackStatus.Value + ".");
+            }
+
+            sessionRecord.UserName = identity.UserName;
+            sessionRecord.UserDomain = userDomain;
+            sessionRecord.Identity = identity;
+            Smb2SessionFlags sessionFlags;
+
+            if (isGuestOrAnonymous)
+            {
+                sessionRecord.SessionBaseKey = null;
+                sessionRecord.SessionKey = null;
+                sessionRecord.EncryptionKey = null;
+                sessionRecord.DecryptionKey = null;
+                sessionRecord.EncryptData = false;
+                sessionFlags = sessionRecord.IsGuest ? Smb2SessionFlags.IsGuest : Smb2SessionFlags.IsNull;
+            }
+            else
+            {
+                sessionRecord.SessionBaseKey = verifiedResponseSet!.SessionBaseKey;
+                ApplyAuthenticatedSessionKeys(sessionRecord, exportedSessionKey!);
+                sessionFlags = sessionRecord.EncryptData ? Smb2SessionFlags.EncryptData : Smb2SessionFlags.None;
+            }
+
+            sessionRecord.State.Authenticate();
+            sessionRecord.PreauthHash = null;
+
+            byte[] responseSecurityBuffer = encodeSpnegoResponse
                 ? SpnegoTokenCodec.EncodeNegTokenResp(new SpnegoNegTokenResp
                 {
                     NegotiationState = SpnegoNegState.AcceptCompleted,
@@ -4106,12 +4460,73 @@ namespace OpenCIFS.Server
 
             Smb2SessionSetupResponse response = new Smb2SessionSetupResponse
             {
-                SessionFlags = sessionRecord.EncryptData ? Smb2SessionFlags.EncryptData : Smb2SessionFlags.None,
+                SessionFlags = sessionFlags,
                 SecurityBuffer = responseSecurityBuffer
             };
             Smb2SessionSetupResponseValidator.Validate(response);
-            WriteDiagnostic("Standard NTLM session setup authenticated session " + sessionId + " for '" + userDomain + "\\" + userName + "'.");
+            WriteDiagnostic(
+                "NTLM session setup authenticated session " + sessionId + " for '" + userDomain + "\\" + identity.UserName + "'" +
+                (identity.IsGuest ? " as guest" : identity.IsAnonymous ? " as anonymous" : string.Empty) + ".");
             return CreateSessionSetupResult(NtStatus.Success, sessionId, response);
+        }
+
+        private static OpenCifsServerAuthenticationMechanism GetAuthenticationMechanism(SessionSetupFlavor flavor)
+        {
+            switch (flavor)
+            {
+                case SessionSetupFlavor.RawNtlm:
+                    return OpenCifsServerAuthenticationMechanism.RawNtlm;
+                case SessionSetupFlavor.LegacyOpenCifs:
+                    return OpenCifsServerAuthenticationMechanism.LegacyOpenCifsNtlm;
+                default:
+                    return OpenCifsServerAuthenticationMechanism.SpnegoNtlm;
+            }
+        }
+
+        private OpenCifsServerCredential? ResolveCredential(string userName, string userDomain, string workstation, out bool resolverFailed)
+        {
+            resolverFailed = false;
+            OpenCifsServerCredential? registered = _RegisteredAccounts.Resolve(userName, userDomain);
+
+            if (registered != null)
+            {
+                return registered;
+            }
+
+            IOpenCifsCredentialResolver? resolver = Options.CredentialResolver;
+
+            if (resolver == null)
+            {
+                return null;
+            }
+
+            string key = GetCredentialLookupKey(userName, userDomain, workstation);
+
+            if (_PrefetchedCredentials.TryGetValue(key, out OpenCifsServerCredentialLookup? prefetched))
+            {
+                _PrefetchedCredentials.Remove(key);
+                resolverFailed = prefetched.Failed;
+                return prefetched.Credential;
+            }
+
+            // Direct host callers that bypass the direct-TCP server resolve synchronously here; the direct-TCP server
+            // resolves before it takes the state lock (see PrefetchSessionSetupCredentialsAsync).
+            try
+            {
+                ValueTask<OpenCifsServerCredential?> pending = resolver.ResolveAsync(new OpenCifsServerCredentialRequest(userName, userDomain, workstation), CancellationToken.None);
+                return pending.IsCompletedSuccessfully ? pending.Result : pending.AsTask().GetAwaiter().GetResult();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                resolverFailed = true;
+                WriteDiagnostic("The credential resolver failed for '" + userDomain + "\\" + userName + "': " + exception.GetType().Name + ": " + exception.Message);
+                return null;
+            }
+        }
+
+        private static string GetCredentialLookupKey(string userName, string userDomain, string workstation)
+        {
+            return userName.ToUpperInvariant() + "\\" + userDomain.ToUpperInvariant() + "\\" + workstation.ToUpperInvariant();
         }
 
         private static OpenCifsServerSessionSetupResult CreateSessionSetupResult(NtStatus status, ulong sessionId, Smb2SessionSetupResponse response)
@@ -4124,7 +4539,7 @@ namespace OpenCIFS.Server
             };
         }
 
-        private NtStatus? InvokeAuthenticatedSessionCallback(ulong sessionId, string userName, string userDomain, SessionSetupFlavor flavor)
+        private NtStatus? InvokeAuthenticatedSessionCallback(OpenCifsServerSessionIdentity identity, SessionSetupFlavor flavor)
         {
             if (Options.RequestCallbacks?.AuthenticatedSessionCallback == null)
             {
@@ -4133,11 +4548,19 @@ namespace OpenCIFS.Server
 
             return Options.RequestCallbacks.AuthenticatedSessionCallback(new OpenCifsServerAuthenticatedSessionContext
             {
-                SessionId = sessionId,
-                UserName = userName,
-                UserDomain = userDomain,
-                AuthenticationFlavor = flavor.ToString()
+                SessionId = identity.SessionId,
+                UserName = identity.UserName,
+                UserDomain = identity.UserDomain,
+                AuthenticationFlavor = flavor.ToString(),
+                Identity = identity
             });
+        }
+
+        private Smb2HeaderFlags GetAllowedPriorityFlags()
+        {
+            // [MS-SMB2] 2.2.1.2: SMB2_FLAGS_PRIORITY_MASK is valid for SMB 3.1.1; clients such as smbclient set it on
+            // every request. The server accepts and ignores the priority value.
+            return _NegotiatedDialect == SmbDialect.Smb311 ? Smb2HeaderFlags.PriorityMask : Smb2HeaderFlags.None;
         }
 
         private void WriteDiagnostic(string message)
@@ -4342,10 +4765,10 @@ namespace OpenCIFS.Server
 
         private SmbDialect GetMaximumImplementedDialect()
         {
-            return Options.EnableSmb311Preview ? SmbDialect.Smb311 : SmbDialect.Smb302;
+            return SmbDialect.Smb311;
         }
 
-        private Smb2GlobalCapabilities GetNegotiatedServerCapabilities(SmbDialect negotiatedDialect)
+        private Smb2GlobalCapabilities GetNegotiatedServerCapabilities(SmbDialect negotiatedDialect, Smb2GlobalCapabilities clientCapabilities)
         {
             Smb2GlobalCapabilities capabilities = Smb2GlobalCapabilities.None;
 
@@ -4359,7 +4782,10 @@ namespace OpenCIFS.Server
                 }
             }
 
-            if (negotiatedDialect >= SmbDialect.Smb30)
+            // [MS-SMB2] 3.3.5.4: SMB2_GLOBAL_CAP_ENCRYPTION is advertised only for SMB 3.0 and 3.0.2, and only when the
+            // client set it. For SMB 3.1.1 encryption is negotiated through SMB2_ENCRYPTION_CAPABILITIES instead.
+            if ((negotiatedDialect == SmbDialect.Smb30 || negotiatedDialect == SmbDialect.Smb302) &&
+                (clientCapabilities & Smb2GlobalCapabilities.Encryption) != 0)
             {
                 capabilities |= Smb2GlobalCapabilities.Encryption;
             }
@@ -4367,12 +4793,26 @@ namespace OpenCIFS.Server
             return capabilities;
         }
 
+        private bool IsConnectionEncryptionCapable()
+        {
+            if (!_NegotiatedDialect.HasValue || _NegotiatedDialect.Value < SmbDialect.Smb30)
+            {
+                return false;
+            }
+
+            if (_NegotiatedDialect.Value == SmbDialect.Smb311)
+            {
+                // Connection.ServerCapabilities gains SMB2_GLOBAL_CAP_ENCRYPTION when Connection.CipherId is nonzero.
+                return _Smb311Cipher.HasValue;
+            }
+
+            return (_NegotiatedServerCapabilities & Smb2GlobalCapabilities.Encryption) != 0 &&
+                (_NegotiatedClientCapabilities & Smb2GlobalCapabilities.Encryption) != 0;
+        }
+
         private bool ShouldEnableSessionEncryptionForNegotiatedSession()
         {
-            return _NegotiatedDialect.HasValue &&
-                _NegotiatedDialect.Value >= SmbDialect.Smb30 &&
-                (_NegotiatedServerCapabilities & Smb2GlobalCapabilities.Encryption) != 0 &&
-                (_NegotiatedClientCapabilities & Smb2GlobalCapabilities.Encryption) != 0;
+            return Options.RequireEncryptionForSmb3 && IsConnectionEncryptionCapable();
         }
 
         private void ApplyAuthenticatedSessionKeys(ServerSessionRecord sessionRecord, byte[] sessionKey)
@@ -4396,69 +4836,39 @@ namespace OpenCIFS.Server
                 return;
             }
 
+            // [MS-SMB2] 3.3.5.5.3 step 6: Session.SessionKey is the first 16 bytes of the GSS key (right-padded with
+            // zeros); FullSessionKey is the whole key and feeds the AES-256 cipher keys.
+            byte[] truncatedSessionKey = new byte[16];
+            Buffer.BlockCopy(sessionKey, 0, truncatedSessionKey, 0, Math.Min(16, sessionKey.Length));
             SmbKeyDerivationInputs derivationInputs = new SmbKeyDerivationInputs
             {
-                SessionKey = (byte[])sessionKey.Clone(),
+                SessionKey = truncatedSessionKey,
+                FullSessionKey = (byte[])sessionKey.Clone(),
                 Dialect = _NegotiatedDialect.Value,
                 CipherAlgorithmId = _NegotiatedCipher
             };
 
             if (_NegotiatedDialect.Value == SmbDialect.Smb311)
             {
-                if (_PreauthHashAccumulator == null)
+                if (sessionRecord.PreauthHash == null)
                 {
-                    throw new OpenCifsServerStateException("SMB 3.1.1 session key derivation requires a preauthentication transcript hash.");
+                    throw new OpenCifsServerStateException("SMB 3.1.1 session key derivation requires the session preauthentication integrity hash.");
                 }
 
-                derivationInputs.PreauthIntegrityHash = _PreauthHashAccumulator.CurrentHash;
+                derivationInputs.PreauthIntegrityHash = sessionRecord.PreauthHash.CurrentHash;
             }
 
-            SmbSessionKeySet keySet = SmbSessionKeyDerivation.DeriveKeys(derivationInputs);
-            sessionRecord.SessionKey = keySet.SigningKey;
-
-            if (ShouldEnableSessionEncryptionForNegotiatedSession())
-            {
-                sessionRecord.EncryptionKey = keySet.EncryptionKey;
-                sessionRecord.DecryptionKey = keySet.DecryptionKey;
-                sessionRecord.EncryptData = true;
-                return;
-            }
-
+            sessionRecord.SessionKey = SmbSessionKeyDerivation.DeriveSigningKey(derivationInputs);
             sessionRecord.EncryptionKey = null;
             sessionRecord.DecryptionKey = null;
             sessionRecord.EncryptData = false;
-        }
 
-        private byte[] CreateAuthenticatedSessionSigningKey(byte[] sessionKey)
-        {
-            if (sessionKey == null)
+            if (IsConnectionEncryptionCapable())
             {
-                throw new ArgumentNullException(nameof(sessionKey), "SessionKey cannot be null.");
+                sessionRecord.EncryptionKey = SmbSessionKeyDerivation.DeriveEncryptionKey(derivationInputs);
+                sessionRecord.DecryptionKey = SmbSessionKeyDerivation.DeriveDecryptionKey(derivationInputs);
+                sessionRecord.EncryptData = ShouldEnableSessionEncryptionForNegotiatedSession();
             }
-
-            if (_NegotiatedDialect == null || _NegotiatedDialect.Value < SmbDialect.Smb30)
-            {
-                return (byte[])sessionKey.Clone();
-            }
-
-            SmbKeyDerivationInputs signingInputs = new SmbKeyDerivationInputs
-            {
-                SessionKey = (byte[])sessionKey.Clone(),
-                Dialect = _NegotiatedDialect.Value,
-                CipherAlgorithmId = _NegotiatedCipher
-            };
-
-            if (_NegotiatedDialect.Value == SmbDialect.Smb311)
-            {
-                if (_PreauthHashAccumulator == null)
-                {
-                    throw new OpenCifsServerStateException("SMB 3.1.1 signing-key derivation requires a preauthentication transcript hash.");
-                }
-
-                signingInputs.PreauthIntegrityHash = _PreauthHashAccumulator.CurrentHash;
-            }
-
-            return SmbSessionKeyDerivation.DeriveSigningKey(signingInputs);
         }
 
         private IMessageSigner CreateNegotiatedMessageSigner()
@@ -4468,19 +4878,14 @@ namespace OpenCIFS.Server
 
         private SigningAlgorithmId GetNegotiatedSigningAlgorithm()
         {
-            if (_NegotiatedDialect == null)
+            if (_NegotiatedDialect == null || _NegotiatedDialect.Value < SmbDialect.Smb30)
             {
                 return SigningAlgorithmId.HmacSha256;
             }
 
-            switch (_NegotiatedDialect.Value)
-            {
-                case SmbDialect.Smb30:
-                case SmbDialect.Smb302:
-                    return SigningAlgorithmId.AesCmac;
-                default:
-                    return SigningAlgorithmId.HmacSha256;
-            }
+            // [MS-SMB2] 3.1.4.1: SMB 3.1.1 uses Connection.SigningAlgorithmId (AES-CMAC when no signing context was
+            // negotiated); SMB 3.0 and 3.0.2 always use AES-CMAC.
+            return _NegotiatedDialect.Value == SmbDialect.Smb311 ? _NegotiatedSigningAlgorithm : SigningAlgorithmId.AesCmac;
         }
 
         private bool TryGetResponseSigningKey(ulong sessionId, out byte[]? signingKey, out bool retainedSigningKey)
@@ -4722,28 +5127,38 @@ namespace OpenCIFS.Server
         private Smb2CompoundPacketEntry HandleCompoundRequestEntryCore(Smb2CompoundPacketEntry requestEntry)
         {
             Smb2Header requestHeader = requestEntry.Header;
+
+            if (requestHeader.Command == Smb2Command.Negotiate)
+            {
+                return HandleNegotiateEntry(requestHeader, requestEntry.Payload);
+            }
+
             byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(requestHeader.Command, requestEntry.Payload);
 
             switch (requestHeader.Command)
             {
-                case Smb2Command.Negotiate:
-                    Smb2NegotiateRequest negotiateRequest = Smb2NegotiateRequest.ReadFrom(trimmedPayload);
-                    ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Negotiate);
-                    Smb2NegotiateResponse negotiateResponse = HandleNegotiate(negotiateRequest);
-                    OpenCifsServerTelemetry.RecordNegotiation(_NegotiatedDialect);
-                    Smb2Header negotiateResponseHeader = CreateResponseHeader(requestHeader, NtStatus.Success);
-                    byte[] negotiateResponseBody = negotiateResponse.ToByteArray();
-                    AppendPreauthMessageBytes(requestHeader, trimmedPayload);
-                    AppendPreauthMessageBytes(negotiateResponseHeader, negotiateResponseBody);
-                    return new Smb2CompoundPacketEntry(
-                        negotiateResponseHeader,
-                        negotiateResponseBody);
                 case Smb2Command.SessionSetup:
                     Smb2SessionSetupRequest sessionSetupRequest = Smb2SessionSetupRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.SessionSetup, expectedSessionId: requestHeader.SessionId);
-                    AppendPreauthMessageBytes(requestHeader, trimmedPayload);
-                    OpenCifsServerSessionSetupResult sessionSetupResult = HandleSessionSetup(requestHeader.SessionId, sessionSetupRequest);
-                    Smb2HeaderFlags sessionSetupResponseFlags = sessionSetupResult.Status == NtStatus.Success
+                    OpenCifsServerSessionSetupResult sessionSetupResult;
+
+                    // [MS-SMB2] 3.3.5.5.3: the session preauthentication hash covers each SESSION_SETUP request as
+                    // received, from the SMB2 header to its last byte.
+                    _CurrentSessionSetupRequestMessage = ConcatenateMessage(requestHeader, requestEntry.Payload);
+
+                    try
+                    {
+                        sessionSetupResult = HandleSessionSetup(requestHeader.SessionId, sessionSetupRequest);
+                    }
+                    finally
+                    {
+                        _CurrentSessionSetupRequestMessage = null;
+                    }
+
+                    // The final response is signed only when the session has a signing key; guest and anonymous
+                    // sessions have none ([MS-SMB2] 3.3.5.5.3 step 12).
+                    Smb2HeaderFlags sessionSetupResponseFlags = sessionSetupResult.Status == NtStatus.Success &&
+                        TryGetSessionSigningKey(sessionSetupResult.SessionId, out byte[]? _)
                         ? Smb2HeaderFlags.Signed
                         : Smb2HeaderFlags.None;
                     Smb2Header sessionSetupResponseHeader = CreateResponseHeader(requestHeader, sessionSetupResult.Status, sessionId: sessionSetupResult.SessionId, additionalFlags: sessionSetupResponseFlags);
@@ -4751,7 +5166,7 @@ namespace OpenCIFS.Server
 
                     if (sessionSetupResult.Status == NtStatus.MoreProcessingRequired)
                     {
-                        AppendPreauthMessageBytes(sessionSetupResponseHeader, sessionSetupResponseBody);
+                        AppendSessionPreauthResponse(sessionSetupResult.SessionId, sessionSetupResponseHeader, sessionSetupResponseBody);
                     }
 
                     return new Smb2CompoundPacketEntry(
@@ -5519,7 +5934,7 @@ namespace OpenCIFS.Server
             }
         }
 
-        private static void ValidateCancelRequestHeader(Smb2Header requestHeader)
+        private static void ValidateCancelRequestHeader(Smb2Header requestHeader, Smb2HeaderFlags allowedPriorityFlags)
         {
             if (requestHeader == null)
             {
@@ -5543,7 +5958,7 @@ namespace OpenCIFS.Server
                 throw new ProtocolValidationException("The bounded SMB2 cancel request surface does not support compounding.", nameof(requestHeader));
             }
 
-            if ((requestHeader.Flags & ~(Smb2HeaderFlags.AsyncCommand | Smb2HeaderFlags.Signed)) != Smb2HeaderFlags.None)
+            if ((requestHeader.Flags & ~(Smb2HeaderFlags.AsyncCommand | Smb2HeaderFlags.Signed | allowedPriorityFlags)) != Smb2HeaderFlags.None)
             {
                 throw new ProtocolValidationException("The bounded SMB2 cancel request surface only supports signed or unsigned synchronous or async cancel headers.", nameof(requestHeader));
             }
@@ -5743,9 +6158,17 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
             }
 
+            // [MS-SMB2] 3.3.5.15.12: SMB 3.1.1 protects the negotiation with the preauthentication integrity hash, so
+            // a VALIDATE_NEGOTIATE_INFO request on a 3.1.1 connection, a too-small MaxOutputResponse, or any mismatch
+            // with the original NEGOTIATE terminates the transport connection.
+            if (_NegotiatedDialect.Value == SmbDialect.Smb311)
+            {
+                throw new ProtocolValidationException("FSCTL_VALIDATE_NEGOTIATE_INFO is not valid on an SMB 3.1.1 connection; the connection is terminated ([MS-SMB2] 3.3.5.15.12).", nameof(request));
+            }
+
             if (request.MaxOutputResponse < 24)
             {
-                return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
+                throw new ProtocolValidationException("FSCTL_VALIDATE_NEGOTIATE_INFO MaxOutputResponse is smaller than the response; the connection is terminated ([MS-SMB2] 3.3.5.15.12).", nameof(request));
             }
 
             ValidateNegotiateInfoRequest validateRequest;
@@ -5764,7 +6187,7 @@ namespace OpenCIFS.Server
                 validateRequest.Capabilities != _NegotiatedClientCapabilities ||
                 !HasEquivalentValidateDialects(validateRequest.Dialects))
             {
-                return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
+                throw new ProtocolValidationException("FSCTL_VALIDATE_NEGOTIATE_INFO does not match the original NEGOTIATE request; the connection is terminated ([MS-SMB2] 3.3.5.15.12).", nameof(request));
             }
 
             ValidateNegotiateInfoResponse validateResponse = new ValidateNegotiateInfoResponse
@@ -5919,25 +6342,33 @@ namespace OpenCIFS.Server
 
         private bool HasEquivalentValidateDialects(IReadOnlyList<SmbDialect> requestDialects)
         {
-            if (_NegotiatedClientDialects.Length == 0)
+            // [MS-SMB2] 3.3.5.15.12: the server determines the greatest common dialect between the dialects it
+            // implements and the request's Dialects array; it must exist and equal Connection.Dialect.
+            if (!_NegotiatedDialect.HasValue || requestDialects.Count == 0)
             {
                 return false;
             }
 
-            if (requestDialects.Count != _NegotiatedClientDialects.Length)
+            SmbDialect[] advertisedDialects = GetAdvertisedDialects();
+
+            if (advertisedDialects.Length == 0)
             {
                 return false;
             }
+
+            SmbDialect[] candidateDialects = new SmbDialect[requestDialects.Count];
 
             for (int index = 0; index < requestDialects.Count; index++)
             {
-                if (requestDialects[index] != _NegotiatedClientDialects[index])
-                {
-                    return false;
-                }
+                candidateDialects[index] = requestDialects[index];
             }
 
-            return true;
+            return SmbDialectCatalog.TrySelectHighestCommonSmb2Dialect(
+                    clientDialects: candidateDialects,
+                    minimumServerDialect: advertisedDialects[0],
+                    maximumServerDialect: advertisedDialects[advertisedDialects.Length - 1],
+                    negotiatedDialect: out SmbDialect commonDialect) &&
+                commonDialect == _NegotiatedDialect.Value;
         }
 
         private void CleanupTreeOpenRecords(ServerSessionRecord sessionRecord, uint treeId)
@@ -8521,16 +8952,6 @@ namespace OpenCIFS.Server
             }
         }
 
-        private bool TryGetAccount(string userName, string userDomain, out OpenCifsServerAccount? account)
-        {
-            return _Accounts.TryGetValue(GetAccountKey(userName, userDomain), out account);
-        }
-
-        private static string GetAccountKey(string userName, string userDomain)
-        {
-            return userName + "|" + userDomain;
-        }
-
         private static string ExtractShareName(string path)
         {
             string trimmedPath = path.Trim();
@@ -9072,10 +9493,8 @@ namespace OpenCIFS.Server
         {
             string? expectedDomain = null;
 
-            foreach (KeyValuePair<string, OpenCifsServerAccount> accountEntry in _Accounts)
+            foreach (string candidateDomain in _RegisteredAccountDomains)
             {
-                string candidateDomain = accountEntry.Value.UserDomain;
-
                 if (string.IsNullOrWhiteSpace(candidateDomain))
                 {
                     continue;
@@ -9269,6 +9688,16 @@ namespace OpenCIFS.Server
             public byte[]? DecryptionKey { get; set; }
 
             public bool EncryptData { get; set; }
+
+            public bool IsGuest { get; set; }
+
+            public bool IsAnonymous { get; set; }
+
+            public string? Principal { get; set; }
+
+            public OpenCifsServerSessionIdentity? Identity { get; set; }
+
+            public PreauthIntegrityHashAccumulator? PreauthHash { get; set; }
         }
 
         private sealed class ServerOpenRecord : IDisposable

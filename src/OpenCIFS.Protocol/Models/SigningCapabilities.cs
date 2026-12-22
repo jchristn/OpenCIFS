@@ -3,7 +3,8 @@ namespace OpenCIFS.Protocol
     using System;
 
     /// <summary>
-    /// SMB signing capabilities context.
+    /// SMB2_SIGNING_CAPABILITIES negotiate context payload ([MS-SMB2] 2.2.3.1.7): a two-byte
+    /// <c>SigningAlgorithmCount</c> followed directly by the two-byte algorithm identifiers.
     /// </summary>
     public sealed class SigningCapabilities
     {
@@ -40,7 +41,6 @@ namespace OpenCIFS.Protocol
         {
             LittleEndianWriter writer = new LittleEndianWriter();
             writer.WriteUInt16((ushort)SigningAlgorithms.Length);
-            writer.WriteUInt16(0);
 
             for (int index = 0; index < SigningAlgorithms.Length; index++)
             {
@@ -57,13 +57,22 @@ namespace OpenCIFS.Protocol
         /// <returns>Parsed context.</returns>
         public static SigningCapabilities ReadFrom(ReadOnlyMemory<byte> buffer)
         {
+            if (buffer.Length < 2)
+            {
+                throw new ProtocolEncodingException("The signing capabilities payload is truncated.");
+            }
+
             LittleEndianReader reader = new LittleEndianReader(buffer);
             ushort signingAlgorithmCount = reader.ReadUInt16();
-            reader.Skip(2);
 
             if (signingAlgorithmCount == 0)
             {
                 throw new ProtocolEncodingException("Signing capabilities require at least one signing algorithm.");
+            }
+
+            if (buffer.Length < 2 + (signingAlgorithmCount * 2))
+            {
+                throw new ProtocolEncodingException("The signing capabilities payload is truncated for the declared algorithm count.");
             }
 
             SigningAlgorithmId[] algorithms = new SigningAlgorithmId[signingAlgorithmCount];

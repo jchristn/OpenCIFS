@@ -106,21 +106,43 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Enable the bounded SMB 3.1.1 preview slice on the server-side negotiate path.
-        /// When enabled, the server allocates a SHA-512 preauth integrity transcript hash for
-        /// SMB 3.1.1-shaped negotiate requests so the negotiate transcript is preserved for future
-        /// session-key derivation wiring.
+        /// Use a host credential store for NTLM authentication. It is consulted after the accounts added with
+        /// <see cref="AddAccount(OpenCifsServerAccount)" /> decline a user.
         /// </summary>
-        /// <param name="enableSmb311Preview">Whether the SMB 3.1.1 preview is enabled.</param>
+        /// <param name="credentialResolver">Credential resolver, or <c>null</c> to remove one.</param>
         /// <returns>The current builder.</returns>
-        /// <remarks>
-        /// The server's dialect-selection behavior continues to use the existing tolerance path until
-        /// end-to-end SMB 3.1.1 wiring is complete, so opting in does not yet allow the server to
-        /// negotiate SMB 3.1.1.
-        /// </remarks>
-        public OpenCifsServerBuilder WithSmb311Preview(bool enableSmb311Preview = true)
+        public OpenCifsServerBuilder WithCredentialResolver(IOpenCifsCredentialResolver? credentialResolver)
         {
-            Options.EnableSmb311Preview = enableSmb311Preview;
+            Options.CredentialResolver = credentialResolver;
+            return this;
+        }
+
+        /// <summary>
+        /// Register a user name and password. Only the password's NT one-way function value is kept.
+        /// </summary>
+        /// <param name="userName">User name.</param>
+        /// <param name="password">Password.</param>
+        /// <param name="userDomain">Domain; empty matches any domain. Default: empty.</param>
+        /// <returns>The current builder.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null or whitespace.</exception>
+        public OpenCifsServerBuilder AddUser(string userName, string password, string userDomain = "")
+        {
+            return AddAccount(new OpenCifsServerAccount(userName, password, userDomain));
+        }
+
+        /// <summary>
+        /// Configure guest and anonymous access. Guest and anonymous sessions have no session key, so they are refused
+        /// while signing is required or SMB 3.x encryption is required; see <see cref="OpenCifsServerOptions.AllowGuest" />.
+        /// </summary>
+        /// <param name="allowGuest">Whether guest sessions are accepted.</param>
+        /// <param name="allowAnonymous">Whether anonymous (null) sessions are accepted.</param>
+        /// <param name="mapUnknownUsersToGuest">Whether unknown users become guests instead of failing.</param>
+        /// <returns>The current builder.</returns>
+        public OpenCifsServerBuilder WithGuestAccess(bool allowGuest = true, bool allowAnonymous = false, bool mapUnknownUsersToGuest = false)
+        {
+            Options.AllowGuest = allowGuest;
+            Options.AllowAnonymous = allowAnonymous;
+            Options.MapUnknownUsersToGuest = mapUnknownUsersToGuest;
             return this;
         }
 

@@ -6391,8 +6391,10 @@ namespace OpenCIFS.Core.Tests.Shared
                                     CipherAlgorithmId = SmbCipherAlgorithmId.Aes256Gcm,
                                     PreauthIntegrityHash = CreateSequentialByteArray(64)
                                 });
-                            TestAssertions.SequenceEqual(Hex("5C2A51D834DFBCFA4B53286B3C7CAAC1AE47F2DFDC05A08C2379987CDC08788A"), smb311Aes256KeySet.SigningKey, "The SMB 3.1.1 AES-256 signing key changed.");
-                            TestAssertions.SequenceEqual(Hex("D4E23809E89E44ADEC7AEE207C054699D67EED2A261D2DEEE63BF0C229D5FB49"), smb311Aes256KeySet.ApplicationKey, "The SMB 3.1.1 AES-256 application key changed.");
+                            // [MS-SMB2] 3.3.5.5.3: SigningKey and ApplicationKey are always 128-bit KDF outputs over Session.SessionKey; only
+                            // the AES-256 cipher keys use FullSessionKey with L = 256.
+                            TestAssertions.SequenceEqual(Hex("2826DB04880B2879DDC7CE91EC5277A7"), smb311Aes256KeySet.SigningKey, "The SMB 3.1.1 AES-256 signing key changed.");
+                            TestAssertions.SequenceEqual(Hex("91C53D0EED81519D539D2800434A2293"), smb311Aes256KeySet.ApplicationKey, "The SMB 3.1.1 AES-256 application key changed.");
                             TestAssertions.SequenceEqual(Hex("53F8B2FB513A90F5231F5AC12BA0A24B9EED8F6E80596136560F1B0003E8D2AE"), smb311Aes256KeySet.EncryptionKey, "The SMB 3.1.1 AES-256 encryption key changed.");
                             TestAssertions.SequenceEqual(Hex("E568DE865AE188F20138931C5423898FC0D5E94FA094B72D474FC56CF5703DB6"), smb311Aes256KeySet.DecryptionKey, "The SMB 3.1.1 AES-256 decryption key changed.");
                             return Task.CompletedTask;

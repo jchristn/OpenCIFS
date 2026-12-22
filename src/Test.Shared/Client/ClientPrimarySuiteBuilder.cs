@@ -628,7 +628,6 @@ namespace OpenCIFS.Client.Tests.Shared
                             {
                                 await using OpenCifsClient client = new OpenCifsClientBuilder()
                                     .WithServer("127.0.0.1", port)
-                                    .WithSmb311Preview()
                                     .Build();
                                 await client.ConnectAsync(CreateCredential(), token).ConfigureAwait(false);
                                 await using OpenCifsShareSession share = await client.OpenShareAsync(TestEnvironmentDefaults.DefaultShareName, token).ConfigureAwait(false);
@@ -661,8 +660,7 @@ namespace OpenCIFS.Client.Tests.Shared
                             DirectTcpServerHandle serverHandle = await StartDirectTcpServerAsync(
                                 sharePath,
                                 port,
-                                token,
-                                enableSmb311Preview: true).ConfigureAwait(false);
+                                token).ConfigureAwait(false);
                             CancellationTokenSource serverCancellationTokenSource = serverHandle.CancellationTokenSource;
                             Task serverTask = serverHandle.ServerTask;
 
@@ -670,7 +668,6 @@ namespace OpenCIFS.Client.Tests.Shared
                             {
                                 await using OpenCifsClient client = new OpenCifsClientBuilder()
                                     .WithServer("127.0.0.1", port)
-                                    .WithSmb311Preview()
                                     .Build();
                                 await client.ConnectAsync(CreateCredential(), token).ConfigureAwait(false);
                                 TestAssertions.True(client.Session.NegotiatedDialect.HasValue, "Expected an authenticated SMB 3.1.1 preview session to have a negotiated dialect.");

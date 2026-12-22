@@ -115,24 +115,6 @@ namespace OpenCIFS.Client
         }
 
         /// <summary>
-        /// Enable the bounded SMB 3.1.1 preview slice on the negotiate path.
-        /// When enabled, the client advertises <see cref="SmbDialect.Smb311" /> and emits typed
-        /// SMB 3.1.1 negotiate-context entries (preauth integrity, signing, encryption).
-        /// </summary>
-        /// <param name="enableSmb311Preview">Whether the SMB 3.1.1 preview is enabled.</param>
-        /// <returns>The current builder.</returns>
-        /// <remarks>
-        /// SMB 3.1.1 negotiation succeeds end-to-end only when the peer also opts into the preview.
-        /// When the peer is an existing SMB 2.x / 3.0.2 server, the existing tolerance behavior selects
-        /// the highest mutually supported dialect.
-        /// </remarks>
-        public OpenCifsClientBuilder WithSmb311Preview(bool enableSmb311Preview = true)
-        {
-            _EnableSmb311Preview = enableSmb311Preview;
-            return this;
-        }
-
-        /// <summary>
         /// Build immutable validated client settings.
         /// </summary>
         /// <returns>Immutable validated client settings.</returns>
@@ -147,8 +129,7 @@ namespace OpenCIFS.Client
                 _PreferEncryption,
                 _ConnectTimeoutMs,
                 _DfsSiteName,
-                _DfsReferralCacheCapacity,
-                _EnableSmb311Preview);
+                _DfsReferralCacheCapacity);
         }
 
         /// <summary>
@@ -169,6 +150,5 @@ namespace OpenCIFS.Client
         private int _ConnectTimeoutMs = 30000;
         private string _DfsSiteName = string.Empty;
         private int _DfsReferralCacheCapacity = 128;
-        private bool _EnableSmb311Preview = false;
     }
 }

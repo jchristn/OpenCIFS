@@ -3,8 +3,10 @@ namespace OpenCIFS.Security
     using System.Security.Cryptography;
 
     /// <summary>
-    /// Wraps the BCL AES-CCM authenticated-encryption primitive.
+    /// AES-CCM authenticated encryption. Uses the platform <see cref="AesCcm" /> where it is supported and a portable
+    /// implementation over the AES block cipher elsewhere (for example macOS), so every SMB cipher is available on every platform.
     /// </summary>
+    /// <remarks>This type is stateless and thread safe. Tag mismatches throw <see cref="CryptographicException" />.</remarks>
     public static class AesCcmCipher
     {
         /// <summary>
@@ -21,8 +23,16 @@ namespace OpenCIFS.Security
             byte[] ciphertext = new byte[plaintext.Length];
             byte[] tag = new byte[tagLength];
 
-            using AesCcm algorithm = new AesCcm(key.ToArray());
-            algorithm.Encrypt(nonce, plaintext, ciphertext, tag, associatedData);
+            if (AesCcm.IsSupported)
+            {
+                using AesCcm algorithm = new AesCcm(key.ToArray());
+                algorithm.Encrypt(nonce, plaintext, ciphertext, tag, associatedData);
+            }
+            else
+            {
+                ManagedAesCcm.Encrypt(key, nonce, plaintext, ciphertext, tag, associatedData);
+            }
+
             return new AeadCipherResult(ciphertext, tag);
         }
 
@@ -39,8 +49,16 @@ namespace OpenCIFS.Security
         {
             byte[] plaintext = new byte[ciphertext.Length];
 
-            using AesCcm algorithm = new AesCcm(key.ToArray());
-            algorithm.Decrypt(nonce, ciphertext, authenticationTag, plaintext, associatedData);
+            if (AesCcm.IsSupported)
+            {
+                using AesCcm algorithm = new AesCcm(key.ToArray());
+                algorithm.Decrypt(nonce, ciphertext, authenticationTag, plaintext, associatedData);
+            }
+            else
+            {
+                ManagedAesCcm.Decrypt(key, nonce, ciphertext, authenticationTag, plaintext, associatedData);
+            }
+
             return plaintext;
         }
     }

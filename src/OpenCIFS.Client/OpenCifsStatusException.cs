@@ -70,6 +70,7 @@ namespace OpenCIFS.Client
 
                 case NtStatus.AccessDenied:
                 case NtStatus.CannotDelete:
+                case NtStatus.LogonFailure:
                     return OpenCifsErrorCategory.AccessDenied;
 
                 case NtStatus.SharingViolation:

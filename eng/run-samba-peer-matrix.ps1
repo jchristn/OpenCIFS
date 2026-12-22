@@ -1,8 +1,7 @@
 param(
     [string]$Configuration = "Debug",
     [string]$Framework = "net8.0",
-    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302"),
-    [switch]$IncludeSmb311Preview,
+    [string[]]$Dialects = @("Smb2002", "Smb21", "Smb302", "Smb311"),
     [int]$LargePayloadLength = 200000,
     [string[]]$Peers = @("bookworm", "trixie")
 )
@@ -55,29 +54,15 @@ foreach ($peerName in $Peers) {
     }
 
     try {
-        if ($IncludeSmb311Preview) {
-            & $scriptPath `
-                -Configuration $Configuration `
-                -Framework $Framework `
-                -Dialects $Dialects `
-                -LargePayloadLength $LargePayloadLength `
-                -SambaImageName $peer.ImageName `
-                -DockerContext $contextPath `
-                -Dockerfile $peer.Dockerfile `
-                -PeerLabel $peer.Label `
-                -IncludeSmb311Preview
-        }
-        else {
-            & $scriptPath `
-                -Configuration $Configuration `
-                -Framework $Framework `
-                -Dialects $Dialects `
-                -LargePayloadLength $LargePayloadLength `
-                -SambaImageName $peer.ImageName `
-                -DockerContext $contextPath `
-                -Dockerfile $peer.Dockerfile `
-                -PeerLabel $peer.Label
-        }
+        & $scriptPath `
+            -Configuration $Configuration `
+            -Framework $Framework `
+            -Dialects $Dialects `
+            -LargePayloadLength $LargePayloadLength `
+            -SambaImageName $peer.ImageName `
+            -DockerContext $contextPath `
+            -Dockerfile $peer.Dockerfile `
+            -PeerLabel $peer.Label
     }
     finally {
         if (Test-Path $sourceArtifactRoot) {

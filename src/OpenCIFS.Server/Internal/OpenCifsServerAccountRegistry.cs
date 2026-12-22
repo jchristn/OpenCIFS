@@ -22,12 +22,7 @@ namespace OpenCIFS.Server
                 throw new ArgumentNullException(nameof(account), "Account cannot be null.");
             }
 
-            OpenCifsServerAccount clonedAccount = new OpenCifsServerAccount
-            {
-                UserName = account.UserName,
-                UserDomain = account.UserDomain,
-                Password = account.Password
-            };
+            OpenCifsServerAccount clonedAccount = account.Clone();
             _Accounts[OpenCifsServerSessionSetupSupport.GetAccountKey(clonedAccount.UserName, clonedAccount.UserDomain)] = clonedAccount;
         }
     }

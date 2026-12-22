@@ -213,7 +213,6 @@ for ($iteration = 1; $iteration -le $RealClientIterations; $iteration++) {
     Invoke-ChildPowerShellScript -ScriptPath $realClientScriptPath -Arguments @(
         "-Configuration", $Configuration,
         "-Framework", $Framework,
-        "-IncludeSmb311Preview",
         "-LargePayloadLength", $LargePayloadLength.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     )
 
@@ -237,7 +236,6 @@ for ($iteration = 1; $iteration -le $SambaIterations; $iteration++) {
     Invoke-ChildPowerShellScript -ScriptPath $sambaScriptPath -Arguments @(
         "-Configuration", $Configuration,
         "-Framework", $Framework,
-        "-IncludeSmb311Preview",
         "-LargePayloadLength", $LargePayloadLength.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     )
 
@@ -268,7 +266,6 @@ for ($iteration = 1; $iteration -le $WindowsIterations; $iteration++) {
     Invoke-ChildPowerShellScript -ScriptPath $windowsScriptPath -Arguments @(
         "-Configuration", $Configuration,
         "-Framework", $Framework,
-        "-IncludeSmb311Preview",
         "-LargePayloadLength", $LargePayloadLength.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     )
 
@@ -332,12 +329,12 @@ if ([int]$soakDocument.TotalDurableReconnects -lt $SoakDurableIterations) {
     real_client_runs = $realClientRuns
     samba_runs = $sambaRuns
     windows_runs = $windowsRuns
-    encryption_status = "bounded-smb302-plus-smb311-preview"
+    encryption_status = "smb302-plus-smb311-default"
     notes = @(
-        "Nightly-style current-dialect automation now reruns the Python real-client, Samba, and native Windows four-dialect interop stacks across SMB 2.0.2, SMB 2.1, encryption-required SMB 3.0.2, and the bounded SMB 3.1.1 opt-in preview with a larger bounded payload.",
+        "Nightly-style current-dialect automation now reruns the Python real-client, Samba, and native Windows four-dialect interop stacks across SMB 2.0.2, SMB 2.1, encryption-required SMB 3.0.2, and encryption-required SMB 3.1.1 (on by default) with a larger bounded payload.",
         "The composed nightly artifact also includes a stronger SMB 2.1 soak that exercises durable reconnect, exclusive oplock breaks, lease breaks, and large-I/O churn on the managed path.",
-        "The SMB 3.1.1 lane runs Sample.OpenCifsServer with --enable-smb311-preview true and the OpenCIFS client/Python smbprotocol/Windows built-in SMB clients with SMB 3.1.1 enabled; AES-128-GCM encryption and AES-GMAC signing are negotiated end-to-end on this lane.",
-        "Secure negotiate, durable-handle v2, AES-256 ciphers (gated on Kerberos), and SMB 3.1.1 durable reconnect remain backlog."
+        "The SMB 3.1.1 lane runs Sample.OpenCifsServer and the OpenCIFS client, Python smbprotocol, and Windows built-in SMB clients at SMB 3.1.1, which both sides negotiate by default; the server selects AES-128-GCM and AES-GMAC from what the clients offer.",
+        "Secure negotiate, durable-handle v2, and SMB 3.1.1 durable reconnect remain backlog. AES-256-GCM and AES-256-CCM are implemented and covered by the Security-DockerInterop Touchstone suite."
     )
 } | ConvertTo-Json -Depth 12 | Set-Content -Path $resultPath -Encoding UTF8
 

@@ -40,6 +40,8 @@
         private bool _IsSessionEncryptionRequired;
         private PreauthIntegrityHashAccumulator? _PreauthHashAccumulator;
         private SmbCipherAlgorithmId _NegotiatedCipher = SmbCipherAlgorithmId.Aes128Ccm;
+        private bool _Smb311CipherNegotiated;
+        private SigningAlgorithmId _NegotiatedSigningAlgorithm = SigningAlgorithmId.AesCmac;
 
         /// <summary>
         /// Initialize a client session.
@@ -98,6 +100,32 @@
         /// Whether signing is required for the current negotiated session.
         /// </summary>
         public bool IsSigningRequired { get; private set; }
+
+        /// <summary>
+        /// Cipher the server selected in the SMB 3.1.1 ENCRYPTION_CAPABILITIES response context ([MS-SMB2] 2.2.4.1.2).
+        /// <c>null</c> before negotiation, for dialects other than SMB 3.1.1, and when the server found no common
+        /// cipher (cipher 0).
+        /// </summary>
+        public SmbCipherAlgorithmId? NegotiatedCipher
+        {
+            get
+            {
+                return NegotiatedDialect == SmbDialect.Smb311 && _Smb311CipherNegotiated ? _NegotiatedCipher : null;
+            }
+        }
+
+        /// <summary>
+        /// Signing algorithm in use for the negotiated dialect: HMAC-SHA256 for SMB 2.x, AES-CMAC for SMB 3.0 and
+        /// 3.0.2, and for SMB 3.1.1 the algorithm from the SIGNING_CAPABILITIES response context (AES-CMAC when the
+        /// server sent none). <c>null</c> before negotiation.
+        /// </summary>
+        public SigningAlgorithmId? NegotiatedSigningAlgorithm
+        {
+            get
+            {
+                return NegotiatedDialect.HasValue ? GetNegotiatedSigningAlgorithm() : null;
+            }
+        }
 
         /// <summary>
         /// Whether the authenticated session currently requires SMB3 encryption.
@@ -500,7 +528,7 @@
                     byte[] signingKey = GetSessionSigningKey(requestEntry.Header.SessionId);
                     Array.Clear(packetBytes, offset + Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
                     ReadOnlySpan<byte> signingNonce = signer.RequiresNonce
-                        ? Smb2SigningNonce.BuildSmb311GmacNonce(requestEntry.Header.MessageId, isServerToClient: false)
+                        ? Smb2SigningNonce.BuildSmb311GmacNonce(requestEntry.Header.MessageId, isServerToClient: false, isCancel: requestEntry.Header.Command == Smb2Command.Cancel)
                         : ReadOnlySpan<byte>.Empty;
                     byte[] signature = signer.Sign(packetBytes.AsSpan(offset, entryLength), signingKey, signingNonce);
                     Buffer.BlockCopy(signature, 0, packetBytes, offset + Smb2HeaderSignatureOffset, signature.Length);
@@ -637,9 +665,9 @@
                 Dialects = advertisedDialects
             };
 
-            if (Options.EnableSmb311Preview && Array.IndexOf(advertisedDialects, SmbDialect.Smb311) >= 0)
+            if (Array.IndexOf(advertisedDialects, SmbDialect.Smb311) >= 0)
             {
-                request.SetNegotiateContextEntries(BuildSmb311PreviewNegotiateContextEntries());
+                request.SetNegotiateContextEntries(BuildSmb311NegotiateContextEntries());
                 _PreauthHashAccumulator = new PreauthIntegrityHashAccumulator(HashAlgorithmId.Sha512);
             }
             else
@@ -661,8 +689,8 @@
         /// <param name="header">Message header.</param>
         /// <param name="body">Message body bytes.</param>
         /// <remarks>
-        /// This is a no-op when the SMB 3.1.1 preview opt-in is not enabled or when the negotiate request
-        /// has not yet been built. The bytes appended are the concatenation of <see cref="Smb2Header.ToByteArray()" />
+        /// This is a no-op when the negotiate request did not offer SMB 3.1.1, or when the server selected an
+        /// earlier dialect. The bytes appended are the concatenation of <see cref="Smb2Header.ToByteArray()" />
         /// and the supplied body, matching the wire-message form per MS-SMB2.
         /// </remarks>
         public void AppendPreauthMessageBytes(Smb2Header header, byte[] body)
@@ -690,8 +718,8 @@
         }
 
         /// <summary>
-        /// Get the current SMB 3.1.1 preauthentication transcript hash, or <c>null</c> when the
-        /// preview opt-in is not enabled.
+        /// Get the current SMB 3.1.1 preauthentication integrity hash, or <c>null</c> when SMB 3.1.1 is not
+        /// offered or not negotiated.
         /// </summary>
         /// <returns>Current transcript hash bytes, or <c>null</c>.</returns>
         public byte[]? GetCurrentPreauthIntegrityHash()
@@ -699,7 +727,7 @@
             return _PreauthHashAccumulator?.CurrentHash;
         }
 
-        private Smb2NegotiateContextEntry[] BuildSmb311PreviewNegotiateContextEntries()
+        private Smb2NegotiateContextEntry[] BuildSmb311NegotiateContextEntries()
         {
             byte[] preauthSalt = new byte[32];
             System.Security.Cryptography.RandomNumberGenerator.Fill(preauthSalt);
@@ -719,7 +747,13 @@
             }.ToByteArray();
             byte[] encryptionPayload = new EncryptionCapabilities
             {
-                Ciphers = new SmbCipherAlgorithmId[] { SmbCipherAlgorithmId.Aes128Gcm, SmbCipherAlgorithmId.Aes128Ccm }
+                Ciphers = new SmbCipherAlgorithmId[]
+                {
+                    SmbCipherAlgorithmId.Aes128Gcm,
+                    SmbCipherAlgorithmId.Aes128Ccm,
+                    SmbCipherAlgorithmId.Aes256Gcm,
+                    SmbCipherAlgorithmId.Aes256Ccm
+                }
             }.ToByteArray();
             byte[] netnamePayload = new NetnameNegotiateContext
             {
@@ -773,67 +807,126 @@
             IsSigningRequired = Options.RequireSigning || (response.SecurityMode & Smb2SecurityMode.SigningRequired) != 0;
             IsSecureNegotiateValidated = false;
             _NegotiatedCipher = SmbCipherAlgorithmId.Aes128Ccm;
+            _Smb311CipherNegotiated = false;
+            _NegotiatedSigningAlgorithm = SigningAlgorithmId.AesCmac;
 
             if (response.Dialect == SmbDialect.Smb311)
             {
-                if (response.NegotiateContextCount == 0)
-                {
-                    throw new OpenCifsClientStateException("The SMB 3.1.1 server negotiate response must carry at least one negotiate-context entry.");
-                }
-
-                Smb2NegotiateContextEntry[] responseEntries = response.DecodeNegotiateContextEntries();
-                bool sawPreauthContext = false;
-
-                for (int index = 0; index < responseEntries.Length; index++)
-                {
-                    Smb2NegotiateContextEntry entry = responseEntries[index];
-
-                    if (entry.ContextType == Smb2NegotiateContextType.PreauthIntegrityCapabilities)
-                    {
-                        PreauthIntegrityCapabilities serverPreauth = PreauthIntegrityCapabilities.ReadFrom(entry.Payload);
-
-                        if (serverPreauth.HashAlgorithms.Length != 1)
-                        {
-                            throw new OpenCifsClientStateException("The SMB 3.1.1 server response must select exactly one preauth integrity hash algorithm.");
-                        }
-
-                        if (serverPreauth.HashAlgorithms[0] != HashAlgorithmId.Sha512)
-                        {
-                            throw new OpenCifsClientStateException("The SMB 3.1.1 server selected a preauth integrity hash algorithm that is not supported by the bounded preview slice.");
-                        }
-
-                        sawPreauthContext = true;
-                        continue;
-                    }
-
-                    if (entry.ContextType == Smb2NegotiateContextType.EncryptionCapabilities)
-                    {
-                        EncryptionCapabilities serverEncryption = EncryptionCapabilities.ReadFrom(entry.Payload);
-
-                        if (serverEncryption.Ciphers.Length != 1)
-                        {
-                            throw new OpenCifsClientStateException("The SMB 3.1.1 server response must select exactly one encryption cipher.");
-                        }
-
-                        SmbCipherAlgorithmId serverSelected = serverEncryption.Ciphers[0];
-
-                        if (serverSelected != SmbCipherAlgorithmId.Aes128Ccm && serverSelected != SmbCipherAlgorithmId.Aes128Gcm)
-                        {
-                            throw new OpenCifsClientStateException("The SMB 3.1.1 server selected an encryption cipher that is not supported by the bounded preview slice.");
-                        }
-
-                        _NegotiatedCipher = serverSelected;
-                        continue;
-                    }
-                }
-
-                if (!sawPreauthContext)
-                {
-                    throw new OpenCifsClientStateException("The SMB 3.1.1 server negotiate response must carry a preauth integrity context.");
-                }
+                ApplySmb311NegotiateContexts(response);
+            }
+            else
+            {
+                // The preauthentication integrity hash only applies to SMB 3.1.1 ([MS-SMB2] 3.2.5.2).
+                _PreauthHashAccumulator = null;
             }
 
             _ConnectionState.Negotiate(response.Dialect);
+        }
+
+        private void ApplySmb311NegotiateContexts(Smb2NegotiateResponse response)
+        {
+            if (response.NegotiateContextCount == 0)
+            {
+                throw new OpenCifsClientStateException("The SMB 3.1.1 server negotiate response must carry at least one negotiate-context entry.");
+            }
+
+            Smb2NegotiateContextEntry[] responseEntries = response.DecodeNegotiateContextEntries();
+            bool sawPreauthContext = false;
+            bool sawEncryptionContext = false;
+            bool sawSigningContext = false;
+
+            // [MS-SMB2] 3.2.5.2: the response carries exactly one preauth context with one hash algorithm, at most one
+            // encryption context with one cipher (0 meaning none in common), and at most one signing context with one
+            // algorithm that the client offered.
+            for (int index = 0; index < responseEntries.Length; index++)
+            {
+                Smb2NegotiateContextEntry entry = responseEntries[index];
+
+                if (entry.ContextType == Smb2NegotiateContextType.PreauthIntegrityCapabilities)
+                {
+                    if (sawPreauthContext)
+                    {
+                        throw new OpenCifsClientStateException("The SMB 3.1.1 server negotiate response carries more than one preauth integrity context.");
+                    }
+
+                    PreauthIntegrityCapabilities serverPreauth = PreauthIntegrityCapabilities.ReadFrom(entry.Payload);
+
+                    if (serverPreauth.HashAlgorithms.Length != 1 || serverPreauth.HashAlgorithms[0] != HashAlgorithmId.Sha512)
+                    {
+                        throw new OpenCifsClientStateException("The SMB 3.1.1 server response must select exactly one preauth integrity hash algorithm, SHA-512.");
+                    }
+
+                    sawPreauthContext = true;
+                    continue;
+                }
+
+                if (entry.ContextType == Smb2NegotiateContextType.EncryptionCapabilities)
+                {
+                    if (sawEncryptionContext)
+                    {
+                        throw new OpenCifsClientStateException("The SMB 3.1.1 server negotiate response carries more than one encryption context.");
+                    }
+
+                    sawEncryptionContext = true;
+                    EncryptionCapabilities serverEncryption = EncryptionCapabilities.ReadFrom(entry.Payload);
+
+                    if (serverEncryption.Ciphers.Length != 1)
+                    {
+                        throw new OpenCifsClientStateException("The SMB 3.1.1 server response must select exactly one encryption cipher.");
+                    }
+
+                    SmbCipherAlgorithmId serverSelected = serverEncryption.Ciphers[0];
+
+                    if ((ushort)serverSelected == 0)
+                    {
+                        continue;
+                    }
+
+                    if (serverSelected != SmbCipherAlgorithmId.Aes128Ccm &&
+                        serverSelected != SmbCipherAlgorithmId.Aes128Gcm &&
+                        serverSelected != SmbCipherAlgorithmId.Aes256Ccm &&
+                        serverSelected != SmbCipherAlgorithmId.Aes256Gcm)
+                    {
+                        throw new OpenCifsClientStateException("The SMB 3.1.1 server selected an encryption cipher that the client did not offer.");
+                    }
+
+                    _NegotiatedCipher = serverSelected;
+                    _Smb311CipherNegotiated = true;
+                    continue;
+                }
+
+                if (entry.ContextType == Smb2NegotiateContextType.SigningCapabilities)
+                {
+                    if (sawSigningContext)
+                    {
+                        throw new OpenCifsClientStateException("The SMB 3.1.1 server negotiate response carries more than one signing context.");
+                    }
+
+                    sawSigningContext = true;
+                    SigningCapabilities serverSigning = SigningCapabilities.ReadFrom(entry.Payload);
+
+                    if (serverSigning.SigningAlgorithms.Length != 1)
+                    {
+                        throw new OpenCifsClientStateException("The SMB 3.1.1 server response must select exactly one signing algorithm.");
+                    }
+
+                    SigningAlgorithmId selectedSigning = serverSigning.SigningAlgorithms[0];
+
+                    if (selectedSigning != SigningAlgorithmId.AesGmac &&
+                        selectedSigning != SigningAlgorithmId.AesCmac &&
+                        selectedSigning != SigningAlgorithmId.HmacSha256)
+                    {
+                        throw new OpenCifsClientStateException("The SMB 3.1.1 server selected a signing algorithm that the client did not offer.");
+                    }
+
+                    _NegotiatedSigningAlgorithm = selectedSigning;
+                }
+            }
+
+            if (!sawPreauthContext)
+            {
+                throw new OpenCifsClientStateException("The SMB 3.1.1 server negotiate response must carry a preauth integrity context.");
+            }
         }
 
         /// <summary>
@@ -3111,7 +3204,7 @@
 
         private SmbDialect GetMaximumImplementedDialect()
         {
-            return Options.EnableSmb311Preview ? SmbDialect.Smb311 : SmbDialect.Smb302;
+            return SmbDialect.Smb311;
         }
 
         private Smb2GlobalCapabilities GetNegotiationCapabilities(IReadOnlyList<SmbDialect> advertisedDialects)
@@ -3159,9 +3252,12 @@
                 return;
             }
 
+            byte[] truncatedSessionKey = new byte[16];
+            Buffer.BlockCopy(_SessionBaseKey, 0, truncatedSessionKey, 0, Math.Min(16, _SessionBaseKey.Length));
             SmbKeyDerivationInputs derivationInputs = new SmbKeyDerivationInputs
             {
-                SessionKey = (byte[])_SessionBaseKey.Clone(),
+                SessionKey = truncatedSessionKey,
+                FullSessionKey = (byte[])_SessionBaseKey.Clone(),
                 Dialect = NegotiatedDialect.Value,
                 CipherAlgorithmId = _NegotiatedCipher
             };
@@ -3208,6 +3304,8 @@
                 case SmbDialect.Smb30:
                 case SmbDialect.Smb302:
                     return SigningAlgorithmId.AesCmac;
+                case SmbDialect.Smb311:
+                    return _NegotiatedSigningAlgorithm;
                 default:
                     return SigningAlgorithmId.HmacSha256;
             }
@@ -3261,7 +3359,9 @@
                 SessionId == sessionId &&
                 NegotiatedDialect.HasValue &&
                 NegotiatedDialect.Value >= SmbDialect.Smb30 &&
-                (_NegotiatedServerCapabilities & Smb2GlobalCapabilities.Encryption) != 0;
+                (NegotiatedDialect.Value == SmbDialect.Smb311
+                    ? _Smb311CipherNegotiated
+                    : (_NegotiatedServerCapabilities & Smb2GlobalCapabilities.Encryption) != 0);
         }
 
         private bool TryGetEncryptedPacketSessionId(Smb2CompoundPacket requestPacket, out ulong sessionId)

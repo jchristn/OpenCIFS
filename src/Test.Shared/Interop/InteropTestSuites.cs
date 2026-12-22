@@ -78,9 +78,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                             token.ThrowIfCancellationRequested();
 
                             string readmePath = RepositoryPaths.FromRoot("README.md");
-                            FileAssertions.AssertContains(readmePath, "The verified managed dialect surface now covers direct-TCP SMB 2.0.2, SMB 2.1, a bounded SMB 3.0 / SMB 3.0.2 slice, and a bounded SMB 3.1.1 opt-in preview slice.");
-                            FileAssertions.AssertContains(readmePath, "By default the current managed client and server path prefer encryption-capable SMB 3.0.2");
-                            FileAssertions.AssertContains(readmePath, "OpenCifsClientBuilder.WithSmb311Preview()");
+                            FileAssertions.AssertContains(readmePath, "The verified managed dialect surface now covers direct-TCP SMB 2.0.2, SMB 2.1, a bounded SMB 3.0 / SMB 3.0.2 slice, and SMB 3.1.1, which is on by default.");
+                            FileAssertions.AssertContains(readmePath, "By default the current managed client and server path negotiate SMB 3.1.1");
+                            FileAssertions.AssertContains(readmePath, "SMB 3.1.1 needs no opt-in");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -109,8 +109,8 @@ namespace OpenCIFS.Interop.Tests.Shared
                 {
                     new TestCaseDescriptor(
                         suiteId: "Interop-Loopback",
-                        caseId: "ClientAndServerNegotiateDefaultSmb302",
-                        displayName: "Client and server loopback negotiate default SMB 3.0.2 with matching GUID, signing state, and encryption capability",
+                        caseId: "ClientAndServerNegotiateDefaultSmb311",
+                        displayName: "Client and server loopback negotiate default SMB 3.1.1 with matching GUID, signing state, and a common cipher",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -121,9 +121,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                             Smb2NegotiateResponse response = server.HandleNegotiate(request);
                             client.ApplyNegotiateResponse(response);
 
-                            if (client.NegotiatedDialect != SmbDialect.Smb302)
+                            if (client.NegotiatedDialect != SmbDialect.Smb311)
                             {
-                                throw new InvalidOperationException("Expected loopback negotiation to select SMB 3.0.2 by default.");
+                                throw new InvalidOperationException("Expected loopback negotiation to select SMB 3.1.1 by default.");
                             }
 
                             if (client.ServerGuid != server.ServerGuid)
@@ -136,9 +136,26 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 throw new InvalidOperationException("Expected loopback negotiation to require signing by default.");
                             }
 
-                            if ((response.Capabilities & Smb2GlobalCapabilities.Encryption) == 0)
+                            // [MS-SMB2] 3.3.5.4: an SMB 3.1.1 response never sets SMB2_GLOBAL_CAP_ENCRYPTION; the cipher is
+                            // carried in the SMB2_ENCRYPTION_CAPABILITIES response context instead.
+                            if ((response.Capabilities & Smb2GlobalCapabilities.Encryption) != 0)
                             {
-                                throw new InvalidOperationException("Expected the default loopback negotiate response to advertise bounded SMB3 encryption capability.");
+                                throw new InvalidOperationException("Expected the SMB 3.1.1 loopback negotiate response to leave SMB2_GLOBAL_CAP_ENCRYPTION clear.");
+                            }
+
+                            bool sawCipher = false;
+
+                            foreach (Smb2NegotiateContextEntry entry in response.DecodeNegotiateContextEntries())
+                            {
+                                if (entry.ContextType == Smb2NegotiateContextType.EncryptionCapabilities)
+                                {
+                                    sawCipher = EncryptionCapabilities.ReadFrom(entry.Payload).Ciphers[0] == SmbCipherAlgorithmId.Aes128Gcm;
+                                }
+                            }
+
+                            if (!sawCipher)
+                            {
+                                throw new InvalidOperationException("Expected the SMB 3.1.1 loopback negotiate response to select AES-128-GCM.");
                             }
 
                             return Task.CompletedTask;
@@ -153,12 +170,10 @@ namespace OpenCIFS.Interop.Tests.Shared
 
                             OpenCifsServerHost server = new OpenCifsServerHost(new OpenCifsServerOptions
                             {
-                                EnableSmb311Preview = true,
                                 RequireEncryptionForSmb3 = false
                             });
                             OpenCifsClientSession client = new OpenCifsClientSession(new OpenCifsClientOptions
                             {
-                                EnableSmb311Preview = true,
                                 PreferEncryption = false
                             });
                             Smb2NegotiateRequest request = client.CreateNegotiateRequest();
@@ -180,7 +195,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                     new TestCaseDescriptor(
                         suiteId: "Interop-Loopback",
                         caseId: "ClientAndServerRespectOptionalSigningPolicy",
-                        displayName: "Client and server loopback negotiate default SMB 3.0.2 while keeping signing optional when both sides relax the policy",
+                        displayName: "Client and server loopback negotiate default SMB 3.1.1 while keeping signing optional when both sides relax the policy",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -197,9 +212,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                             Smb2NegotiateResponse response = server.HandleNegotiate(request);
                             client.ApplyNegotiateResponse(response);
 
-                            if (client.NegotiatedDialect != SmbDialect.Smb302)
+                            if (client.NegotiatedDialect != SmbDialect.Smb311)
                             {
-                                throw new InvalidOperationException("Expected loopback negotiation to keep SMB 3.0.2 selected.");
+                                throw new InvalidOperationException("Expected loopback negotiation to keep SMB 3.1.1 selected.");
                             }
 
                             if (client.IsSigningRequired)
@@ -210,11 +225,6 @@ namespace OpenCIFS.Interop.Tests.Shared
                             if ((response.SecurityMode & Smb2SecurityMode.SigningEnabled) == 0)
                             {
                                 throw new InvalidOperationException("Expected signing to remain enabled even when it is not required.");
-                            }
-
-                            if ((response.Capabilities & Smb2GlobalCapabilities.Encryption) == 0)
-                            {
-                                throw new InvalidOperationException("Expected the relaxed-signing loopback negotiate response to continue advertising bounded SMB3 encryption capability.");
                             }
 
                             return Task.CompletedTask;
@@ -232,7 +242,10 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 MinimumDialect = SmbDialect.Smb311,
                                 MaximumDialect = SmbDialect.Smb311
                             });
-                            OpenCifsClientSession client = new OpenCifsClientSession(new OpenCifsClientOptions());
+                            OpenCifsClientSession client = new OpenCifsClientSession(new OpenCifsClientOptions
+                            {
+                                MaximumDialect = SmbDialect.Smb302
+                            });
                             Smb2NegotiateRequest request = client.CreateNegotiateRequest();
 
                             TestAssertions.Throws<InvalidOperationException>(
@@ -281,9 +294,9 @@ namespace OpenCIFS.Interop.Tests.Shared
 
                             TestAssertions.Equal(SmbDialect.Smb302, client.NegotiatedDialect!.Value, "Expected loopback negotiation to select SMB 3.0.2.");
                             TestAssertions.Equal(
-                                Smb2GlobalCapabilities.LargeMtu | Smb2GlobalCapabilities.Leasing | Smb2GlobalCapabilities.Encryption,
+                                Smb2GlobalCapabilities.LargeMtu | Smb2GlobalCapabilities.Leasing,
                                 response.Capabilities,
-                                "Expected the bounded SMB 3.0.2 loopback response to advertise the implemented large-MTU, leasing, and encryption capabilities.");
+                                "Expected the SMB 3.0.2 loopback response to advertise large-MTU and leasing, and to leave SMB2_GLOBAL_CAP_ENCRYPTION clear because the client did not set it ([MS-SMB2] 3.3.5.4).");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -302,9 +315,9 @@ namespace OpenCIFS.Interop.Tests.Shared
 
                             TestAssertions.Equal(SmbDialect.Smb30, client.NegotiatedDialect!.Value, "Expected loopback negotiation to clamp to SMB 3.0 when the server caps below SMB 3.0.2.");
                             TestAssertions.Equal(
-                                Smb2GlobalCapabilities.LargeMtu | Smb2GlobalCapabilities.Leasing | Smb2GlobalCapabilities.Encryption,
+                                Smb2GlobalCapabilities.LargeMtu | Smb2GlobalCapabilities.Leasing,
                                 response.Capabilities,
-                                "Expected the bounded SMB 3.0 loopback response to advertise the implemented large-MTU, leasing, and encryption capabilities.");
+                                "Expected the SMB 3.0 loopback response to advertise large-MTU and leasing, and to leave SMB2_GLOBAL_CAP_ENCRYPTION clear because the client did not set it ([MS-SMB2] 3.3.5.4).");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -600,7 +613,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 challengeResult.Response);
                             OpenCifsServerSessionSetupResult failureResult = server.HandleSessionSetup(challengeResult.SessionId, authenticateRequest);
 
-                            TestAssertions.Equal(NtStatus.AccessDenied, failureResult.Status, "Expected loopback session setup to reject the wrong password.");
+                            TestAssertions.Equal(NtStatus.LogonFailure, failureResult.Status, "Expected loopback session setup to reject the wrong password with STATUS_LOGON_FAILURE.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

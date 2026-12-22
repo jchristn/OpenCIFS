@@ -4,8 +4,14 @@ namespace OpenCIFS.Security
     using OpenCIFS.Protocol;
 
     /// <summary>
-    /// Derives SMB 3.x signing and encryption subkeys from authenticated session material.
+    /// Derives SMB 3.x signing and encryption subkeys from authenticated session material per [MS-SMB2] 3.1.4.2 and 3.3.5.5.3.
     /// </summary>
+    /// <remarks>
+    /// The signing and application keys are always 128 bits. For SMB 3.1.1 the context is the session's
+    /// preauthentication integrity hash; the encryption and decryption keys are 256 bits and are derived from the
+    /// full session key when the negotiated cipher is AES-256-CCM or AES-256-GCM, otherwise 128 bits from the session key.
+    /// This type is stateless and thread safe.
+    /// </remarks>
     public static class SmbSessionKeyDerivation
     {
         /// <summary>
@@ -47,7 +53,7 @@ namespace OpenCIFS.Security
                 inputs.SessionKey,
                 GetSigningLabel(inputs.Dialect),
                 GetSigningContext(inputs),
-                GetOutputLength(inputs));
+                GetIntegrityKeyLength(inputs));
         }
 
         /// <summary>
@@ -68,7 +74,7 @@ namespace OpenCIFS.Security
                 inputs.SessionKey,
                 GetApplicationLabel(inputs.Dialect),
                 GetApplicationContext(inputs),
-                GetOutputLength(inputs));
+                GetIntegrityKeyLength(inputs));
         }
 
         /// <summary>
@@ -253,6 +259,19 @@ namespace OpenCIFS.Security
             return inputs.SessionKey;
         }
 
+        private static int GetIntegrityKeyLength(SmbKeyDerivationInputs inputs)
+        {
+            switch (inputs.Dialect)
+            {
+                case SmbDialect.Smb30:
+                case SmbDialect.Smb302:
+                case SmbDialect.Smb311:
+                    return 16;
+                default:
+                    throw new NotSupportedException("SMB subkey derivation is defined only for SMB 3.x dialects.");
+            }
+        }
+
         private static int GetOutputLength(SmbKeyDerivationInputs inputs)
         {
             switch (inputs.Dialect)
@@ -261,7 +280,7 @@ namespace OpenCIFS.Security
                 case SmbDialect.Smb302:
                     if (inputs.CipherAlgorithmId != SmbCipherAlgorithmId.Aes128Ccm)
                     {
-                        throw new NotSupportedException("SMB 3.0 and SMB 3.0.2 currently support only AES-128-CCM key lengths.");
+                        throw new NotSupportedException("SMB 3.0 and SMB 3.0.2 define only AES-128-CCM encryption keys.");
                     }
 
                     return 16;

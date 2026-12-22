@@ -3,7 +3,8 @@ namespace OpenCIFS.Security
     using System.Security.Cryptography;
 
     /// <summary>
-    /// Wraps the BCL AES-GCM authenticated-encryption primitive.
+    /// AES-GCM authenticated encryption: the platform <see cref="System.Security.Cryptography.AesGcm" /> when it is
+    /// supported, otherwise a portable NIST SP 800-38D implementation built on the AES block primitive.
     /// </summary>
     public static class AesGcmCipher
     {
@@ -21,8 +22,16 @@ namespace OpenCIFS.Security
             byte[] ciphertext = new byte[plaintext.Length];
             byte[] tag = new byte[tagLength];
 
-            using AesGcm algorithm = new AesGcm(key.ToArray(), tagLength);
-            algorithm.Encrypt(nonce, plaintext, ciphertext, tag, associatedData);
+            if (AesGcm.IsSupported)
+            {
+                using AesGcm algorithm = new AesGcm(key.ToArray(), tagLength);
+                algorithm.Encrypt(nonce, plaintext, ciphertext, tag, associatedData);
+            }
+            else
+            {
+                ManagedAesGcm.Encrypt(key, nonce, plaintext, ciphertext, tag, associatedData);
+            }
+
             return new AeadCipherResult(ciphertext, tag);
         }
 
@@ -39,8 +48,16 @@ namespace OpenCIFS.Security
         {
             byte[] plaintext = new byte[ciphertext.Length];
 
-            using AesGcm algorithm = new AesGcm(key.ToArray(), authenticationTag.Length);
-            algorithm.Decrypt(nonce, ciphertext, authenticationTag, plaintext, associatedData);
+            if (AesGcm.IsSupported)
+            {
+                using AesGcm algorithm = new AesGcm(key.ToArray(), authenticationTag.Length);
+                algorithm.Decrypt(nonce, ciphertext, authenticationTag, plaintext, associatedData);
+            }
+            else
+            {
+                ManagedAesGcm.Decrypt(key, nonce, ciphertext, authenticationTag, plaintext, associatedData);
+            }
+
             return plaintext;
         }
     }
