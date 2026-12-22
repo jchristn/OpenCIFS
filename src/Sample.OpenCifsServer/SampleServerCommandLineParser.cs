@@ -74,6 +74,9 @@ namespace Sample.OpenCifsServer
                     case "--require-encryption-for-smb3":
                         options.RequireEncryptionForSmb3 = ParseBoolean(argument, ReadValue(args, ref index, argument));
                         break;
+                    case "--maximum-credits":
+                        options.MaximumCredits = ParseMaximumCredits(argument, ReadValue(args, ref index, argument));
+                        break;
                     case "--account-username":
                         options.AccountUserName = ReadValue(args, ref index, argument);
                         break;
@@ -143,6 +146,19 @@ namespace Sample.OpenCifsServer
             if (!Int32.TryParse(value, out int parsedValue))
             {
                 throw new ArgumentException("Invalid integer value for " + argumentName + ": " + value + ".");
+            }
+
+            return parsedValue;
+        }
+
+        private static int ParseMaximumCredits(string argumentName, string value)
+        {
+            int parsedValue = ParseInt32(argumentName, value);
+
+            if (parsedValue < SampleServerConfiguration.MinimumMaximumCredits || parsedValue > SampleServerConfiguration.MaximumMaximumCredits)
+            {
+                throw new ArgumentException(
+                    "Invalid value for " + argumentName + ": " + value + ". Use " + SampleServerConfiguration.MinimumMaximumCredits + " to " + SampleServerConfiguration.MaximumMaximumCredits + ".");
             }
 
             return parsedValue;

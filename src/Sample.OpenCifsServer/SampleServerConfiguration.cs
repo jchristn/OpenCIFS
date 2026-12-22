@@ -82,6 +82,21 @@ namespace Sample.OpenCifsServer
         public bool RequireEncryptionForSmb3 { get; set; } = true;
 
         /// <summary>
+        /// Smallest accepted <see cref="MaximumCredits" />.
+        /// </summary>
+        public const int MinimumMaximumCredits = 1;
+
+        /// <summary>
+        /// Largest accepted <see cref="MaximumCredits" />.
+        /// </summary>
+        public const int MaximumMaximumCredits = 65535;
+
+        /// <summary>
+        /// Most SMB2 credits granted to a client on one connection ([MS-SMB2] 3.3.1.2). Default 64, range 1 to 65535.
+        /// </summary>
+        public int MaximumCredits { get; set; } = 64;
+
+        /// <summary>
         /// Test account user name.
         /// </summary>
         public string AccountUserName { get; set; } = "alice";
@@ -119,6 +134,7 @@ namespace Sample.OpenCifsServer
                 AllowAnonymous = options.AllowAnonymous ?? AllowAnonymous,
                 EnableSmb1 = options.EnableSmb1 ?? EnableSmb1,
                 RequireEncryptionForSmb3 = options.RequireEncryptionForSmb3 ?? RequireEncryptionForSmb3,
+                MaximumCredits = options.MaximumCredits ?? MaximumCredits,
                 AccountUserName = options.AccountUserName ?? AccountUserName,
                 AccountUserDomain = options.AccountUserDomain ?? AccountUserDomain,
                 AccountPassword = options.AccountPassword ?? AccountPassword
@@ -157,6 +173,12 @@ namespace Sample.OpenCifsServer
                 RequireEncryptionForSmb3 = RequireEncryptionForSmb3
             };
 
+            if (MaximumCredits < MinimumMaximumCredits || MaximumCredits > MaximumMaximumCredits)
+            {
+                throw new ArgumentOutOfRangeException(nameof(MaximumCredits), "MaximumCredits must be between " + MinimumMaximumCredits + " and " + MaximumMaximumCredits + ".");
+            }
+
+            options.MaximumCredits = MaximumCredits;
             options.Validate();
             return options;
         }

@@ -34,6 +34,7 @@ namespace Sample.OpenCifsServer
                 "Anonymous allowed: " + options.AllowAnonymous,
                 "SMB1 enabled: " + options.EnableSmb1,
                 "SMB 3.x encryption required: " + options.RequireEncryptionForSmb3,
+                "Maximum credits: " + options.MaximumCredits,
                 "Dialect range: " + options.MinimumDialect + " -> " + options.MaximumDialect,
                 "UNC path: \\\\" + options.ServerName + "\\" + options.ShareName,
                 "Direct-TCP endpoint: " + options.BindAddress + ":" + options.BindPort

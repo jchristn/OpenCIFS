@@ -582,7 +582,8 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 logoff request ([MS-SMB2] 3.3.5.6). Every open of the session is closed.
+        /// Handle an SMB2 logoff request ([MS-SMB2] 3.3.5.6). Durable opens are detached for a later reconnect; every
+        /// other open of the session is closed.
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
         /// <param name="request">Logoff request body.</param>
@@ -876,6 +877,7 @@ namespace OpenCIFS.Server
                     GrantedOplockLevel = grantedOplockLevel,
                     LeaseRecord = openRecord.LeaseRecord,
                     IsDeletePending = openRecord.State.IsDeletePending || openRecord.DeleteOnClose,
+                    DeleteOnClose = openRecord.DeleteOnClose,
                     SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates,
@@ -918,11 +920,23 @@ namespace OpenCIFS.Server
         {
             List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
 
-            // [MS-SMB2] 3.3.5.6: LOGOFF closes every open of the session, and a close completes the CHANGE_NOTIFY
-            // requests pending on it with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.10).
+            // [MS-SMB2] 3.3.5.6: at LOGOFF a durable open loses its session, connection and tree connect and waits
+            // for a reconnect under the durable open scavenger timer; every other open is closed (3.3.4.17), and a
+            // close completes the CHANGE_NOTIFY requests pending on it with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.10).
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken, closedByClient: true).ConfigureAwait(false);
+                ulong volatileFileId = volatileFileIds[index];
+
+                if (sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord) &&
+                    openRecord != null &&
+                    CanDetachDurableOpen(openRecord))
+                {
+                    QueueCancelledChangeNotifyResponsesForOpen(volatileFileId, closedByClient: true);
+                    await DetachDurableOpenRecordAsync(sessionRecord, volatileFileId, openRecord).ConfigureAwait(false);
+                    continue;
+                }
+
+                await CloseOpenRecordAsync(sessionRecord, volatileFileId, cancellationToken, closedByClient: true).ConfigureAwait(false);
             }
 
             foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
@@ -970,7 +984,7 @@ namespace OpenCIFS.Server
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                WriteDiagnostic("Background open cleanup failed: " + exception.Message);
+                WriteDiagnostic("Background open cleanup or lease break failed: " + exception.Message);
             }
         }
 

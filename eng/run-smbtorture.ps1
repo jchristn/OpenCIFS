@@ -380,10 +380,12 @@ try {
         $expected = Read-ExpectedFailures -Path $run.ExpectedPath
         $results = [System.Collections.Generic.List[object]]::new()
 
-        # A fresh server per dialect: no state from an earlier dialect's tests carries over.
+        # A fresh server per dialect: no state from an earlier dialect's tests carries over. smb2.credits expects a
+        # server that grants thousands of credits ([MS-SMB2] 3.3.1.2 leaves the number to the server), so the
+        # harness raises the sample host's limit from its default of 64.
         & docker rm -f $serverContainer 2>$null | Out-Null
         Start-OpenCifsConformanceServer -ContainerName $serverContainer -NetworkName $networkName -Alias $serverAlias -ImageName $serverImage `
-            -ServerArguments @("--require-signing", "false", "--require-encryption-for-smb3", "false")
+            -ServerArguments @("--require-signing", "false", "--require-encryption-for-smb3", "false", "--maximum-credits", "8192")
 
         try {
             foreach ($test in $run.Tests) {

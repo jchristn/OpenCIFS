@@ -1215,6 +1215,7 @@ namespace OpenCIFS.Server
                     CurrentByteOffset = durableOpenRecord.CurrentByteOffset,
                     AppInstance = durableOpenRecord.AppInstance,
                     CreateOptions = durableOpenRecord.CreateOptions,
+                    DeleteOnClose = durableOpenRecord.DeleteOnClose,
                     SharedOpenId = durableOpenRecord.SharedOpenId,
                     FileKey = durableOpenRecord.FileKey,
                     IsFinalized = true
@@ -1251,15 +1252,10 @@ namespace OpenCIFS.Server
                 }
 
                 FileMetadata metadata = ToFileMetadata(information, durableOpenRecord.FileSystem);
+                // [MS-SMB2] 3.3.5.9.12 "Response Construction" adds only the lease context, so a DH2C reconnect response
+                // has no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2. For DHnC, SMB2_CREATE_DURABLE_HANDLE_RESPONSE is a MAY
+                // (3.3.5.9.7 step 15, <340>); it is left out, as current Windows servers do.
                 List<Smb2CreateContext> responseCreateContexts = new List<Smb2CreateContext>();
-
-                // [MS-SMB2] 3.3.5.9.7 step 15: a DHnC reconnect MAY carry SMB2_CREATE_DURABLE_HANDLE_RESPONSE, as Windows
-                // servers do. 3.3.5.9.12 "Response Construction" adds only the lease context, so a DH2C reconnect
-                // response has no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2.
-                if (!reconnect.IsVersion2)
-                {
-                    responseCreateContexts.Add(Smb2DurableHandleResponseContext.Create());
-                }
 
                 if (attachedLeaseRecord != null && leaseRequestContext != null)
                 {

@@ -66,7 +66,14 @@ namespace OpenCIFS.Server.Tests.Shared
                                     sessionId,
                                     treeId,
                                     CreateFileCreateRequest("..\\escape.txt", Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.ObjectPathNotFound, traversalResult.Status, "Expected path traversal outside the share root to be rejected.");
+                                // [MS-FSCC] 2.1.5.1: ".." at the root of the share is equivalent to ".", so the name stays inside the share.
+                                TestAssertions.Equal(NtStatus.Success, traversalResult.Status, "Expected \"..\" at the share root to resolve to the share root.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> insideResult = host.HandleCreate(
+                                    sessionId,
+                                    treeId,
+                                    CreateFileCreateRequest("escape.txt", Smb2CreateDisposition.Open));
+                                TestAssertions.Equal(NtStatus.Success, insideResult.Status, "Expected the file to be created at the share root.");
+                                TestAssertions.False(File.Exists(Path.Combine(Path.GetDirectoryName(sharePath)!, "escape.txt")), "Expected nothing to be created outside the share.");
 
                                 OpenCifsServerOperationResult<Smb2FlushResponse> staleHandleResult = host.HandleFlush(
                                     sessionId,

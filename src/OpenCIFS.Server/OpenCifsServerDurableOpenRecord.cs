@@ -61,6 +61,12 @@ namespace OpenCIFS.Server
 
         public bool IsDeletePending { get; set; }
 
+        /// <summary>
+        /// The open was created with FILE_DELETE_ON_CLOSE: closing it, after a reconnect or when a break releases the
+        /// detached open, deletes the file ([MS-FSA] 2.1.5.5).
+        /// </summary>
+        public bool DeleteOnClose { get; set; }
+
         public bool SuppressAccessTimeUpdates { get; set; }
 
         public bool SuppressModificationTimeUpdates { get; set; }
