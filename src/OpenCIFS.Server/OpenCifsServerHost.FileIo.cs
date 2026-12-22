@@ -708,6 +708,7 @@ namespace OpenCIFS.Server
             }
 
             _PendingChangeNotifySubscriptions.Clear();
+            _ChangeNotifyWatches.Clear();
 
             while (_ReadyAsyncResponses.TryDequeue(out _))
             {

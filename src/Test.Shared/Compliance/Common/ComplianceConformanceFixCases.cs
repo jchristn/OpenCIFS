@@ -75,6 +75,31 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         TestAssertions.True(ComplianceReader.U32(change.Body, 4, "OutputBufferLength") > 0, "The response carries FILE_NOTIFY_INFORMATION.");
                         await tree.CloseAsync(folder, token).ConfigureAwait(false);
                     }),
+                ComplianceCase.Create(dialect, "ChangeNotify.ChangesKeptBetweenRequests", "After the first CHANGE_NOTIFY on an open, a change made while no request is pending is kept, and the next CHANGE_NOTIFY returns it at once ([MS-FSA] 2.1.5.11, 2.1.4.1; [MS-SMB2] 3.3.5.19)",
+                    ComplianceCase.Ids("CMD.CHANGE_NOTIFY"),
+                    async token =>
+                    {
+                        await using ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
+                        ComplianceCreateResponse folder = await tree.OpenDirectoryAsync("kept-watch", token).ConfigureAwait(false);
+                        ulong messageId = await tree.Connection.SendAsync(tree.Request(Smb2Command.ChangeNotify, ComplianceRequests.ChangeNotify(folder.PersistentFileId, folder.VolatileFileId, 0, 4096, 0x00000003U)), token).ConfigureAwait(false);
+                        ComplianceMessage interim = await tree.Connection.ReceiveResponseAsync(messageId, token, returnInterim: true).ConfigureAwait(false);
+                        ComplianceAssert.Status(NtStatus.Pending, interim, "Interim response");
+                        ComplianceRequest cancel = tree.Request(Smb2Command.Cancel, ComplianceRequests.Empty4());
+                        cancel.AsyncId = interim.Header.AsyncId;
+                        cancel.MessageId = 0;
+                        cancel.CreditCharge = 0;
+                        cancel.CreditRequest = 0;
+                        await tree.Connection.SendAsync(cancel, token).ConfigureAwait(false);
+                        ComplianceAssert.Error(NtStatus.Cancelled, await tree.Connection.ReceiveResponseAsync(messageId, token).ConfigureAwait(false), dialect, "The canceled CHANGE_NOTIFY");
+                        await using ComplianceTreeContext peer = await tree.OpenPeerAsync(token).ConfigureAwait(false);
+                        ComplianceCreateResponse subdirectory = await peer.OpenDirectoryAsync("kept-watch\\made-while-idle", token).ConfigureAwait(false);
+                        await peer.CloseAsync(subdirectory, token).ConfigureAwait(false);
+                        ulong secondId = await tree.Connection.SendAsync(tree.Request(Smb2Command.ChangeNotify, ComplianceRequests.ChangeNotify(folder.PersistentFileId, folder.VolatileFileId, 0, 4096, 0x00000003U)), token).ConfigureAwait(false);
+                        ComplianceMessage change = await tree.Connection.ReceiveResponseAsync(secondId, token, returnInterim: true).ConfigureAwait(false);
+                        ComplianceAssert.Status(NtStatus.Success, change, "The next CHANGE_NOTIFY completes at once with the kept change");
+                        TestAssertions.True(ComplianceReader.U32(change.Body, 4, "OutputBufferLength") > 0, "The response carries FILE_NOTIFY_INFORMATION.");
+                        await tree.CloseAsync(folder, token).ConfigureAwait(false);
+                    }),
                 ComplianceCase.Create(dialect, "ChangeNotify.LogoffCleanup", "LOGOFF closes the session's opens, so a pending CHANGE_NOTIFY completes with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.6, 3.3.5.10)",
                     ComplianceCase.Ids("STATUS.CHANGE_NOTIFY.NOTIFY_CLEANUP"),
                     async token =>
