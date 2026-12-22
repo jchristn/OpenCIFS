@@ -1998,7 +1998,102 @@ namespace OpenCIFS.Server
                 return CreateSessionSetupResult(NtStatus.NotSupported, 0, new Smb2SessionSetupResponse());
             }
 
+            if (initialToken.StandardNegotiateMessage == null)
+            {
+                return BeginSpnegoNtlmSelection(initialToken);
+            }
+
             return BeginStandardSessionSetup(initialToken);
+        }
+
+        /// <summary>
+        /// [RFC4178] 4.2.2: the NegTokenInit carried no mechanism token, so the reply selects NTLM with negState
+        /// accept-incomplete and no responseToken; the NTLM NEGOTIATE_MESSAGE arrives in the next negTokenResp.
+        /// </summary>
+        private OpenCifsServerSessionSetupResult BeginSpnegoNtlmSelection(InitialSessionSetupToken initialToken)
+        {
+            ulong assignedSessionId = (ulong)Interlocked.Increment(ref _NextSessionId);
+            ServerSessionRecord sessionRecord = new ServerSessionRecord
+            {
+                SessionSetupFlavor = SessionSetupFlavor.SpnegoNtlm,
+                SpnegoMechanismTypes = (string[])initialToken.SpnegoInitToken!.MechanismTypes.Clone(),
+                AwaitingNtlmNegotiate = true
+            };
+            sessionRecord.State.Bind(assignedSessionId);
+            _Sessions[assignedSessionId] = sessionRecord;
+            InitializeSessionPreauth(sessionRecord);
+
+            Smb2SessionSetupResponse response = new Smb2SessionSetupResponse
+            {
+                SessionFlags = Smb2SessionFlags.None,
+                SecurityBuffer = SpnegoTokenCodec.EncodeNegTokenResp(SpnegoMechanismNegotiator.CreateNegotiationResponse(
+                    request: initialToken.SpnegoInitToken!,
+                    supportedMechanisms: new string[] { SpnegoMechanismOid.Ntlm },
+                    mechanismResponseToken: null,
+                    completed: false))
+            };
+            Smb2SessionSetupResponseValidator.Validate(response);
+            return CreateSessionSetupResult(NtStatus.MoreProcessingRequired, assignedSessionId, response);
+        }
+
+        /// <summary>
+        /// The leg after <see cref="BeginSpnegoNtlmSelection" />: a negTokenResp whose responseToken is the NTLM
+        /// NEGOTIATE_MESSAGE, answered with the CHALLENGE_MESSAGE.
+        /// </summary>
+        private OpenCifsServerSessionSetupResult ContinueSpnegoNtlmNegotiate(ulong sessionId, Smb2SessionSetupRequest request, ServerSessionRecord sessionRecord)
+        {
+            byte[]? negotiateBytes;
+
+            try
+            {
+                negotiateBytes = SpnegoTokenCodec.DecodeNegTokenResp(request.SecurityBuffer).ResponseToken;
+            }
+            catch (ProtocolEncodingException)
+            {
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "SPNEGO NTLM session setup failed because the negTokenResp was malformed.");
+            }
+
+            if (negotiateBytes == null || !StartsWithNtlmSignature(negotiateBytes))
+            {
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "SPNEGO NTLM session setup failed because the negTokenResp did not carry an NTLM NEGOTIATE_MESSAGE.");
+            }
+
+            NtlmNegotiateMessage negotiateMessage;
+            byte[] serverChallenge = new byte[8];
+            RandomNumberGenerator.Fill(serverChallenge);
+            string expectedServerName = Options.ServerName;
+            string expectedUserDomain = DetermineChallengeTargetDomain();
+            NtlmChallengeMessage challengeMessage;
+
+            try
+            {
+                negotiateMessage = NtlmNegotiateMessage.ReadFrom(negotiateBytes);
+                challengeMessage = CreateStandardChallengeMessage(negotiateMessage, serverChallenge, expectedServerName, expectedUserDomain);
+            }
+            catch (ProtocolEncodingException)
+            {
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "SPNEGO NTLM session setup failed because the NEGOTIATE_MESSAGE was malformed.");
+            }
+
+            byte[] challengeBytes = challengeMessage.ToByteArray();
+            sessionRecord.ServerChallenge = serverChallenge;
+            sessionRecord.ExpectedServerName = expectedServerName;
+            sessionRecord.ExpectedUserDomain = expectedUserDomain;
+            sessionRecord.NegotiateMessage = (byte[])negotiateBytes.Clone();
+            sessionRecord.ChallengeMessage = challengeBytes;
+            sessionRecord.AwaitingNtlmNegotiate = false;
+
+            Smb2SessionSetupResponse response = new Smb2SessionSetupResponse
+            {
+                SessionFlags = Smb2SessionFlags.None,
+                SecurityBuffer = SpnegoTokenCodec.EncodeNegTokenResp(new SpnegoNegTokenResp
+                {
+                    NegotiationState = SpnegoNegState.AcceptIncomplete,
+                    ResponseToken = challengeBytes
+                })
+            };
+            Smb2SessionSetupResponseValidator.Validate(response);
+            return CreateSessionSetupResult(NtStatus.MoreProcessingRequired, sessionId, response);
         }
 
         private OpenCifsServerSessionSetupResult CompleteSessionSetup(ulong sessionId, Smb2SessionSetupRequest request)
@@ -2011,6 +2106,11 @@ namespace OpenCIFS.Server
             // [MS-SMB2] 3.3.5.5.3: the final SESSION_SETUP request is hashed into Session.PreauthIntegrityHashValue
             // before the session keys are derived from it.
             AppendSessionPreauthRequest(sessionRecord);
+
+            if (sessionRecord.AwaitingNtlmNegotiate)
+            {
+                return ContinueSpnegoNtlmNegotiate(sessionId, request, sessionRecord);
+            }
 
             if (sessionRecord.SessionSetupFlavor != SessionSetupFlavor.LegacyOpenCifs)
             {
@@ -2314,6 +2414,29 @@ namespace OpenCIFS.Server
                     }
                 }
 
+                // [RFC4178] 5: a mechListMIC from the initiator is verified over the mechanism list it sent; one that
+                // does not verify terminates the negotiation.
+                if (sessionRecord.SessionSetupFlavor == SessionSetupFlavor.SpnegoNtlm &&
+                    sessionRecord.SpnegoMechanismTypes != null &&
+                    sessionRecord.SpnegoMechanismTypes.Length != 0)
+                {
+                    byte[]? clientMechanismListMic = TryReadSpnegoMechanismListMic(request.SecurityBuffer);
+
+                    if (clientMechanismListMic != null)
+                    {
+                        byte[] expectedClientMic = ComputeSpnegoMechanismListMic(
+                            sessionRecord.SpnegoMechanismTypes,
+                            authenticateMessage.Flags,
+                            exportedSessionKey,
+                            serverToClient: false);
+
+                        if (!CryptographicOperations.FixedTimeEquals(expectedClientMic, clientMechanismListMic))
+                        {
+                            return FailSessionSetup(sessionId, sessionRecord, NtStatus.LogonFailure, "SPNEGO session setup failed because the initiator's mechListMIC did not verify ([RFC4178] 5).");
+                        }
+                    }
+                }
+
                 if (sessionRecord.SessionSetupFlavor == SessionSetupFlavor.SpnegoNtlm &&
                     authenticateMessage.MessageIntegrityCodeOffset != 0 &&
                     sessionRecord.SpnegoMechanismTypes != null &&
@@ -2322,7 +2445,8 @@ namespace OpenCIFS.Server
                     mechanismListMic = ComputeSpnegoMechanismListMic(
                         sessionRecord.SpnegoMechanismTypes,
                         authenticateMessage.Flags,
-                        exportedSessionKey);
+                        exportedSessionKey,
+                        serverToClient: true);
                 }
             }
 
@@ -5136,7 +5260,17 @@ namespace OpenCIFS.Server
 
             if (initToken.MechanismToken == null)
             {
-                return false;
+                // [RFC4178] 3.2, 4.2.2: without an optimistic token (NTLM is not the initiator's first choice, or the
+                // initiator sent none) the acceptor selects NTLM in a negTokenResp and the NTLM NEGOTIATE_MESSAGE
+                // follows in the next leg.
+                token = new InitialSessionSetupToken
+                {
+                    Flavor = SessionSetupFlavor.SpnegoNtlm,
+                    SpnegoInitToken = initToken,
+                    SelectedMechanismOid = selectedMechanism
+                };
+                status = NtStatus.Success;
+                return true;
             }
 
             if (StartsWithNtlmSignature(initToken.MechanismToken))
@@ -5245,6 +5379,9 @@ namespace OpenCIFS.Server
             return new NtlmChallengeMessage
             {
                 Flags = flags,
+                // [MS-NLMP] 2.2.1.2, 2.2.2.10, 3.2.5.1.1: with NTLMSSP_NEGOTIATE_VERSION the CHALLENGE carries the
+                // server's VERSION structure: product version 10.0, build 20348, NTLMRevisionCurrent 0x0F.
+                Version = (flags & NtlmNegotiateFlags.Version) != 0 ? new byte[] { 10, 0, 0x7C, 0x4F, 0, 0, 0, 0x0F } : null,
                 ServerChallenge = serverChallenge,
                 TargetName = expectedServerName,
                 TargetInfo = new NtlmAvPair[]
@@ -5301,7 +5438,19 @@ namespace OpenCIFS.Server
             return span.Length >= signature.Length && span.Slice(0, signature.Length).SequenceEqual(signature);
         }
 
-        private static byte[] ComputeSpnegoMechanismListMic(IReadOnlyList<string> mechanismTypes, NtlmNegotiateFlags flags, ReadOnlySpan<byte> sessionKey)
+        private static byte[]? TryReadSpnegoMechanismListMic(ReadOnlyMemory<byte> securityBuffer)
+        {
+            try
+            {
+                return SpnegoTokenCodec.DecodeNegTokenResp(securityBuffer).MechanismListMic;
+            }
+            catch (ProtocolEncodingException)
+            {
+                return null;
+            }
+        }
+
+        private static byte[] ComputeSpnegoMechanismListMic(IReadOnlyList<string> mechanismTypes, NtlmNegotiateFlags flags, ReadOnlySpan<byte> sessionKey, bool serverToClient)
         {
             if (mechanismTypes == null)
             {
@@ -5324,13 +5473,13 @@ namespace OpenCIFS.Server
             writer.WriteUInt32(0);
             writer.WriteBytes(mechanismTypeList);
             byte[] checksum = HmacMd5.HashData(
-                CreateNtlmSigningKey(flags, sessionKey, serverToClient: true),
+                CreateNtlmSigningKey(flags, sessionKey, serverToClient),
                 writer.ToArray());
 
             if ((flags & NtlmNegotiateFlags.KeyExchange) != 0)
             {
                 checksum = Rc4.Transform(
-                    CreateNtlmSealingKey(flags, sessionKey, serverToClient: true),
+                    CreateNtlmSealingKey(flags, sessionKey, serverToClient),
                     checksum.AsSpan(0, 8));
             }
 
@@ -5506,6 +5655,8 @@ namespace OpenCIFS.Server
             public byte[]? NegotiateMessage { get; set; }
 
             public byte[]? ChallengeMessage { get; set; }
+
+            public bool AwaitingNtlmNegotiate { get; set; }
 
             public byte[]? SessionBaseKey { get; set; }
 

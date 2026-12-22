@@ -20,7 +20,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
         {
             items.Add(new ComplianceNtlmItem("NTLM.SERVER_CHALLENGE", "ServerChallengeFlags", "Server CHALLENGE_MESSAGE flags, TargetName and fresh ServerChallenge", "[MS-NLMP] 2.2.1.2, 3.2.5.1.1", ServerChallengeFlags));
             items.Add(new ComplianceNtlmItem("NTLM.SERVER_TARGET_INFO", "ServerTargetInfo", "Server TargetInfo carries MsvAvNbComputerName, MsvAvNbDomainName and MsvAvTimestamp", "[MS-NLMP] 2.2.2.1, 3.2.5.1.1", ServerTargetInfo));
-            items.Add(new ComplianceNtlmItem("NTLM.SERVER_VERSION", "ServerVersion", "Server sets the CHALLENGE Version when NTLMSSP_NEGOTIATE_VERSION is set", "[MS-NLMP] 2.2.1.2, 2.2.2.10, 3.2.5.1.1", ServerVersion, "SERVER-BUG: CHALLENGE echoes NTLMSSP_NEGOTIATE_VERSION but its Version field is all zero"));
+            items.Add(new ComplianceNtlmItem("NTLM.SERVER_VERSION", "ServerVersion", "Server sets the CHALLENGE Version when NTLMSSP_NEGOTIATE_VERSION is set", "[MS-NLMP] 2.2.1.2, 2.2.2.10, 3.2.5.1.1", ServerVersion));
             items.Add(new ComplianceNtlmItem("NTLM.NTLMV2_SUCCESS", "NtlmV2Success", "NTLMv2 with MIC succeeds, signed final response, signed TREE_CONNECT", "[MS-NLMP] 3.2.5.1.2, [MS-SMB2] 3.3.5.5.3", NtlmV2Success));
             items.Add(new ComplianceNtlmItem("NTLM.KEY_EXCH", "WireKeyExchange", "KEY_EXCH: the server signs with the client's ExportedSessionKey; without KEY_EXCH with the SessionBaseKey", "[MS-NLMP] 3.1.5.1.2, 3.2.5.1.2, [MS-SMB2] 3.3.5.5.3", KeyExchange));
             items.Add(new ComplianceNtlmItem("NTLM.WRONG_PASSWORD", "WrongPassword", "Wrong password fails with STATUS_LOGON_FAILURE and removes the session", "[MS-NLMP] 3.2.5.1.2, [MS-SMB2] 3.3.5.5, 3.3.5.5.3", WrongPassword));
@@ -34,9 +34,9 @@ namespace OpenCIFS.Compliance.Tests.Shared
             items.Add(new ComplianceNtlmItem("NTLM.RAW_NTLMSSP", "RawNtlmssp", "Raw NTLMSSP without SPNEGO is answered in kind and succeeds", "[MS-SMB2] 3.3.5.5.3 and its product note", RawNtlmssp));
             items.Add(new ComplianceNtlmItem("SPNEGO.SERVER_REPLY", "SpnegoServerReply", "Server NegTokenResp: accept-incomplete with supportedMech NTLM, then accept-completed", "[RFC4178] 4.2.2, [MS-SPNG] 3.2.5", SpnegoServerReply));
             items.Add(new ComplianceNtlmItem("SPNEGO.MECH_LIST_MIC", "SpnegoMechListMic", "Server mechListMIC is the NTLM GSS_GetMIC over mechTypes", "[RFC4178] 5, [MS-SPNG] 3.1.5.1, 3.2.5.1, [MS-NLMP] 3.4.4.2", SpnegoMechListMic));
-            items.Add(new ComplianceNtlmItem("SPNEGO.BAD_MECH_LIST_MIC", "SpnegoBadMechListMic", "A wrong client mechListMIC terminates the negotiation", "[RFC4178] 5", SpnegoBadMechListMic, "SERVER-BUG: the client's mechListMIC is never verified, so a wrong one is accepted"));
+            items.Add(new ComplianceNtlmItem("SPNEGO.BAD_MECH_LIST_MIC", "SpnegoBadMechListMic", "A wrong client mechListMIC terminates the negotiation", "[RFC4178] 5", SpnegoBadMechListMic));
             items.Add(new ComplianceNtlmItem("SPNEGO.NO_COMMON_MECH", "SpnegoNoCommonMech", "NegTokenInit without NTLM fails the session setup", "[RFC4178] 3.2, [MS-SMB2] 3.3.5.5.3", SpnegoNoCommonMech));
-            items.Add(new ComplianceNtlmItem("SPNEGO.NTLM_NOT_FIRST", "SpnegoNtlmNotFirst", "NTLM offered after Kerberos without an optimistic token: server selects NTLM and the exchange completes", "[RFC4178] 3.2, 4.2.2, 5", SpnegoNtlmNotFirst, "SERVER-BUG: NegTokenInit without an NTLM mechToken fails with STATUS_INVALID_PARAMETER instead of selecting NTLM"));
+            items.Add(new ComplianceNtlmItem("SPNEGO.NTLM_NOT_FIRST", "SpnegoNtlmNotFirst", "NTLM offered after Kerberos without an optimistic token: server selects NTLM and the exchange completes", "[RFC4178] 3.2, 4.2.2, 5", SpnegoNtlmNotFirst));
         }
 
         private static Task<ComplianceServer> StartAsync(Action<OpenCifsServerOptions>? configure, CancellationToken cancellationToken)
