@@ -15,6 +15,8 @@ namespace OpenCIFS.Server
 
         private static readonly TimeSpan _LockWaitSlice = TimeSpan.FromSeconds(30);
 
+        private volatile bool _TransportDisconnected;
+
         /// <summary>
         /// Identifier of an open in the shared-state store: the instance identifier and the persistent file ID.
         /// </summary>
@@ -828,6 +830,17 @@ namespace OpenCIFS.Server
                 SelectLeaseBreakConnection(leaseRecord.ClientGuid, ref notifyHost, ref notifySessionId);
                 notifyHost.QueueLeaseBreakNotification(notifySessionId, leaseRecord, current, newState, newEpoch, acknowledgmentRequired: started != null);
 
+                if (started != null && openRecord.IsClosed && FindLiveLeaseOpen(leaseRecord) == null)
+                {
+                    // The open's connection was lost between the check in HandleLocalOpenBreakAsync and the start of
+                    // this break, and its close or detach looked for a break to end before this one began. No
+                    // connection is left to acknowledge it ([MS-SMB2] 3.3.4.7), so end it now rather than at the
+                    // acknowledgment timeout. The detach sets IsClosed before it looks at Lease.Breaking under the
+                    // lease lock, and this break set Lease.Breaking under that lock before reading IsClosed, so one of
+                    // the two always sees the other.
+                    started.TrySetResult(false);
+                }
+
                 if (started == null)
                 {
                     UpdateLeaseStateForTrackedOpens(leaseRecord);
@@ -945,6 +958,13 @@ namespace OpenCIFS.Server
 
             if (leaseRecord != null)
             {
+                // [MS-SMB2] 3.3.4.7: when no open of the lease has a connection and no connection of the lease's
+                // ClientGuid is left to carry a notification, the break cannot be sent, and the server sets
+                // Lease.Held to FALSE and completes the break with NONE, even when the new state keeps handle caching.
+                // A leased open without handle caching cannot be reconnected (3.3.5.9.7, 3.3.5.9.12), so it is
+                // released.
+                bool notificationCannotBeSent = FindLiveLeaseOpen(leaseRecord) == null && !HasConnectionForClientGuid(leaseRecord.ClientGuid);
+
                 lock (leaseRecord)
                 {
                     remaining = ComputeLeaseAfterBreak(leaseRecord.LeaseState, request.BreakCaching);
@@ -952,6 +972,11 @@ namespace OpenCIFS.Server
                     if (remaining == leaseRecord.LeaseState)
                     {
                         return new OpenCifsSharedBreakResult(durableOpenRecord.SharedOpenId, OpenCifsSharedBreakOutcome.NotNeeded, remaining);
+                    }
+
+                    if (notificationCannotBeSent)
+                    {
+                        remaining = Smb2LeaseState.None;
                     }
 
                     release = (remaining & Smb2LeaseState.HandleCaching) == 0;
@@ -1044,6 +1069,33 @@ namespace OpenCIFS.Server
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Whether a connection of this instance whose ClientGuid is <paramref name="clientGuid" /> is still available
+        /// to carry a lease break notification ([MS-SMB2] 3.3.4.7): it has an authenticated session and its transport
+        /// has not been lost. A connection whose transport closed counts as gone even while its sessions are still
+        /// being released.
+        /// </summary>
+        private bool HasConnectionForClientGuid(Guid clientGuid)
+        {
+            foreach (OpenCifsServerHost host in _SharedState.Hosts)
+            {
+                if (host._TransportDisconnected || host._NegotiatedClientGuid != clientGuid)
+                {
+                    continue;
+                }
+
+                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
+                {
+                    if (sessionRecord.State.IsAuthenticated)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         private ServerOpenRecord? FindLiveLeaseOpen(OpenCifsServerLeaseRecord leaseRecord)

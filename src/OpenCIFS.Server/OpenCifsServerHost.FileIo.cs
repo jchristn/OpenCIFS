@@ -707,6 +707,9 @@ namespace OpenCIFS.Server
         /// <returns>Task.</returns>
         internal async Task HandleTransportDisconnectAsync(CancellationToken cancellationToken)
         {
+            // From here on this connection cannot carry a break notification ([MS-SMB2] 3.3.4.7), although its
+            // sessions stay in the table until they are released below.
+            _TransportDisconnected = true;
             List<ServerSessionRecord> sessionRecords = new List<ServerSessionRecord>(_Sessions.Values);
 
             for (int index = 0; index < sessionRecords.Count; index++)
