@@ -2178,7 +2178,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     shareAccess: 0x00000007U,
                                     requestedOplockLevel: Smb2OplockLevel.Batch);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, reconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response);
+                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response, reconnectRequest);
                                 TestAssertions.True(reconnectedOpen.IsDurable, "Expected the reconnected loopback open to stay durable.");
                                 TestAssertions.Equal(durableOpen.PersistentFileId, reconnectedOpen.PersistentFileId, "Expected durable reconnect to preserve the persistent file identifier.");
                                 TestAssertions.False(reconnectedOpen.VolatileFileId == durableOpen.VolatileFileId, "Expected durable reconnect to allocate a fresh volatile file identifier.");
@@ -2439,7 +2439,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     requestedLeaseState: leaseState,
                                     leaseKey: leaseKey);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, reconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response);
+                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response, reconnectRequest);
                                 TestAssertions.True(reconnectedOpen.IsDurable, "Expected the reconnected loopback durable lease open to stay durable.");
                                 TestAssertions.Equal(durableOpen.PersistentFileId, reconnectedOpen.PersistentFileId, "Expected durable lease reconnect to preserve the persistent file identifier.");
                                 TestAssertions.False(reconnectedOpen.VolatileFileId == durableOpen.VolatileFileId, "Expected durable lease reconnect to allocate a fresh volatile file identifier.");
@@ -2662,7 +2662,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     requestedLeaseState: leaseState,
                                     leaseKey: leaseKey);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> validReconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, validReconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", validReconnectResult.Status, validReconnectResult.Response);
+                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", validReconnectResult.Status, validReconnectResult.Response, validReconnectRequest);
                                 TestAssertions.True(reconnectedOpen.IsDurable, "Expected the detached durable lease open to remain reconnectable after rejected retries.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = secondHost.HandleClose(
@@ -2756,7 +2756,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     shareAccess: 0x00000007U,
                                     requestedOplockLevel: Smb2OplockLevel.Batch);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, reconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response);
+                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response, reconnectRequest);
 
                                 Task<OpenCifsServerOperationResult<Smb2CreateResponse>> competingOpenTask = secondHost.HandleCreateAsync(
                                     secondSessionId,

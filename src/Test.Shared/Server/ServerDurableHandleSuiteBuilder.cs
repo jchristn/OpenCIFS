@@ -182,9 +182,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                     "Expected durable lease reconnect to allocate a new volatile file identifier.");
                                 TestAssertions.Equal(Smb2OplockLevel.Lease, reconnectResult.Response.OplockLevel, "Expected durable lease reconnect to preserve the lease-backed oplock level.");
                                 Smb2CreateContext[] reconnectCreateContexts = Smb2CreateContextCodec.Decode(reconnectResult.Response.CreateContexts);
-                                TestAssertions.Equal(2, reconnectCreateContexts.Length, "Expected the durable lease reconnect response to return both durable and lease contexts.");
-                                TestAssertions.True(Smb2DurableHandleResponseContext.IsMatch(reconnectCreateContexts[0]), "Expected the reconnect response to retain durable reconnect state.");
-                                Smb2CreateResponseLeaseContext reconnectLeaseResponse = Smb2CreateResponseLeaseContext.ReadFrom(reconnectCreateContexts[1]);
+                                TestAssertions.Equal(1, reconnectCreateContexts.Length, "Expected the durable lease reconnect response to return the lease context only (SMB2_CREATE_DURABLE_HANDLE_RESPONSE is a MAY, [MS-SMB2] 3.3.5.9.7 step 15).");
+                                Smb2CreateResponseLeaseContext reconnectLeaseResponse = Smb2CreateResponseLeaseContext.ReadFrom(reconnectCreateContexts[0]);
                                 TestAssertions.SequenceEqual(leaseKey, reconnectLeaseResponse.LeaseKey, "Expected the reconnect lease response to preserve the original lease key.");
                                 TestAssertions.Equal(leaseState, reconnectLeaseResponse.LeaseState, "Expected the reconnect lease response to preserve the granted lease state.");
 
