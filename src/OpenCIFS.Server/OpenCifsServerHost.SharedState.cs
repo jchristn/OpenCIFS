@@ -1385,7 +1385,9 @@ namespace OpenCIFS.Server
                 _SharedState.DetachLeaseOpen(durableOpenRecord.LeaseRecord);
             }
 
-            bool deleteNow = await RemoveSharedOpenAsync(durableOpenRecord.SharedOpenId, durableOpenRecord.FileKey, deleteOnClose: false).ConfigureAwait(false);
+            // [MS-SMB2] 3.3.4.6, 3.3.7.1: a detached durable open released by a break is closed, so a delete-on-close
+            // open deletes the file as any close of it does ([MS-FSA] 2.1.5.5).
+            bool deleteNow = await RemoveSharedOpenAsync(durableOpenRecord.SharedOpenId, durableOpenRecord.FileKey, durableOpenRecord.DeleteOnClose).ConfigureAwait(false);
             IOpenCifsFileHandle? handle = durableOpenRecord.Handle;
             durableOpenRecord.Handle = null;
 

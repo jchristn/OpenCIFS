@@ -852,6 +852,7 @@ namespace OpenCIFS.Server
                     GrantedOplockLevel = grantedOplockLevel,
                     LeaseRecord = openRecord.LeaseRecord,
                     IsDeletePending = openRecord.State.IsDeletePending || openRecord.DeleteOnClose,
+                    DeleteOnClose = openRecord.DeleteOnClose,
                     SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates,
