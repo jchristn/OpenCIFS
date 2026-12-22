@@ -24,6 +24,7 @@
 
 ### Added
 
+- `Sample.OpenCifsServer --allow-write-through-without-no-intermediate-buffering <true|false>` (and `AllowWriteThroughWithoutNoIntermediateBuffering` in the configuration file) sets `OpenCifsServerOptions.AllowWriteThroughWithoutNoIntermediateBuffering`; default `false`.
 - Session reauthentication in the server ([MS-SMB2] 3.3.5.5 step 6, 3.3.5.5.2, 3.3.5.5.3): a SESSION_SETUP for a Valid session runs a new SPNEGO/NTLM or raw NTLM exchange on the same SessionId. The session stays Valid meanwhile, keeps its SessionKey, signing and encryption keys, security context, opens and tree connects, and the final response is signed with the existing key; a failed reauthentication removes the session, closes its opens and frees its tree connects. See docs/smb311-and-authentication.md.
 - Session reauthentication in the client: `OpenCifsClientConnection.ReauthenticateAsync` and `TryReauthenticateAsync` ([MS-SMB2] 3.2.4.2.3.1, 3.2.5.3.2), and a request answered with `STATUS_NETWORK_SESSION_EXPIRED` is retried after the client reauthenticates the session ([MS-SMB2] 3.2.5.1.6). `NtStatus.NetworkSessionExpired` is added.
 - Tests: `Reauth.*` in the per-dialect compliance suites, and the client cases `ClientReauthenticatesExpiredSession`, `ClientExpiredSessionReauthenticationFails`, `ClientReauthenticateOnDemandSigned` and `ClientReauthenticateOnDemandEncrypted`.
@@ -83,6 +84,7 @@
 
 ### Fixed
 
+- Server: a WRITE on an open created with `FILE_WRITE_THROUGH` or `FILE_NO_INTERMEDIATE_BUFFERING` in CreateOptions is now flushed to stable storage before it completes, at every dialect and without `SMB2_WRITEFLAG_WRITE_THROUGH` ([MS-FSA] 2.1.5.1 Open.Mode, 2.1.5.4; [MS-SMB2] 2.2.13). Before, only a WRITE with the flag was flushed, so a Linux cifs `O_SYNC` or `O_DIRECT` write on a `cache=none` mount (CreateOptions `0x42` or `0x48`, no WRITE flag) was not. `SMB2_WRITEFLAG_WRITE_UNBUFFERED` on 3.0.2 and 3.1.1 also flushes. The [MS-SMB2] 3.3.5.13 rejection of `SMB2_WRITEFLAG_WRITE_THROUGH` on opens without `FILE_NO_INTERMEDIATE_BUFFERING` stays the default, with `OpenCifsServerOptions.AllowWriteThroughWithoutNoIntermediateBuffering` as the documented interop opt-out. See docs/compliance.md "Write-through".
 - Server: a failed reauthentication completed a CHANGE_NOTIFY pending on the removed session with `STATUS_CANCELLED`; the opens are now closed as in [MS-SMB2] 3.3.4.17, so it completes with `STATUS_NOTIFY_CLEANUP` (3.3.5.5.3, 3.3.5.10). smbtorture `smb2.notify.invalid-reauth`.
 - Server: a DHnC reconnect of an open made durable with `SMB2_CREATE_DURABLE_HANDLE_REQUEST_V2` failed with `STATUS_OBJECT_NAME_NOT_FOUND`; [MS-SMB2] 3.3.5.9.7 has no such condition, so it now reclaims the open. smbtorture `smb2.durable-v2-open.reopen2b`.
 - Server: a DH2C reconnect with a zero CreateGuid failed with `STATUS_INVALID_PARAMETER` while it was parsed; it now matches no open and fails with `STATUS_OBJECT_NAME_NOT_FOUND` ([MS-SMB2] 2.2.13.2.12, 3.3.5.9.12). `Smb2DurableHandleReconnectV2Context.Validate` no longer rejects an empty CreateGuid.

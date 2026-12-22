@@ -58,9 +58,46 @@ The kinds of check:
 Where a section leaves the server a choice, the per-dialect suites test the choice made:
 
 - **Asynchronous operations in a compound** ([MS-SMB2] 3.3.5.2.7, 3.3.5.2.7.2). A CHANGE_NOTIFY that is last in a chain, related or unrelated, is processed like a lone request: an interim `STATUS_PENDING` inside the compounded response, then the final response. One elsewhere in a chain fails with `STATUS_INTERNAL_ERROR` (the section lets a server fail such operations; Windows uses this status), and a related operation after it takes that status. A send that mixes related and unrelated requests, or whose first request has `SMB2_FLAGS_RELATED_OPERATIONS`, fails every request with `STATUS_INVALID_PARAMETER`. None of these drops the connection.
-- **WRITE_THROUGH** ([MS-SMB2] 3.3.5.13). On SMB 2.1 and later, `SMB2_WRITEFLAG_WRITE_THROUGH` on an open without `FILE_NO_INTERMEDIATE_BUFFERING` fails with `STATUS_INVALID_PARAMETER` (unless SMB 3.0.2 or 3.1.1 also sets `SMB2_WRITEFLAG_WRITE_UNBUFFERED`). Some clients set the flag on ordinary opens (Linux cifs for `O_SYNC` writes, for example); `OpenCifsServerOptions.AllowWriteThroughWithoutNoIntermediateBuffering` accepts those writes and flushes them.
+- **WRITE_THROUGH** ([MS-SMB2] 2.2.13, 2.2.21, 3.3.5.13; [MS-FSA] 2.1.5.1, 2.1.5.4). See [Write-through](#write-through) below.
 - **Application instances** ([MS-SMB2] 3.3.5.9.13). The maximal access of every user includes `GENERIC_READ` (the server keeps no security descriptors), so a CREATE from another client with the same AppInstanceId, path and share always closes the earlier open, attached or detached, unless the SMB 3.1.1 version check fails it with `STATUS_FILE_FORCED_CLOSED`.
 - **Lock sequence verification** ([MS-SMB2] 3.3.5.14) applies to durable opens on SMB 2.1 and later. The server offers neither resilient handles nor multichannel, so other opens are not tracked.
+
+### Write-through
+
+The server rejects `SMB2_WRITEFLAG_WRITE_THROUGH` as [MS-SMB2] 3.3.5.13 (v20260928) requires, and flushes every write that the spec asks to reach stable storage.
+
+The two rejection sentences in 3.3.5.13 are unconditional:
+
+> If Connection.Dialect is "3.0.2" or "3.1.1", SMB2_WRITEFLAG_WRITE_THROUGH is set in the Flags field of the request, SMB2_WRITEFLAG_WRITE_UNBUFFERED is not set in the Flags field of the request, and Open.CreateOptions doesn't include the FILE_NO_INTERMEDIATE_BUFFERING bit, the server MUST fail the request with STATUS_INVALID_PARAMETER.
+>
+> If Connection.Dialect is "2.1" or "3.0", SMB2_WRITEFLAG_WRITE_THROUGH is set in the Flags field of the request, and Open.CreateOptions doesn't include the FILE_NO_INTERMEDIATE_BUFFERING bit, the server MUST fail the request with STATUS_INVALID_PARAMETER.
+
+The sentence after them applies to the write-through writes that pass those checks (opens with `FILE_NO_INTERMEDIATE_BUFFERING`, or `SMB2_WRITEFLAG_WRITE_UNBUFFERED` on 3.0.2 and 3.1.1):
+
+> If Connection.Dialect is not "2.0.2", and SMB2_WRITEFLAG_WRITE_THROUGH is set in the Flags field of the SMB2 WRITE Request, the server SHOULD<368> indicate to the underlying object store that the write is to be written to underlying storage before completion is returned.
+
+<368> maps the SMB2 parameters onto [MS-FSA] 2.1.5.4 ("Windows writes to a file with Server Requests a Write") and says nothing about accepting other writes. 2.2.21 describes the flag ("The server performs File write-through on the write operation. This value is not valid for the SMB 2.0.2 dialect."), not when it is valid.
+
+What the server does:
+
+- `SMB2_WRITEFLAG_WRITE_THROUGH` on SMB 2.1 and later, on an open whose CreateOptions lack `FILE_NO_INTERMEDIATE_BUFFERING` and (on 3.0.2 and 3.1.1) without `SMB2_WRITEFLAG_WRITE_UNBUFFERED`, fails with `STATUS_INVALID_PARAMETER`. On SMB 2.0.2 the flag is not valid and is ignored.
+- A write that passes is flushed (`IOpenCifsFileSystem.FlushAsync`) before the response.
+- [MS-FSA] 2.1.5.1 sets Open.Mode from CreateOptions (`FILE_WRITE_THROUGH`, `FILE_NO_INTERMEDIATE_BUFFERING`, among others), and 2.1.5.4 writes through on such an open: "If Open.Mode.FILE_WRITE_THROUGH is TRUE, the cache write will also trigger a flush of the cache for that range to the disk", and an unbuffered write (Unbuffered, or Open.Mode.FILE_NO_INTERMEDIATE_BUFFERING) is written to disk. So every WRITE on an open created with `FILE_WRITE_THROUGH` or `FILE_NO_INTERMEDIATE_BUFFERING` is flushed, at every dialect, with or without the WRITE flag. [MS-SMB2] 2.2.13 describes `FILE_WRITE_THROUGH` the same way: "file data is written to the underlying storage before completing the write operation on this open."
+- `OpenCifsServerOptions.AllowWriteThroughWithoutNoIntermediateBuffering` (default `false`; `--allow-write-through-without-no-intermediate-buffering true` in the sample host) is the interop opt-out: such a write is accepted and flushed instead of rejected. The per-dialect cases `WriteThrough.RequiresNoIntermediateBuffering`, `WriteThrough.OpenModeFlushesEveryWrite`, `WriteThrough.AcceptedFlagFlushes` and `WriteThrough.InteropOptOutFlushes` cover the default and the opt-out.
+
+Other implementations and clients, measured on Docker Desktop (Linux 7.0.14-linuxkit, arm64):
+
+- **Samba 4.17.12** (Debian bookworm, `strict sync = Yes`, the default) accepts `SMB2_WRITEFLAG_WRITE_THROUGH` (and on 3.0.2, `WRITE_UNBUFFERED` and both) on opens with CreateOptions `0x40`, `0x42` and `0x48` at SMB 2.1, 3.0 and 3.0.2: every WRITE returned `STATUS_SUCCESS`. smbd does not apply the 3.3.5.13 rejection. (3.1.1 was not measured: the probe client, impacket 0.10.0, could not log in at 3.1.1.)
+- **Linux cifs** (mount.cifs 7.0, kernel 7.0.14) does not set `SMB2_WRITEFLAG_WRITE_THROUGH` for any of the writes below, at vers 2.1, 3.0, 3.02 and 3.1.1, with `cache=strict` and `cache=none`. It asks for write-through in CreateOptions instead, which the server honours through Open.Mode. Every WRITE and FLUSH returned `STATUS_SUCCESS` with the default (rejecting) server:
+
+| Client write | CREATE CreateOptions | WRITE Flags | FLUSH requests (`cache=strict`) | FLUSH requests (`cache=none`) |
+|---|---|---|---|---|
+| `dd` (no flags) | `0x40` | `0` | 0 | 0 |
+| `dd oflag=sync` | `0x42` (`FILE_WRITE_THROUGH`) | `0` | one per write | 0 |
+| `dd oflag=direct` | `0x48` (`FILE_NO_INTERMEDIATE_BUFFERING`) | `0` | 0 | 0 |
+| Python `os.open(..., O_SYNC)` + `write` | `0x42` (`FILE_WRITE_THROUGH`) | `0` | one per write | 0 |
+
+With `cache=none`, an `O_SYNC` or `O_DIRECT` write reaches stable storage only because the server flushes writes on `FILE_WRITE_THROUGH` and `FILE_NO_INTERMEDIATE_BUFFERING` opens.
 
 ### Running
 
