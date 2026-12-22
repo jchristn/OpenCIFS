@@ -1753,9 +1753,9 @@
 
                             OpenCifsServerOperationResult<Smb2EchoResponse> postLogoffEchoResult = host.HandleEcho(sessionId, new Smb2EchoRequest());
                             TestAssertions.Equal(
-                                NtStatus.AccessDenied,
+                                NtStatus.UserSessionDeleted,
                                 postLogoffEchoResult.Status,
-                                "Expected the server to deny further session use after logoff even though the response stayed signable.");
+                                "Expected the server to deny further session use after logoff even though the response stayed signable ([MS-SMB2] 3.3.5.2.9).");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -3015,7 +3015,7 @@
                             Smb2EchoResponseValidator.Validate(successResult.Response);
 
                             OpenCifsServerOperationResult<Smb2EchoResponse> missingSessionResult = host.HandleEcho(sessionId + 1, new Smb2EchoRequest());
-                            TestAssertions.Equal(NtStatus.AccessDenied, missingSessionResult.Status, "Expected SMB2 echo to reject unknown sessions in the bounded session-backed slice.");
+                            TestAssertions.Equal(NtStatus.UserSessionDeleted, missingSessionResult.Status, "Expected SMB2 echo to reject unknown sessions with STATUS_USER_SESSION_DELETED ([MS-SMB2] 3.3.5.2.9).");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

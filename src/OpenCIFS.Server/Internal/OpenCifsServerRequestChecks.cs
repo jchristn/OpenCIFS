@@ -19,6 +19,14 @@ namespace OpenCIFS.Server
 
         internal static NtStatus CheckCreate(Smb2CreateRequest request, bool isDurableReconnect = false)
         {
+            // [MS-SMB2] 3.3.5.9.7, 3.3.5.9.12: a durable reconnect does no "Path Name Validation" or "Open Execution",
+            // so the request fields those phases check (ImpersonationLevel, DesiredAccess, CreateOptions and the
+            // rest) are not checked; the reconnect checks decide the result.
+            if (isDurableReconnect)
+            {
+                return NtStatus.Success;
+            }
+
             // [MS-SMB2] 3.3.5.9: an impersonation level outside the defined range.
             if (!Enum.IsDefined(typeof(Smb2ImpersonationLevel), request.ImpersonationLevel))
             {
@@ -40,7 +48,7 @@ namespace OpenCIFS.Server
 
             // [MS-FSA] 2.1.5.1: an empty or reserved desired access is STATUS_ACCESS_DENIED. Windows applies this before
             // the FileAttributes check below (smbtorture smb2.create.gentest), so it does too.
-            if ((request.DesiredAccess == 0 && !isDurableReconnect) || (request.DesiredAccess & InvalidDesiredAccessMask) != 0)
+            if (request.DesiredAccess == 0 || (request.DesiredAccess & InvalidDesiredAccessMask) != 0)
             {
                 return NtStatus.AccessDenied;
             }

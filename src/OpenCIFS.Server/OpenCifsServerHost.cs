@@ -100,7 +100,6 @@ namespace OpenCIFS.Server
         private bool _Smb1WildcardNegotiated;
         private const byte SessionSetupFlagBinding = 0x01;
         private ulong _NextMessageIdToGrant = 1;
-        private long _NextSessionId;
         private int _NextTreeId;
         private ulong _NextAsyncId = 1;
         private long _NextChangeNotifySequenceId;
@@ -847,6 +846,15 @@ namespace OpenCIFS.Server
                     : checked((int)requestHeader.NextCommand);
                 byte[]? signingKey = null;
                 bool requestMustBeSigned = !wasEncrypted && ShouldRequireSignedRequest(requestHeader, out signingKey);
+
+                // [MS-SMB2] 3.3.4.1.4: a response is encrypted when its request was (Request.IsEncrypted), even on a
+                // session that does not require encryption; the session remembers whether its latest request was.
+                if (requestHeader.SessionId != 0 &&
+                    _Sessions.TryGetValue(requestHeader.SessionId, out ServerSessionRecord? requestSessionRecord) &&
+                    requestSessionRecord != null)
+                {
+                    requestSessionRecord.LastRequestEncrypted = wasEncrypted;
+                }
 
                 // [MS-SMB2] 3.3.5.2.4: a signed NEGOTIATE fails with STATUS_INVALID_PARAMETER.
                 if (requestHeader.Command == Smb2Command.Negotiate && (requestHeader.Flags & Smb2HeaderFlags.Signed) != 0)
@@ -1752,7 +1760,19 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.Success, anonymousResponse);
             }
 
-            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
+            // [MS-SMB2] 3.3.5.17: with no session on the connection the request is refused (the SHOULD is to disconnect).
+            if (sessionId == 0)
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2EchoResponse());
+            }
+
+            // [MS-SMB2] 3.3.5.2.9: a SessionId that is not found fails with STATUS_USER_SESSION_DELETED.
+            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord))
+            {
+                return CreateOperationResult(NtStatus.UserSessionDeleted, new Smb2EchoResponse());
+            }
+
+            if (!sessionRecord.State.IsAuthenticated)
             {
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2EchoResponse());
             }
@@ -2041,7 +2061,7 @@ namespace OpenCIFS.Server
         /// </summary>
         private OpenCifsServerSessionSetupResult BeginSpnegoNtlmSelection(InitialSessionSetupToken initialToken)
         {
-            ulong assignedSessionId = (ulong)Interlocked.Increment(ref _NextSessionId);
+            ulong assignedSessionId = _SharedState.AllocateSessionId();
             ServerSessionRecord sessionRecord = new ServerSessionRecord
             {
                 SessionSetupFlavor = SessionSetupFlavor.SpnegoNtlm,
@@ -2195,7 +2215,7 @@ namespace OpenCIFS.Server
         {
             OpenCifsNtlmNegotiateToken negotiateToken = initialToken.LegacyNegotiateToken!;
             SpnegoNegTokenInit initToken = initialToken.SpnegoInitToken!;
-            ulong assignedSessionId = (ulong)Interlocked.Increment(ref _NextSessionId);
+            ulong assignedSessionId = _SharedState.AllocateSessionId();
             byte[] serverChallenge = new byte[8];
             RandomNumberGenerator.Fill(serverChallenge);
 
@@ -2235,7 +2255,7 @@ namespace OpenCIFS.Server
 
         private OpenCifsServerSessionSetupResult BeginStandardSessionSetup(InitialSessionSetupToken initialToken)
         {
-            ulong assignedSessionId = (ulong)Interlocked.Increment(ref _NextSessionId);
+            ulong assignedSessionId = _SharedState.AllocateSessionId();
             byte[] serverChallenge = new byte[8];
             RandomNumberGenerator.Fill(serverChallenge);
             string expectedServerName = Options.ServerName;
@@ -2919,7 +2939,7 @@ namespace OpenCIFS.Server
             if (_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) &&
                 sessionRecord != null &&
                 sessionRecord.State.IsAuthenticated &&
-                sessionRecord.EncryptData &&
+                (sessionRecord.EncryptData || sessionRecord.LastRequestEncrypted) &&
                 sessionRecord.EncryptionKey != null &&
                 sessionRecord.EncryptionKey.Length != 0)
             {
@@ -2936,7 +2956,6 @@ namespace OpenCIFS.Server
             if (_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) &&
                 sessionRecord != null &&
                 sessionRecord.State.IsAuthenticated &&
-                sessionRecord.EncryptData &&
                 sessionRecord.DecryptionKey != null &&
                 sessionRecord.DecryptionKey.Length != 0)
             {
@@ -2955,6 +2974,16 @@ namespace OpenCIFS.Server
                 sessionRecord != null &&
                 sessionRecord.State.IsAuthenticated &&
                 sessionRecord.EncryptData;
+        }
+
+        private bool IsSessionResponseEncryptionRequested(ulong sessionId)
+        {
+            return sessionId != 0 &&
+                _Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) &&
+                sessionRecord != null &&
+                sessionRecord.State.IsAuthenticated &&
+                sessionRecord.LastRequestEncrypted &&
+                sessionRecord.EncryptionKey != null;
         }
 
         private SmbDialect GetMaximumImplementedDialect()
@@ -3139,7 +3168,7 @@ namespace OpenCIFS.Server
 
         private void RetainResponseEncryptionKey(ulong sessionId, ServerSessionRecord sessionRecord)
         {
-            if (sessionRecord.EncryptionKey == null || sessionRecord.EncryptionKey.Length == 0 || !sessionRecord.EncryptData)
+            if (sessionRecord.EncryptionKey == null || sessionRecord.EncryptionKey.Length == 0 || (!sessionRecord.EncryptData && !sessionRecord.LastRequestEncrypted))
             {
                 _RetainedResponseEncryptionKeys.TryRemove(sessionId, out _);
                 return;
@@ -3160,7 +3189,9 @@ namespace OpenCIFS.Server
             ulong candidateSessionId = responsePacket.Entries[0].Header.SessionId;
 
             if (candidateSessionId == 0 ||
-                (!IsSessionEncryptionActive(candidateSessionId) && !_RetainedResponseEncryptionKeys.ContainsKey(candidateSessionId)))
+                (!IsSessionEncryptionActive(candidateSessionId) &&
+                 !IsSessionResponseEncryptionRequested(candidateSessionId) &&
+                 !_RetainedResponseEncryptionKeys.ContainsKey(candidateSessionId)))
             {
                 return false;
             }
@@ -3380,6 +3411,14 @@ namespace OpenCIFS.Server
                     finally
                     {
                         CurrentRequest.SessionSetupRequestMessage = null;
+                    }
+
+                    if (sessionSetupResult.Status == NtStatus.Success &&
+                        sessionSetupRequest.PreviousSessionId != 0 &&
+                        sessionSetupRequest.PreviousSessionId != requestHeader.SessionId &&
+                        sessionSetupRequest.PreviousSessionId != sessionSetupResult.SessionId)
+                    {
+                        await RemovePreviousSessionAsync(sessionSetupRequest.PreviousSessionId, sessionSetupResult.SessionId, cancellationToken).ConfigureAwait(false);
                     }
 
                     // The final response is signed only when the session has a signing key; guest and anonymous
@@ -3988,7 +4027,9 @@ namespace OpenCIFS.Server
                     Smb2IoctlRequest ioctlRequest = Smb2IoctlRequest.ReadFrom(trimmedPayload);
                     ValidateCreditCharge(effectiveHeader, Math.Max((ulong)ioctlRequest.InputBuffer.Length, (ulong)ioctlRequest.MaxInputResponse + ioctlRequest.MaxOutputResponse), nameof(effectiveHeader));
 
-                    if (!isFirstEntry && IsWildcardIoctlFileId(ioctlRequest.PersistentFileId, ioctlRequest.VolatileFileId))
+                    // [MS-SMB2] 3.3.5.2.7.2: a related IOCTL with the wildcard FileId operates on the open of the previous
+                    // operation. Only the connection-scoped FSCTLs, which name no open, are refused in a related chain.
+                    if (!isFirstEntry && IsWildcardIoctlFileId(ioctlRequest.PersistentFileId, ioctlRequest.VolatileFileId) && IsConnectionScopedFsctl(ioctlRequest.CtlCode))
                     {
                         Smb2IoctlResponse invalidIoctlResponse = new Smb2IoctlResponse
                         {
@@ -5765,6 +5806,8 @@ namespace OpenCIFS.Server
             public byte[]? DecryptionKey { get; set; }
 
             public bool EncryptData { get; set; }
+
+            public bool LastRequestEncrypted { get; set; }
 
             public bool IsGuest { get; set; }
 

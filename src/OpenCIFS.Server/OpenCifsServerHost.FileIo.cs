@@ -240,6 +240,19 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
             }
 
+            // [MS-FSA] 2.1.5.4: ByteOffset + ByteCount above MAXLONGLONG fails with STATUS_INVALID_PARAMETER; a write of
+            // zero bytes then succeeds with BytesWritten 0 without touching the stream.
+            if (request.Offset + (ulong)request.DataBuffer.Length > (ulong)Int64.MaxValue)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
+            }
+
+            if (request.DataBuffer.Length == 0)
+            {
+                Smb2WriteResponse emptyWriteResponse = new Smb2WriteResponse { Count = 0 };
+                return CreateOperationResult(NtStatus.Success, emptyWriteResponse);
+            }
+
             // [MS-FSA] 2.1.5.4: a write breaks other opens' read and write caching ([MS-FSA] 2.1.4.12) and fails on a
             // conflicting byte-range lock ([MS-FSA] 2.1.4.10).
             // A write of zero bytes succeeds before those checks.
@@ -703,6 +716,91 @@ namespace OpenCIFS.Server
             await ReleaseExpiredDurableOpensAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.5.3 step 13: after a SESSION_SETUP with a PreviousSessionId succeeds, the old session is
+        /// removed from the GlobalSessionTable and its connection's SessionTable when the same user established it
+        /// ([MS-SMB2] 3.3.7.1); a session of another user is left alone.
+        /// </summary>
+        private async Task RemovePreviousSessionAsync(ulong previousSessionId, ulong newSessionId, CancellationToken cancellationToken)
+        {
+            if (!_Sessions.TryGetValue(newSessionId, out ServerSessionRecord? newSessionRecord) ||
+                newSessionRecord == null ||
+                !newSessionRecord.State.IsAuthenticated ||
+                newSessionRecord.IsGuest ||
+                newSessionRecord.IsAnonymous)
+            {
+                return;
+            }
+
+            IReadOnlyList<OpenCifsServerHost> hosts = _SharedState.Hosts;
+
+            for (int index = 0; index < hosts.Count; index++)
+            {
+                if (await hosts[index].TryReleasePreviousSessionAsync(previousSessionId, newSessionRecord.UserName, newSessionRecord.UserDomain, cancellationToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Remove a session of this connection that a SESSION_SETUP on any connection named as its PreviousSessionId
+        /// ([MS-SMB2] 3.3.5.5.3 step 13, 3.3.7.1): durable opens are detached for a reconnect, the other opens are
+        /// closed (pending CHANGE_NOTIFY requests complete with STATUS_NOTIFY_CLEANUP), and requests on the
+        /// SessionId then fail with STATUS_USER_SESSION_DELETED.
+        /// </summary>
+        /// <returns>Whether this connection held the session.</returns>
+        internal async Task<bool> TryReleasePreviousSessionAsync(ulong previousSessionId, string userName, string userDomain, CancellationToken cancellationToken)
+        {
+            if (!_Sessions.TryGetValue(previousSessionId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
+            {
+                return false;
+            }
+
+            if (!sessionRecord.State.IsAuthenticated ||
+                sessionRecord.IsGuest ||
+                sessionRecord.IsAnonymous ||
+                !string.Equals(sessionRecord.UserName, userName, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(sessionRecord.UserDomain, userDomain, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!_Sessions.TryRemove(previousSessionId, out _))
+            {
+                return true;
+            }
+
+            RetainResponseSigningKey(previousSessionId, sessionRecord);
+            RetainResponseEncryptionKey(previousSessionId, sessionRecord);
+            List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
+
+            for (int index = 0; index < volatileFileIds.Count; index++)
+            {
+                ulong volatileFileId = volatileFileIds[index];
+
+                if (sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord) &&
+                    openRecord != null &&
+                    CanDetachDurableOpen(openRecord))
+                {
+                    QueueCancelledChangeNotifyResponsesForOpen(volatileFileId, closedByClient: true);
+                    await DetachDurableOpenRecordAsync(sessionRecord, volatileFileId, openRecord).ConfigureAwait(false);
+                    continue;
+                }
+
+                await CloseOpenRecordAsync(sessionRecord, volatileFileId, cancellationToken, closedByClient: true).ConfigureAwait(false);
+            }
+
+            foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
+            {
+                treeRecord.State.Dispose();
+            }
+
+            sessionRecord.Trees.Clear();
+            sessionRecord.State.Dispose();
+            return true;
+        }
+
         private async Task DetachDurableOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, ServerOpenRecord openRecord)
         {
             await openRecord.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
@@ -790,9 +888,11 @@ namespace OpenCIFS.Server
         {
             List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
 
+            // [MS-SMB2] 3.3.5.6: LOGOFF closes every open of the session, and a close completes the CHANGE_NOTIFY
+            // requests pending on it with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.10).
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken).ConfigureAwait(false);
+                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken, closedByClient: true).ConfigureAwait(false);
             }
 
             foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
