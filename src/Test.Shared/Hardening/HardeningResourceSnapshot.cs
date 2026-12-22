@@ -7,7 +7,9 @@ namespace OpenCIFS.Hardening.Tests.Shared
 
     /// <summary>
     /// Thread count and managed heap size after a full collection, to tell a leak from normal variation: growth of
-    /// more than <see cref="ThreadSlack" /> threads or <see cref="HeapSlackBytes" /> bytes over a run is reported.
+    /// more than <see cref="ThreadSlack" /> threads, or of more than <see cref="HeapSlackBytes" /> bytes plus a quarter
+    /// of the starting heap, over a run is reported. The proportional part absorbs work other suites of the same process
+    /// still have in flight when a fuzz target starts.
     /// </summary>
     internal sealed class HardeningResourceSnapshot
     {
@@ -46,7 +48,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
                 result = "threads grew from " + before.Threads.ToString(CultureInfo.InvariantCulture) + " to " + Threads.ToString(CultureInfo.InvariantCulture);
             }
 
-            if (HeapBytes - before.HeapBytes > HeapSlackBytes)
+            if (HeapBytes - before.HeapBytes > HeapSlackBytes + (before.HeapBytes / 4))
             {
                 result = (result == null ? string.Empty : result + "; ") + "the managed heap grew from " + before.HeapBytes.ToString(CultureInfo.InvariantCulture) + " to " + HeapBytes.ToString(CultureInfo.InvariantCulture) + " bytes";
             }
