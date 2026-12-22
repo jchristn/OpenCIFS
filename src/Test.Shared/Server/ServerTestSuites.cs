@@ -5673,7 +5673,7 @@
                                 TestAssertions.Equal(NtStatus.Success, firstEnumerationResult.Status, "Expected the first directory enumeration result to succeed.");
                                 FileDirectoryInformationEntry[] firstEntries = FileDirectoryInformationEntry.DecodeEntries(firstEnumerationResult.Response.OutputBuffer);
                                 TestAssertions.Equal(1, firstEntries.Length, "Expected ReturnSingleEntry to constrain the first directory enumeration result.");
-                                TestAssertions.Equal("alpha.txt", firstEntries[0].FileName, "Expected the first directory enumeration result to be sorted alphabetically.");
+                                TestAssertions.Equal(".", firstEntries[0].FileName, "Expected a fresh scan of a subdirectory to start with the \".\" entry ([MS-FSA] 2.1.5.6.3).");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> resumedEnumerationResult = host.HandleQueryDirectory(
                                     sessionId,
@@ -5689,11 +5689,13 @@
                                     });
                                 TestAssertions.Equal(NtStatus.Success, resumedEnumerationResult.Status, "Expected the resumed directory enumeration result to succeed.");
                                 FileDirectoryInformationEntry[] resumedEntries = FileDirectoryInformationEntry.DecodeEntries(resumedEnumerationResult.Response.OutputBuffer);
-                                TestAssertions.Equal(2, resumedEntries.Length, "Expected the resumed directory enumeration to return the remaining entries.");
-                                TestAssertions.Equal("beta.log", resumedEntries[0].FileName, "Unexpected second directory enumeration entry.");
-                                TestAssertions.Equal("nested", resumedEntries[1].FileName, "Unexpected final directory enumeration entry.");
+                                TestAssertions.Equal(4, resumedEntries.Length, "Expected the resumed directory enumeration to return the remaining entries.");
+                                TestAssertions.Equal("..", resumedEntries[0].FileName, "Expected the \"..\" entry to follow \".\".");
+                                TestAssertions.Equal("alpha.txt", resumedEntries[1].FileName, "Expected the directory enumeration to be sorted alphabetically.");
+                                TestAssertions.Equal("beta.log", resumedEntries[2].FileName, "Unexpected second directory enumeration entry.");
+                                TestAssertions.Equal("nested", resumedEntries[3].FileName, "Unexpected final directory enumeration entry.");
                                 TestAssertions.True(
-                                    (resumedEntries[1].FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0,
+                                    (resumedEntries[3].FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0,
                                     "Expected directory enumeration to preserve directory attributes on subdirectories.");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> exhaustedEnumerationResult = host.HandleQueryDirectory(

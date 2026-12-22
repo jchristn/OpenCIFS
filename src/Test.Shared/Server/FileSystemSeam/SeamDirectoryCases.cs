@@ -33,13 +33,17 @@ namespace OpenCIFS.Server.Tests.Shared
                         OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> reopened = context.QueryDirectory(directory, "*", Smb2QueryDirectoryFlags.Reopen);
                         TestAssertions.Equal(NtStatus.Success, reopened.Status, "SMB2_REOPEN starts a new scan with the new pattern.");
                         string[] names = Names(reopened.Response);
-                        TestAssertions.Equal(1, names.Length, "\"*\" lists the one file and no \".\" or \"..\" ([MS-FSA] 2.1.5.6.3).");
-                        TestAssertions.Equal("a.txt", names[0], "Unexpected entry.");
+                        TestAssertions.Equal(3, names.Length, "\"*\" in a subdirectory lists \".\", \"..\" and the file ([MS-FSA] 2.1.5.6.3, as Windows and Samba do).");
+                        TestAssertions.Equal(".", names[0], "\".\" comes first.");
+                        TestAssertions.Equal("..", names[1], "\"..\" comes second.");
+                        TestAssertions.Equal("a.txt", names[2], "Unexpected entry.");
                         TestAssertions.Equal(NtStatus.NoMoreFiles, context.QueryDirectory(directory, "*").Status, "The scan then ends with STATUS_NO_MORE_FILES.");
 
                         OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> restarted = context.QueryDirectory(directory, string.Empty, Smb2QueryDirectoryFlags.RestartScans);
                         TestAssertions.Equal(NtStatus.Success, restarted.Status, "SMB2_RESTART_SCANS starts over.");
-                        TestAssertions.Equal(1, Names(restarted.Response).Length, "The restarted scan returns the file again.");
+                        TestAssertions.Equal(3, Names(restarted.Response).Length, "The restarted scan returns the dot entries and the file again.");
+                        OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> filtered = context.QueryDirectory(directory, "*.txt", Smb2QueryDirectoryFlags.RestartScans);
+                        TestAssertions.Equal(1, Names(filtered.Response).Length, "A pattern \".\" does not match leaves the dot entries out.");
 
                         OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> parent = context.QueryDirectory(directory, "..", Smb2QueryDirectoryFlags.RestartScans);
                         TestAssertions.Equal(NtStatus.Success, parent.Status, "\"..\" can be queried by name in a subdirectory.");

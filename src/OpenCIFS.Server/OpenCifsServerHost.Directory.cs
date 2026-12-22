@@ -240,15 +240,15 @@ namespace OpenCIFS.Server
 
         private async Task QueueDotEntriesAsync(ServerOpenRecord openRecord, OpenCifsServerDirectoryCursor cursor, CancellationToken cancellationToken)
         {
-            // [MS-FSA] 2.1.5.6.3: "." and ".." lead a fresh scan unless the directory is the volume root (the share
-            // root is the root of the share's file system), the pattern is ".", or the pattern contains wildcards and
-            // "." matches it. The entries are then subject to the pattern like any other, so in practice only an
-            // explicit ".." query on a subdirectory returns one. Windows servers also return both for "*"; this server
-            // follows the text.
+            // [MS-FSA] 2.1.5.6.3: "." and ".." lead a fresh scan except for the volume root (the share root is the root
+            // of the share's file system) and the pattern ".". The text also excludes a wildcard pattern that "."
+            // matches, which would drop both entries for "*"; Windows and Samba return them for "*" and clients
+            // expect them, so the condition is applied as "a wildcard pattern that '.' does not match". The entries
+            // are then filtered by the pattern like any other.
             if (openRecord.RelativePath.Length == 0 ||
                 string.Equals(cursor.Pattern, ".", StringComparison.Ordinal) ||
                 (OpenCifsFileNameExpression.ContainsWildcards(cursor.Pattern) &&
-                 OpenCifsFileNameExpression.IsMatch(".", cursor.Pattern, ignoreCase: true)))
+                 !OpenCifsFileNameExpression.IsMatch(".", cursor.Pattern, ignoreCase: true)))
             {
                 return;
             }

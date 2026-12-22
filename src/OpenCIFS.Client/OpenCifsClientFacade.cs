@@ -270,21 +270,28 @@
                     flags: Smb2QueryDirectoryFlags.RestartScans,
                     cancellationToken: cancellationToken).ConfigureAwait(false);
                 FileFullDirectoryInformationEntry[] entries = FileFullDirectoryInformationEntry.DecodeEntries(outputBuffer);
-                OpenCifsClientDirectoryEntry[] results = new OpenCifsClientDirectoryEntry[entries.Length];
+                List<OpenCifsClientDirectoryEntry> results = new List<OpenCifsClientDirectoryEntry>(entries.Length);
 
                 for (int index = 0; index < entries.Length; index++)
                 {
-                    results[index] = new OpenCifsClientDirectoryEntry
+                    // Servers return "." and ".." for subdirectories ([MS-FSA] 2.1.5.6.3); they are not directory content.
+                    if (string.Equals(entries[index].FileName, ".", StringComparison.Ordinal) ||
+                        string.Equals(entries[index].FileName, "..", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    results.Add(new OpenCifsClientDirectoryEntry
                     {
                         FileName = entries[index].FileName,
                         EndOfFile = entries[index].EndOfFile,
                         AllocationSize = entries[index].AllocationSize,
                         FileAttributes = entries[index].FileAttributes
-                    };
+                    });
                 }
 
                 await _Connection.CloseAsync(openHandle, cancellationToken: cancellationToken).ConfigureAwait(false);
-                return results;
+                return results.ToArray();
             }
             catch
             {
