@@ -152,9 +152,10 @@ namespace OpenCIFS.Protocol
                     continue;
                 }
 
-                if (Smb2CreateRequestLeaseContext.IsMatch(context))
+                // [MS-SMB2] 2.2.13.2.8, 2.2.13.2.10: the receiver ignores reserved fields and unknown flag and lease-state
+                // bits, so lease request contexts are only counted here.
+                if (Smb2CreateRequestLeaseContext.IsMatch(context) || Smb2CreateRequestLeaseV2Context.IsMatch(context))
                 {
-                    Smb2CreateRequestLeaseContext.Validate(Smb2CreateRequestLeaseContext.ReadFrom(context));
                     leaseRequestCount++;
                     continue;
                 }
