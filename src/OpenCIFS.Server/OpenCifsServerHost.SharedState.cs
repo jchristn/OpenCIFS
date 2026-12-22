@@ -584,16 +584,36 @@ namespace OpenCIFS.Server
         /// <summary>
         /// Owner side of a break of a live open of this host ([MS-SMB2] 3.3.4.6, 3.3.4.7).
         /// </summary>
-        private Task<OpenCifsSharedBreakResult> HandleLocalOpenBreakAsync(ServerOpenRecord openRecord, OpenCifsSharedBreakRequest request, CancellationToken cancellationToken)
+        private async Task<OpenCifsSharedBreakResult> HandleLocalOpenBreakAsync(ServerOpenRecord openRecord, OpenCifsSharedBreakRequest request, CancellationToken cancellationToken)
         {
+            if (openRecord.IsClosed)
+            {
+                // The open is being closed or detached (its connection was lost) and the break reached it before its
+                // handler was switched: let the close or detach finish, then break what it left. A notification to
+                // the lost connection would wait for an acknowledgment that cannot come.
+                if (await openRecord.Gate.WaitAsync(_SharedState.BreakAcknowledgmentTimeout, cancellationToken).ConfigureAwait(false))
+                {
+                    openRecord.Gate.Release();
+                }
+
+                OpenCifsServerDurableOpenRecord? detached = openRecord.DetachedRecord;
+
+                if (detached != null)
+                {
+                    return await HandleDetachedOpenBreakAsync(detached, request, cancellationToken).ConfigureAwait(false);
+                }
+
+                return new OpenCifsSharedBreakResult(openRecord.SharedOpenId, OpenCifsSharedBreakOutcome.OpenClosed, Smb2LeaseState.None);
+            }
+
             OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
 
             if (leaseRecord != null)
             {
-                return HandleLeaseBreakAsync(openRecord, leaseRecord, request.BreakCaching, cancellationToken);
+                return await HandleLeaseBreakAsync(openRecord, leaseRecord, request.BreakCaching, cancellationToken).ConfigureAwait(false);
             }
 
-            return HandleOplockBreakAsync(openRecord, request.BreakCaching, cancellationToken);
+            return await HandleOplockBreakAsync(openRecord, request.BreakCaching, cancellationToken).ConfigureAwait(false);
         }
 
         private async Task<OpenCifsSharedBreakResult> HandleOplockBreakAsync(ServerOpenRecord openRecord, Smb2LeaseState mask, CancellationToken cancellationToken)
@@ -687,6 +707,15 @@ namespace OpenCIFS.Server
 
                 started.TrySetResult(acknowledged);
                 await UpdateSharedOpenAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+                if (!acknowledged && openRecord.IsClosed)
+                {
+                    // The connection was lost during the break and the open is being detached: as for a break that
+                    // reaches a detached open (HandleDetachedOpenBreakAsync), the oplock goes with the open.
+                    await ReleaseDetachedAfterLostBreakAsync(openRecord, cancellationToken).ConfigureAwait(false);
+                    remaining = Smb2OplockLevel.None;
+                }
+
                 return new OpenCifsSharedBreakResult(
                     openRecord.SharedOpenId,
                     acknowledged ? OpenCifsSharedBreakOutcome.Acknowledged : OpenCifsSharedBreakOutcome.TimedOut,
@@ -821,6 +850,34 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// After a break that ended unacknowledged because the open's connection was lost: wait for the close or detach
+        /// that holds the open's gate, then release the detached durable open it left, if any.
+        /// </summary>
+        private async Task ReleaseDetachedAfterLostBreakAsync(ServerOpenRecord openRecord, CancellationToken cancellationToken)
+        {
+            if (await openRecord.Gate.WaitAsync(_SharedState.BreakAcknowledgmentTimeout, cancellationToken).ConfigureAwait(false))
+            {
+                openRecord.Gate.Release();
+            }
+
+            OpenCifsServerDurableOpenRecord? detached = openRecord.DetachedRecord;
+
+            if (detached != null &&
+                _SharedState.TryTakeDetachedDurableOpen(detached.PersistentFileId, out OpenCifsServerDurableOpenRecord? taken) &&
+                taken != null)
+            {
+                if (ReferenceEquals(taken, detached))
+                {
+                    await ReleaseDetachedDurableOpenAsync(taken, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    _SharedState.PutDetachedDurableOpen(taken);
+                }
+            }
+        }
+
+        /// <summary>
         /// [MS-FSA] 2.1.4.12: whether the operation that breaks a lease waits for the acknowledgment. A lease with write
         /// caching is exclusive and every break of it waits; a read-handle (or read) lease is shared and the operation
         /// waits only when it takes handle caching away.
@@ -858,25 +915,15 @@ namespace OpenCIFS.Server
                 // The open's connection was lost during the break, and the close or detach that ended the wait still
                 // holds the open's gate: wait for it, so the caller's next look at the file sees the open gone
                 // ([MS-SMB2] 3.3.4.7 closes it) rather than a sharing conflict with an open that is going away.
-                if (await openRecord.Gate.WaitAsync(_SharedState.BreakAcknowledgmentTimeout, cancellationToken).ConfigureAwait(false))
-                {
-                    openRecord.Gate.Release();
-                }
-
                 // A detach that ran before the break ended keeps the open; without handle caching it cannot be
                 // reconnected, and with no connection left 3.3.4.7 closes it.
-                if ((remaining & Smb2LeaseState.HandleCaching) == 0 &&
-                    _SharedState.TryTakeDetachedDurableOpen(openRecord.State.PersistentFileId, out OpenCifsServerDurableOpenRecord? detached) &&
-                    detached != null)
+                if ((remaining & Smb2LeaseState.HandleCaching) == 0)
                 {
-                    if (string.Equals(detached.SharedOpenId, openRecord.SharedOpenId, StringComparison.Ordinal))
-                    {
-                        await ReleaseDetachedDurableOpenAsync(detached, cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        _SharedState.PutDetachedDurableOpen(detached);
-                    }
+                    await ReleaseDetachedAfterLostBreakAsync(openRecord, cancellationToken).ConfigureAwait(false);
+                }
+                else if (await openRecord.Gate.WaitAsync(_SharedState.BreakAcknowledgmentTimeout, cancellationToken).ConfigureAwait(false))
+                {
+                    openRecord.Gate.Release();
                 }
             }
 

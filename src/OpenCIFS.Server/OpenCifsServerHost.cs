@@ -6436,6 +6436,12 @@ namespace OpenCIFS.Server
 
             public byte[] LockSequenceNumbers { get; } = new byte[MaximumLockSequenceIndex + 1];
 
+            /// <summary>
+            /// The detached durable record this open became, set by the detach before the open's break handler is
+            /// switched, so a break that reached the live handler meanwhile can be passed on to it.
+            /// </summary>
+            public OpenCifsServerDurableOpenRecord? DetachedRecord { get; set; }
+
             public bool SuppressAccessTimeUpdates { get; set; }
 
             public bool SuppressModificationTimeUpdates { get; set; }

@@ -849,6 +849,22 @@ namespace OpenCIFS.Server
                     CancelPendingLockWaits(openRecord);
                 }
 
+                // [MS-SMB2] 3.3.4.7: a lease break in progress whose lease has no other connected open can no longer be
+                // acknowledged; end its wait now instead of at the acknowledgment timeout. The breaker then closes the
+                // open if the break took handle caching away.
+                OpenCifsServerLeaseRecord? breakingLease = openRecord.LeaseRecord;
+
+                if (breakingLease != null && FindLiveLeaseOpen(breakingLease) == null)
+                {
+                    lock (breakingLease)
+                    {
+                        if (breakingLease.IsBreaking)
+                        {
+                            breakingLease.BreakCompletion?.TrySetResult(false);
+                        }
+                    }
+                }
+
                 OpenCifsServerDurableOpenRecord durableOpenRecord = new OpenCifsServerDurableOpenRecord
                 {
                     PersistentFileId = openRecord.State.PersistentFileId,
@@ -891,6 +907,7 @@ namespace OpenCIFS.Server
 
                 // The open stays in the store, with its share mode and locks, marked detached until it is reclaimed
                 // or its durable timeout runs out ([MS-SMB2] 3.3.7.1).
+                openRecord.DetachedRecord = durableOpenRecord;
                 RegisterDetachedOpen(durableOpenRecord);
 
                 if (openRecord.FileKey != null)
