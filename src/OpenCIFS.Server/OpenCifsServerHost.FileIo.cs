@@ -8,6 +8,10 @@ namespace OpenCIFS.Server
 
     public sealed partial class OpenCifsServerHost
     {
+        private const uint FsctlQuerySharedVirtualDiskSupport = 0x00090300U;
+        private const uint FsctlSvhdxSyncTunnelRequest = 0x00090304U;
+        private const uint FsctlSvhdxAsyncTunnelRequest = 0x00090364U;
+
         /// <summary>
         /// Handle an SMB2 read request ([MS-SMB2] 3.3.5.12).
         /// </summary>
@@ -446,6 +450,7 @@ namespace OpenCIFS.Server
             switch ((FsctlCode)request.CtlCode)
             {
                 case FsctlCode.DfsGetReferrals:
+                case FsctlCode.DfsGetReferralsEx:
                     return Task.FromResult(HandleDfsGetReferralsIoctl(request));
                 case FsctlCode.ValidateNegotiateInfo:
                     return Task.FromResult(HandleValidateNegotiateInfoIoctl(request));
@@ -453,7 +458,13 @@ namespace OpenCIFS.Server
                     return Task.FromResult(HandleEnumerateSnapshotsIoctl(request, openRecord!));
                 case FsctlCode.PipeTransceive:
                     return Task.FromResult(HandlePipeTransceiveIoctl(sessionRecord, treeId, request, openRecord));
+                case (FsctlCode)FsctlQuerySharedVirtualDiskSupport:
+                case (FsctlCode)FsctlSvhdxSyncTunnelRequest:
+                case (FsctlCode)FsctlSvhdxAsyncTunnelRequest:
+                    // [MS-SMB2] 3.3.5.15: IsSharedVHDSupported is FALSE.
+                    return Task.FromResult(CreateOperationResult(NtStatus.InvalidDeviceRequest, defaultResponse));
                 default:
+                    // [MS-SMB2] 3.3.5.15: an FSCTL the server does not allow is STATUS_NOT_SUPPORTED.
                     return Task.FromResult(CreateOperationResult(NtStatus.NotSupported, defaultResponse));
             }
         }

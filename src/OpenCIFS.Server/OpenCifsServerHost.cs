@@ -4295,7 +4295,8 @@ namespace OpenCIFS.Server
             if (validateRequest.ClientGuid != _NegotiatedClientGuid ||
                 validateRequest.SecurityMode != _NegotiatedClientSecurityMode ||
                 validateRequest.Capabilities != _NegotiatedClientCapabilities ||
-                !HasEquivalentValidateDialects(validateRequest.Dialects))
+                !HasEquivalentValidateDialects(validateRequest.Dialects) ||
+                (ImplementsSmb311() && !HasSameDialects(validateRequest.Dialects, _NegotiatedClientDialects)))
             {
                 throw TerminateConnection("FSCTL_VALIDATE_NEGOTIATE_INFO does not match the original NEGOTIATE request; the connection is terminated ([MS-SMB2] 3.3.5.15.12).");
             }
@@ -4326,28 +4327,42 @@ namespace OpenCIFS.Server
         {
             Smb2IoctlResponse defaultResponse = CreateIoctlResponse(request);
 
+            // [MS-SMB2] 3.3.5.15.2: without DFS, FSCTL_DFS_GET_REFERRALS and FSCTL_DFS_GET_REFERRALS_EX fail with
+            // STATUS_FS_DRIVER_REQUIRED.
             if (!HasAnyDfsReferrals())
             {
                 return CreateOperationResult(NtStatus.FsDriverRequired, defaultResponse);
             }
 
-            DfsReferralRequest referralRequest;
+            ushort maxReferralLevel;
+            string requestPath;
 
             try
             {
-                referralRequest = DfsReferralRequest.ReadFrom(request.InputBuffer);
+                if (request.CtlCode == (uint)FsctlCode.DfsGetReferralsEx)
+                {
+                    DfsReferralRequestEx referralRequestEx = DfsReferralRequestEx.ReadFrom(request.InputBuffer);
+                    maxReferralLevel = referralRequestEx.MaxReferralLevel;
+                    requestPath = referralRequestEx.RequestFileName;
+                }
+                else
+                {
+                    DfsReferralRequest referralRequest = DfsReferralRequest.ReadFrom(request.InputBuffer);
+                    maxReferralLevel = referralRequest.MaxReferralLevel;
+                    requestPath = referralRequest.RequestPath;
+                }
             }
             catch (ProtocolEncodingException)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
             }
 
-            if (referralRequest.MaxReferralLevel < 2)
+            if (maxReferralLevel < 2)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
             }
 
-            if (!TryCreateDfsReferralResponse(referralRequest.RequestPath, out DfsReferralResponse? referralResponse) || referralResponse == null)
+            if (!TryCreateDfsReferralResponse(requestPath, out DfsReferralResponse? referralResponse) || referralResponse == null)
             {
                 return CreateOperationResult(NtStatus.ObjectPathNotFound, defaultResponse);
             }
@@ -4448,6 +4463,34 @@ namespace OpenCIFS.Server
         private static bool IsWildcardIoctlFileId(ulong persistentFileId, ulong volatileFileId)
         {
             return persistentFileId == WildcardIoctlFileId && volatileFileId == WildcardIoctlFileId;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.15.12: a server that implements 3.1.1 compares the Dialects array with
+        /// Connection.ClientDialects, element for element.
+        /// </summary>
+        private static bool HasSameDialects(IReadOnlyList<SmbDialect> requestDialects, SmbDialect[] clientDialects)
+        {
+            if (requestDialects.Count != clientDialects.Length)
+            {
+                return false;
+            }
+
+            for (int index = 0; index < clientDialects.Length; index++)
+            {
+                if (requestDialects[index] != clientDialects[index])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool ImplementsSmb311()
+        {
+            SmbDialect[] advertisedDialects = GetAdvertisedDialects();
+            return advertisedDialects.Length != 0 && advertisedDialects[advertisedDialects.Length - 1] == SmbDialect.Smb311;
         }
 
         private bool HasEquivalentValidateDialects(IReadOnlyList<SmbDialect> requestDialects)
