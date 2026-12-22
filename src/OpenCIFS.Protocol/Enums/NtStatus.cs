@@ -113,6 +113,12 @@ namespace OpenCIFS.Protocol
         RangeNotLocked = 0xC000007E,
 
         /// <summary>
+        /// The file was closed because another instance of the application took it over ([MS-ERREF] 2.3.1
+        /// STATUS_FILE_FORCED_CLOSED; [MS-SMB2] 3.3.5.9.13).
+        /// </summary>
+        FileForcedClosed = 0xC00000B6,
+
+        /// <summary>
         /// Internal error ([MS-ERREF] 2.3.1 STATUS_INTERNAL_ERROR).
         /// </summary>
         InternalError = 0xC00000E5,
@@ -251,6 +257,12 @@ namespace OpenCIFS.Protocol
         /// User session has been deleted. <c>STATUS_USER_SESSION_DELETED</c>.
         /// </summary>
         UserSessionDeleted = 0xC0000203,
+
+        /// <summary>
+        /// The session's authentication has expired and the session must be reauthenticated.
+        /// <c>STATUS_NETWORK_SESSION_EXPIRED</c> ([MS-SMB2] 3.2.5.1.6, 3.3.5.2.9).
+        /// </summary>
+        NetworkSessionExpired = 0xC000035C,
 
         /// <summary>
         /// The client and server share no preauthentication integrity hash algorithm.

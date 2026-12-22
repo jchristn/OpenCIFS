@@ -500,9 +500,14 @@
                                         new Smb2EchoRequest().ToByteArray())
                                 });
 
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => host.HandleCompoundRequestPacket(requestPacket),
-                                "Expected the server to reject compounded packets that mix unrelated and related SMB2 operation styles.");
+                            Smb2CompoundPacket mixedResponse = host.HandleCompoundRequestPacket(requestPacket);
+                            TestAssertions.Equal(3, mixedResponse.Entries.Count, "Every request of a mixed chain gets a response.");
+
+                            for (int index = 0; index < mixedResponse.Entries.Count; index++)
+                            {
+                                TestAssertions.Equal(NtStatus.InvalidParameter, mixedResponse.Entries[index].Header.Status, "[MS-SMB2] 3.3.5.2.7: each request of a send that mixes related and unrelated requests fails with STATUS_INVALID_PARAMETER.");
+                            }
+
                             return Task.CompletedTask;
                         })
                 });

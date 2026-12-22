@@ -54,7 +54,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("STATUS.WRITE.FILE_CLOSED", ComplianceArea.Status, "WRITE to an unknown FileId: STATUS_FILE_CLOSED", "3.3.5.13", AllDialects),
                 Entry("STATUS.WRITE.INVALID_PARAMETER", ComplianceArea.Status, "WRITE DataOffset above 0x100 or short data: STATUS_INVALID_PARAMETER", "3.3.5.13", AllDialects),
                 Entry("STATUS.WRITE.MAX_WRITE_SIZE", ComplianceArea.Status, "WRITE Length above MaxWriteSize: STATUS_INVALID_PARAMETER", "3.3.5.13", AllDialects),
-                Entry("STATUS.WRITE.WRITE_THROUGH_WITHOUT_BUFFERING", ComplianceArea.Status, "SMB2_WRITEFLAG_WRITE_THROUGH on an open without FILE_NO_INTERMEDIATE_BUFFERING: STATUS_INVALID_PARAMETER", "3.3.5.13", Smb21AndLater, ComplianceSupport.NotImplemented, "Not enforced: Windows and Samba clients set WRITE_THROUGH on ordinary opens, and failing those writes would break them."),
+                Entry("STATUS.WRITE.WRITE_THROUGH_WITHOUT_BUFFERING", ComplianceArea.Status, "SMB2_WRITEFLAG_WRITE_THROUGH on an open without FILE_NO_INTERMEDIATE_BUFFERING: STATUS_INVALID_PARAMETER", "3.3.5.13", AllDialects),
                 Entry("STATUS.STRUCTURE_SIZE.WRITE", ComplianceArea.Status, "WRITE StructureSize: STATUS_INVALID_PARAMETER", "3.3.5.2.6", AllDialects),
                 Entry("FEAT.RDMA_CHANNEL", ComplianceArea.Feature, "READ and WRITE RDMA channels on TCP: STATUS_INVALID_PARAMETER", "3.3.5.12, 3.3.5.13", Smb3x, ComplianceSupport.Declined, "The server has no RDMA transport."),
 
@@ -65,7 +65,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("STATUS.LOCK.FILE_CLOSED", ComplianceArea.Status, "LOCK of an unknown FileId: STATUS_FILE_CLOSED", "3.3.5.14", AllDialects),
                 Entry("STATUS.STRUCTURE_SIZE.LOCK", ComplianceArea.Status, "LOCK with LockCount 0: STATUS_INVALID_PARAMETER", "2.2.26", AllDialects),
                 Entry("FEAT.LOCK.RELEASE_ON_CLOSE", ComplianceArea.Feature, "CLOSE releases byte-range locks", "[MS-FSA] 2.1.5.4", AllDialects),
-                Entry("FEAT.LOCK.SEQUENCE", ComplianceArea.Feature, "Lock sequence verification for resilient, durable or multichannel opens", "3.3.5.14", Smb21AndLater, ComplianceSupport.NotImplemented, "SHOULD; the server does not keep Open.LockSequenceArray."),
+                Entry("FEAT.LOCK.SEQUENCE", ComplianceArea.Feature, "Lock sequence verification for resilient, durable or multichannel opens", "3.3.5.14", Smb21AndLater),
 
                 Entry("FEAT.QUERY_DIRECTORY.FLAGS", ComplianceArea.Feature, "RESTART_SCANS, RETURN_SINGLE_ENTRY and REOPEN", "2.2.33, 3.3.5.18", AllDialects),
                 Entry("STATUS.QUERY_DIRECTORY.NO_SUCH_FILE", ComplianceArea.Status, "No match on the first query: STATUS_NO_SUCH_FILE", "3.3.5.18", AllDialects),

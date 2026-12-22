@@ -242,6 +242,36 @@ namespace OpenCIFS.Compliance.Tests.Shared
         }
 
         /// <summary>
+        /// Send one hand-built message with any header (for example an unsolicited notification with MessageId
+        /// 0xFFFFFFFFFFFFFFFF, or a response to a MessageId the client never used), signed with the session's key when
+        /// <paramref name="sign" /> is set.
+        /// </summary>
+        internal Task SendMessageAsync(ComplianceHeader header, byte[] body, CancellationToken token, bool sign = false)
+        {
+            if (sign)
+            {
+                header.Flags |= ComplianceHeader.FlagSigned;
+            }
+
+            byte[] message = new byte[ComplianceHeader.Size + body.Length];
+            header.WriteTo(message);
+            Buffer.BlockCopy(body, 0, message, ComplianceHeader.Size, body.Length);
+
+            if (sign)
+            {
+                if (!_Decoder.TryGetSession(header.SessionId, out ComplianceSession? session) || session == null)
+                {
+                    throw new ComplianceWireException("The script asked to sign a message for session 0x" + header.SessionId.ToString("X16") + ", which has no keys.");
+                }
+
+                byte[] signature = ComplianceConnection.ComputeSignature(session, message, header.MessageId, isServerToClient: true, isCancel: false);
+                Buffer.BlockCopy(signature, 0, message, 48, 16);
+            }
+
+            return SendPayloadAsync(message, token);
+        }
+
+        /// <summary>
         /// Answer the client's NEGOTIATE with the given dialect and contexts ([MS-SMB2] 2.2.4).
         /// </summary>
         internal async Task<ComplianceClientWireMessage> NegotiateAsync(ushort dialectRevision, ushort securityMode, uint capabilities, IReadOnlyList<ComplianceNegotiateContext>? contexts, CancellationToken token)
@@ -304,7 +334,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
         /// Answer the first SESSION_SETUP leg with STATUS_MORE_PROCESSING_REQUIRED and an NTLM CHALLENGE in an SPNEGO
         /// negTokenResp ([MS-SMB2] 3.3.5.5.3, [MS-NLMP] 2.2.1.2).
         /// </summary>
-        internal async Task ChallengeAsync(ComplianceClientWireMessage first, ulong sessionId, CancellationToken token)
+        internal async Task ChallengeAsync(ComplianceClientWireMessage first, ulong sessionId, CancellationToken token, bool sign = false)
         {
             byte[]? negotiateToken = ComplianceClientWireDecoder.SessionSetupNtlmToken(first);
             NtlmNegotiateFlags clientFlags = negotiateToken != null ? NtlmNegotiateMessage.ReadFrom(negotiateToken).Flags : ChallengeFlags;
@@ -330,7 +360,31 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 SupportedMechanism = SpnegoMechanismOid.Ntlm,
                 ResponseToken = challenge.ToByteArray()
             });
-            await RespondAsync(first, (uint)NtStatus.MoreProcessingRequired, ComplianceClientResponses.SessionSetup(0, challengeToken), token, sessionId: sessionId).ConfigureAwait(false);
+            await RespondAsync(first, (uint)NtStatus.MoreProcessingRequired, ComplianceClientResponses.SessionSetup(0, challengeToken), token, sign: sign, sessionId: sessionId).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Send one hand-built SMB2 frame payload (for example a compound response chain) as it is.
+        /// </summary>
+        internal Task SendFrameAsync(byte[] payload, CancellationToken token)
+        {
+            return SendPayloadAsync(payload, token);
+        }
+
+        /// <summary>
+        /// Close the connection from the server side, as a server that went away does.
+        /// </summary>
+        internal void Close()
+        {
+            try
+            {
+                _Stream.Socket.Shutdown(SocketShutdown.Both);
+            }
+            catch (SocketException)
+            {
+            }
+
+            _Stream.Dispose();
         }
 
         private async Task SendPayloadAsync(byte[] payload, CancellationToken token)

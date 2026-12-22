@@ -291,6 +291,7 @@
                 CredentialResolver = options.CredentialResolver,
                 EnableSmb1 = options.EnableSmb1,
                 RequireEncryptionForSmb3 = options.RequireEncryptionForSmb3,
+                AllowWriteThroughWithoutNoIntermediateBuffering = options.AllowWriteThroughWithoutNoIntermediateBuffering,
                 EncryptionCiphers = options.EncryptionCiphers,
                 SigningAlgorithms = options.SigningAlgorithms,
                 MaximumCredits = options.MaximumCredits,

@@ -82,6 +82,7 @@ namespace OpenCIFS.Server
         private readonly Dictionary<string, List<OpenCifsServerDfsReferral>> _DfsReferralsByShare = new Dictionary<string, List<OpenCifsServerDfsReferral>>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<ulong, ServerSessionRecord> _Sessions = new ConcurrentDictionary<ulong, ServerSessionRecord>();
         private readonly ConcurrentDictionary<ulong, byte[]> _RetainedResponseSigningKeys = new ConcurrentDictionary<ulong, byte[]>();
+        private readonly ConcurrentDictionary<ulong, SigningAlgorithmId> _BindingSigningAlgorithms = new ConcurrentDictionary<ulong, SigningAlgorithmId>();
         private readonly ConcurrentDictionary<ulong, byte[]> _RetainedResponseEncryptionKeys = new ConcurrentDictionary<ulong, byte[]>();
         private readonly OpenCifsServerSharedState _SharedState;
         private readonly SemaphoreSlim _AsyncResponseSignal = new SemaphoreSlim(0);
@@ -572,10 +573,13 @@ namespace OpenCIFS.Server
 
         private static bool CanDetachDurableOpen(ServerOpenRecord openRecord)
         {
+            // [MS-SMB2] 3.3.5.9.7 step 6 and 3.3.5.9.12 refuse to reconnect a leased durable open whose lease lost
+            // handle caching, and 3.3.4.7 closes such an open when no connection is left: it is closed, not kept.
             return openRecord.State.IsDurable &&
                 !openRecord.IsDirectory &&
                 !openRecord.IsOplockBreakInProgress &&
-                (openRecord.LeaseRecord == null || !openRecord.LeaseRecord.IsBreaking);
+                (openRecord.LeaseRecord == null ||
+                 (!openRecord.LeaseRecord.IsBreaking && (openRecord.LeaseRecord.LeaseState & Smb2LeaseState.HandleCaching) != 0));
         }
 
         private static uint GetGrantedDurableHandleTimeoutMs(uint requestedTimeoutMs)
@@ -792,11 +796,15 @@ namespace OpenCIFS.Server
                     TryGetResponseSigningKey(responseEntry.Header.SessionId, out byte[]? signingKey, out bool retainedSigningKey) &&
                     signingKey != null)
                 {
+                    // A refused session binding is signed with the bound session's key and algorithm (3.3.4.1.1).
+                    IMessageSigner entrySigner = retainedSigningKey && _BindingSigningAlgorithms.TryRemove(responseEntry.Header.SessionId, out SigningAlgorithmId bindingAlgorithm)
+                        ? MessageSignerFactory.Create(bindingAlgorithm)
+                        : signer;
                     Array.Clear(packetBytes, offset + Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
-                    ReadOnlySpan<byte> serverSignNonce = signer.RequiresNonce
+                    ReadOnlySpan<byte> serverSignNonce = entrySigner.RequiresNonce
                         ? Smb2SigningNonce.BuildSmb311GmacNonce(responseEntry.Header.MessageId, isServerToClient: true)
                         : ReadOnlySpan<byte>.Empty;
-                    byte[] signature = signer.Sign(packetBytes.AsSpan(offset, entryLength), signingKey, serverSignNonce);
+                    byte[] signature = entrySigner.Sign(packetBytes.AsSpan(offset, entryLength), signingKey, serverSignNonce);
                     Buffer.BlockCopy(signature, 0, packetBytes, offset + Smb2HeaderSignatureOffset, signature.Length);
 
                     if (retainedSigningKey)
@@ -890,6 +898,26 @@ namespace OpenCIFS.Server
                     TryGetSessionSigningKey(requestHeader.SessionId, out signingKey);
                 }
 
+                // [MS-SMB2] 3.3.5.2.4: a request for binding a session looks the session up in the GlobalSessionTable, so
+                // a session of another connection is found and its key verifies the signature. The key also signs the
+                // SESSION_SETUP error response (3.3.4.1.1) that 3.3.5.5 then gives (STATUS_REQUEST_NOT_ACCEPTED for
+                // binding without multichannel, STATUS_USER_SESSION_DELETED without the binding flag). Like Samba, any
+                // SESSION_SETUP naming a session of another connection is verified this way, so the client, which
+                // signs with that session's key, can verify the error response.
+                IMessageSigner entrySigner = signer;
+
+                if ((signingKey == null || signingKey.Length == 0) &&
+                    requestHeader.Command == Smb2Command.SessionSetup &&
+                    TryGetGlobalSessionSigningKey(requestHeader.SessionId, out signingKey, out SigningAlgorithmId bindingAlgorithm) &&
+                    signingKey != null)
+                {
+                    // The key is Session.SigningKey (Session.SessionKey below SMB 3.0), used with the session's signing
+                    // algorithm.
+                    entrySigner = MessageSignerFactory.Create(bindingAlgorithm);
+                    _RetainedResponseSigningKeys[requestHeader.SessionId] = (byte[])signingKey.Clone();
+                    _BindingSigningAlgorithms[requestHeader.SessionId] = bindingAlgorithm;
+                }
+
                 // [MS-SMB2] 3.3.5.2.4: a signed request for a session that is not found fails with
                 // STATUS_USER_SESSION_DELETED; a session without a signing key fails it with STATUS_NOT_SUPPORTED.
                 if (signingKey == null || signingKey.Length == 0)
@@ -901,13 +929,19 @@ namespace OpenCIFS.Server
 
                 byte[] expectedMessage = packetBytes.Slice(offset, entryLength).ToArray();
                 Array.Clear(expectedMessage, Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
-                ReadOnlySpan<byte> serverVerifyNonce = signer.RequiresNonce
+                ReadOnlySpan<byte> serverVerifyNonce = entrySigner.RequiresNonce
                     ? Smb2SigningNonce.BuildSmb311GmacNonce(requestHeader.MessageId, isServerToClient: false, isCancel: requestHeader.Command == Smb2Command.Cancel)
                     : ReadOnlySpan<byte>.Empty;
 
                 // [MS-SMB2] 3.3.5.2.4: a signature that does not verify fails the request with STATUS_ACCESS_DENIED.
-                if (!signer.Verify(expectedMessage, signingKey, serverVerifyNonce, requestHeader.Signature))
+                if (!entrySigner.Verify(expectedMessage, signingKey, serverVerifyNonce, requestHeader.Signature))
                 {
+                    if (!ReferenceEquals(entrySigner, signer))
+                    {
+                        _RetainedResponseSigningKeys.TryRemove(requestHeader.SessionId, out _);
+                        _BindingSigningAlgorithms.TryRemove(requestHeader.SessionId, out _);
+                    }
+
                     FailRequestEntry(requestHeader, NtStatus.AccessDenied);
                 }
 
@@ -1207,6 +1241,11 @@ namespace OpenCIFS.Server
 
             Smb2ChangeNotifyRequestValidator.Validate(request);
             ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.ChangeNotify, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
+            return HandleChangeNotifyCore(requestHeader, request);
+        }
+
+        private OpenCifsServerAsyncResponse HandleChangeNotifyCore(Smb2Header requestHeader, Smb2ChangeNotifyRequest request)
+        {
 
             if (!TryGetAuthenticatedTree(requestHeader.SessionId, requestHeader.TreeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -1341,11 +1380,7 @@ namespace OpenCIFS.Server
 
             WriteDiagnostic("Dispatching compounded request packet with " + requestPacket.Entries.Count + " entr" + (requestPacket.Entries.Count == 1 ? "y" : "ies") + ".");
 
-            if ((requestPacket.Entries[0].Header.Flags & Smb2HeaderFlags.RelatedOperations) != 0)
-            {
-                throw new ProtocolValidationException("The first compounded SMB2 request cannot set RelatedOperations.", nameof(requestPacket));
-            }
-
+            bool firstEntryRelated = (requestPacket.Entries[0].Header.Flags & Smb2HeaderFlags.RelatedOperations) != 0;
             bool anyRelatedEntries = false;
             bool anyUnrelatedEntriesAfterFirst = false;
 
@@ -1361,9 +1396,20 @@ namespace OpenCIFS.Server
                 }
             }
 
-            if (anyRelatedEntries && anyUnrelatedEntriesAfterFirst)
+            // [MS-SMB2] 3.3.5.2.7: the two styles mixed in one transport send fail each request with
+            // STATUS_INVALID_PARAMETER. 3.3.5.2.7.2: a first request with SMB2_FLAGS_RELATED_OPERATIONS has no
+            // operation to inherit from; as Windows servers do, it fails with STATUS_INVALID_PARAMETER, and the related
+            // requests after it inherit that failure. Neither drops the connection.
+            if ((anyRelatedEntries && anyUnrelatedEntriesAfterFirst) || firstEntryRelated)
             {
-                throw new ProtocolValidationException("SMB2 compounded request chains cannot mix unrelated and related styles in the current surface.", nameof(requestPacket));
+                List<Smb2CompoundPacketEntry> mixedResponses = new List<Smb2CompoundPacketEntry>(requestPacket.Entries.Count);
+
+                for (int index = 0; index < requestPacket.Entries.Count; index++)
+                {
+                    mixedResponses.Add(CreateVerificationFailureEntry(requestPacket.Entries[index].Header, NtStatus.InvalidParameter));
+                }
+
+                return new Smb2CompoundPacket(mixedResponses);
             }
 
             if (anyRelatedEntries)
@@ -1408,6 +1454,7 @@ namespace OpenCIFS.Server
                     effectiveHeader.SessionId = compoundedSessionId;
                 }
 
+                CurrentRequest.CompoundEntryIsLast = index == requestPacket.Entries.Count - 1;
                 Smb2CompoundPacketEntry responseEntry = await HandleCompoundRequestEntryAsync(new Smb2CompoundPacketEntry(effectiveHeader, requestEntry.Payload), cancellationToken).ConfigureAwait(false);
                 WriteDiagnostic(
                     "Completed request entry " +
@@ -1738,6 +1785,22 @@ namespace OpenCIFS.Server
                 return beginResult;
             }
 
+            // [MS-SMB2] 3.3.5.5 step 6: a SESSION_SETUP for a session whose Session.State is Valid reauthenticates it
+            // (3.3.5.5.2). The server has no session expiry, so Session.State Expired (step 5) never occurs.
+            if (_Sessions.TryGetValue(sessionId, out ServerSessionRecord? establishedSessionRecord) &&
+                establishedSessionRecord != null &&
+                establishedSessionRecord.State.IsAuthenticated)
+            {
+                OpenCifsServerSessionSetupResult reauthResult = ReauthenticateSession(sessionId, request, establishedSessionRecord);
+
+                if (reauthResult.Status != NtStatus.MoreProcessingRequired)
+                {
+                    OpenCifsServerTelemetry.RecordAuthAttempt(GetAuthMechanismName(establishedSessionRecord.SessionSetupFlavor), reauthResult.Status, reauthResult.Response.SessionFlags);
+                }
+
+                return reauthResult;
+            }
+
             string sessionMechanism = _Sessions.TryGetValue(sessionId, out ServerSessionRecord? pendingSessionRecord) && pendingSessionRecord != null
                 ? GetAuthMechanismName(pendingSessionRecord.SessionSetupFlavor)
                 : OpenCifsTelemetryFormat.Unknown;
@@ -1780,19 +1843,14 @@ namespace OpenCIFS.Server
         {
             Smb2EchoRequestValidator.Validate(request);
 
-            // [MS-SMB2] 3.3.5.17: an unsigned ECHO with SessionId 0 is answered without verifying a session once the
-            // connection has one; any other ECHO verifies its session (3.3.5.2.9).
-            if (sessionId == 0 && !_Sessions.IsEmpty)
+            // [MS-SMB2] 3.3.5.17: an unsigned ECHO with SessionId 0 does not verify a session and MUST be answered. With
+            // an empty Connection.SessionTable (for example after LOGOFF) the server SHOULD disconnect; like Samba and
+            // Windows before Windows 8 (<406>) this server keeps the connection and answers it.
+            if (sessionId == 0)
             {
                 Smb2EchoResponse anonymousResponse = new Smb2EchoResponse();
                 Smb2EchoResponseValidator.Validate(anonymousResponse);
                 return CreateOperationResult(NtStatus.Success, anonymousResponse);
-            }
-
-            // [MS-SMB2] 3.3.5.17: with no session on the connection the request is refused (the SHOULD is to disconnect).
-            if (sessionId == 0)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2EchoResponse());
             }
 
             // [MS-SMB2] 3.3.5.2.9: a SessionId that is not found fails with STATUS_USER_SESSION_DELETED.
@@ -2058,7 +2116,7 @@ namespace OpenCIFS.Server
             return CreateOperationResult(NtStatus.Success, response);
         }
 
-        private OpenCifsServerSessionSetupResult BeginSessionSetup(Smb2SessionSetupRequest request)
+        private OpenCifsServerSessionSetupResult BeginSessionSetup(Smb2SessionSetupRequest request, ServerSessionRecord? reauthenticationTarget = null)
         {
             if (!TryParseInitialSessionSetupToken(request.SecurityBuffer, out InitialSessionSetupToken? initialToken, out NtStatus parseStatus) || initialToken == null)
             {
@@ -2067,7 +2125,7 @@ namespace OpenCIFS.Server
 
             if (initialToken.Flavor == SessionSetupFlavor.LegacyOpenCifs)
             {
-                return BeginLegacySessionSetup(initialToken);
+                return BeginLegacySessionSetup(initialToken, reauthenticationTarget);
             }
 
             if (initialToken.Flavor == SessionSetupFlavor.SpnegoKerberos)
@@ -2078,28 +2136,25 @@ namespace OpenCIFS.Server
 
             if (initialToken.StandardNegotiateMessage == null)
             {
-                return BeginSpnegoNtlmSelection(initialToken);
+                return BeginSpnegoNtlmSelection(initialToken, reauthenticationTarget);
             }
 
-            return BeginStandardSessionSetup(initialToken);
+            return BeginStandardSessionSetup(initialToken, reauthenticationTarget);
         }
 
         /// <summary>
         /// [RFC4178] 4.2.2: the NegTokenInit carried no mechanism token, so the reply selects NTLM with negState
         /// accept-incomplete and no responseToken; the NTLM NEGOTIATE_MESSAGE arrives in the next negTokenResp.
         /// </summary>
-        private OpenCifsServerSessionSetupResult BeginSpnegoNtlmSelection(InitialSessionSetupToken initialToken)
+        private OpenCifsServerSessionSetupResult BeginSpnegoNtlmSelection(InitialSessionSetupToken initialToken, ServerSessionRecord? reauthenticationTarget)
         {
-            ulong assignedSessionId = _SharedState.AllocateSessionId();
             ServerSessionRecord sessionRecord = new ServerSessionRecord
             {
                 SessionSetupFlavor = SessionSetupFlavor.SpnegoNtlm,
                 SpnegoMechanismTypes = (string[])initialToken.SpnegoInitToken!.MechanismTypes.Clone(),
                 AwaitingNtlmNegotiate = true
             };
-            sessionRecord.State.Bind(assignedSessionId);
-            _Sessions[assignedSessionId] = sessionRecord;
-            InitializeSessionPreauth(sessionRecord);
+            ulong assignedSessionId = RegisterSessionSetupRecord(sessionRecord, reauthenticationTarget);
 
             Smb2SessionSetupResponse response = new Smb2SessionSetupResponse
             {
@@ -2184,7 +2239,11 @@ namespace OpenCIFS.Server
             // [MS-SMB2] 3.3.5.5.3: the final SESSION_SETUP request is hashed into Session.PreauthIntegrityHashValue
             // before the session keys are derived from it.
             AppendSessionPreauthRequest(sessionRecord);
+            return ContinueSessionSetup(sessionId, request, sessionRecord);
+        }
 
+        private OpenCifsServerSessionSetupResult ContinueSessionSetup(ulong sessionId, Smb2SessionSetupRequest request, ServerSessionRecord sessionRecord)
+        {
             if (sessionRecord.AwaitingNtlmNegotiate)
             {
                 return ContinueSpnegoNtlmNegotiate(sessionId, request, sessionRecord);
@@ -2196,6 +2255,86 @@ namespace OpenCIFS.Server
             }
 
             return CompleteLegacySessionSetup(sessionId, request, sessionRecord);
+        }
+
+        /// <summary>
+        /// Registers the record of a new GSS exchange. For a new session ([MS-SMB2] 3.3.5.5.1) a SessionId is allocated
+        /// and the session enters the session table with its preauthentication hash. For a reauthentication
+        /// ([MS-SMB2] 3.3.5.5.2) the exchange runs under the existing SessionId beside the Valid session, which keeps its
+        /// keys, identity, opens and tree connects; on 3.1.1 the session preauthentication hash is not touched, because
+        /// 3.3.5.5.3 hashes the legs only when "this is not a session reauthentication request" and the keys derived from
+        /// it are not regenerated (steps 7, 8 and 11).
+        /// </summary>
+        private ulong RegisterSessionSetupRecord(ServerSessionRecord sessionRecord, ServerSessionRecord? reauthenticationTarget)
+        {
+            if (reauthenticationTarget != null)
+            {
+                ulong existingSessionId = reauthenticationTarget.State.SessionId;
+                sessionRecord.State.Bind(existingSessionId);
+                sessionRecord.ReauthenticationTarget = reauthenticationTarget;
+                sessionRecord.PreauthHash = null;
+                reauthenticationTarget.PendingReauthentication = sessionRecord;
+                return existingSessionId;
+            }
+
+            ulong assignedSessionId = _SharedState.AllocateSessionId();
+            sessionRecord.State.Bind(assignedSessionId);
+            _Sessions[assignedSessionId] = sessionRecord;
+            InitializeSessionPreauth(sessionRecord);
+            return assignedSessionId;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.5.2 and 3.3.5.5.3: one leg of the reauthentication of a Valid session. A leg that carries a new
+        /// initial GSS token (an SPNEGO NegTokenInit or a raw NTLM NEGOTIATE_MESSAGE) starts a new exchange; any other
+        /// leg continues the exchange in progress. Session.State stays Valid while the exchange runs (3.3.5.5.2 moves
+        /// only an Expired session to InProgress), so the session's other requests are processed as usual. If the
+        /// authentication protocol indicates an error, the session is removed, its opens are closed, its tree connects
+        /// are freed, and the error is returned (3.3.5.5.3).
+        /// </summary>
+        private OpenCifsServerSessionSetupResult ReauthenticateSession(ulong sessionId, Smb2SessionSetupRequest request, ServerSessionRecord sessionRecord)
+        {
+            OpenCifsServerSessionSetupResult result;
+
+            if (IsInitialSessionSetupToken(request.SecurityBuffer))
+            {
+                sessionRecord.PendingReauthentication = null;
+                result = BeginSessionSetup(request, sessionRecord);
+            }
+            else if (sessionRecord.PendingReauthentication != null)
+            {
+                result = ContinueSessionSetup(sessionId, request, sessionRecord.PendingReauthentication);
+            }
+            else
+            {
+                return FailSessionSetup(sessionId, sessionRecord, NtStatus.InvalidParameter, "Reauthentication of session " + sessionId + " failed because the SESSION_SETUP carried no initial GSS token and no reauthentication was in progress.");
+            }
+
+            if (result.Status != NtStatus.Success &&
+                result.Status != NtStatus.MoreProcessingRequired &&
+                _Sessions.ContainsKey(sessionId))
+            {
+                // The exchange ended on its first leg (unsupported mechanism or malformed token).
+                return FailSessionSetup(sessionId, sessionRecord, result.Status, "Reauthentication of session " + sessionId + " failed with " + result.Status + ".");
+            }
+
+            return result;
+        }
+
+        private static bool IsInitialSessionSetupToken(ReadOnlyMemory<byte> securityBuffer)
+        {
+            ReadOnlySpan<byte> buffer = securityBuffer.Span;
+
+            // [RFC2743] 3.1: an initial context token (the SPNEGO NegTokenInit) is an [APPLICATION 0] constructed tag.
+            if (buffer.Length > 0 && buffer[0] == 0x60)
+            {
+                return true;
+            }
+
+            // [MS-NLMP] 2.2.1.1: a raw NTLM NEGOTIATE_MESSAGE has MessageType 0x00000001 after the 8-byte signature.
+            return StartsWithNtlmSignature(securityBuffer) &&
+                buffer.Length >= 12 &&
+                BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(8, 4)) == 1;
         }
 
         private void InitializeSessionPreauth(ServerSessionRecord sessionRecord)
@@ -2240,11 +2379,10 @@ namespace OpenCIFS.Server
             return message;
         }
 
-        private OpenCifsServerSessionSetupResult BeginLegacySessionSetup(InitialSessionSetupToken initialToken)
+        private OpenCifsServerSessionSetupResult BeginLegacySessionSetup(InitialSessionSetupToken initialToken, ServerSessionRecord? reauthenticationTarget)
         {
             OpenCifsNtlmNegotiateToken negotiateToken = initialToken.LegacyNegotiateToken!;
             SpnegoNegTokenInit initToken = initialToken.SpnegoInitToken!;
-            ulong assignedSessionId = _SharedState.AllocateSessionId();
             byte[] serverChallenge = new byte[8];
             RandomNumberGenerator.Fill(serverChallenge);
 
@@ -2258,9 +2396,7 @@ namespace OpenCIFS.Server
                 ExpectedServerName = Options.ServerName,
                 ExpectedUserDomain = negotiateToken.UserDomain
             };
-            sessionRecord.State.Bind(assignedSessionId);
-            _Sessions[assignedSessionId] = sessionRecord;
-            InitializeSessionPreauth(sessionRecord);
+            ulong assignedSessionId = RegisterSessionSetupRecord(sessionRecord, reauthenticationTarget);
 
             OpenCifsNtlmChallengeToken challengeToken = new OpenCifsNtlmChallengeToken
             {
@@ -2282,9 +2418,8 @@ namespace OpenCIFS.Server
             return CreateSessionSetupResult(NtStatus.MoreProcessingRequired, assignedSessionId, response);
         }
 
-        private OpenCifsServerSessionSetupResult BeginStandardSessionSetup(InitialSessionSetupToken initialToken)
+        private OpenCifsServerSessionSetupResult BeginStandardSessionSetup(InitialSessionSetupToken initialToken, ServerSessionRecord? reauthenticationTarget)
         {
-            ulong assignedSessionId = _SharedState.AllocateSessionId();
             byte[] serverChallenge = new byte[8];
             RandomNumberGenerator.Fill(serverChallenge);
             string expectedServerName = Options.ServerName;
@@ -2313,9 +2448,7 @@ namespace OpenCIFS.Server
                 NegotiateMessage = initialToken.StandardNegotiateMessageBytes,
                 ChallengeMessage = challengeBytes
             };
-            sessionRecord.State.Bind(assignedSessionId);
-            _Sessions[assignedSessionId] = sessionRecord;
-            InitializeSessionPreauth(sessionRecord);
+            ulong assignedSessionId = RegisterSessionSetupRecord(sessionRecord, reauthenticationTarget);
 
             byte[] responseSecurityBuffer = initialToken.Flavor == SessionSetupFlavor.RawNtlm
                 ? challengeBytes
@@ -2337,6 +2470,37 @@ namespace OpenCIFS.Server
         private OpenCifsServerSessionSetupResult FailSessionSetup(ulong sessionId, ServerSessionRecord sessionRecord, NtStatus status, string diagnostic)
         {
             WriteDiagnostic(diagnostic);
+            ServerSessionRecord? reauthenticationTarget = sessionRecord.ReauthenticationTarget;
+
+            if (reauthenticationTarget == null && sessionRecord.State.IsAuthenticated)
+            {
+                reauthenticationTarget = sessionRecord;
+            }
+
+            if (reauthenticationTarget != null)
+            {
+                // [MS-SMB2] 3.3.5.5.3: a failed reauthentication removes the session, closes every open in
+                // Session.OpenTable, and frees its tree connects. The error response is still signed (or encrypted) with
+                // the keys of the session it answers ([MS-SMB2] 3.3.4.1.1, 3.3.4.1.4).
+                reauthenticationTarget.PendingReauthentication = null;
+
+                if (CurrentRequest.Signed)
+                {
+                    RetainResponseSigningKey(sessionId, reauthenticationTarget);
+                }
+
+                if (CurrentRequest.Encrypted)
+                {
+                    RetainResponseEncryptionKey(sessionId, reauthenticationTarget);
+                }
+
+                // The opens are closed as in 3.3.4.17, so a pending CHANGE_NOTIFY completes with
+                // STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.10), as at LOGOFF.
+                _Sessions.TryRemove(sessionId, out _);
+                CleanupSessionRecord(reauthenticationTarget, closeOpens: true);
+                return CreateSessionSetupResult(status, sessionId, new Smb2SessionSetupResponse());
+            }
+
             CleanupSessionRecord(sessionRecord);
             _Sessions.TryRemove(sessionId, out _);
             return CreateSessionSetupResult(status, sessionId, new Smb2SessionSetupResponse());
@@ -2627,6 +2791,11 @@ namespace OpenCIFS.Server
             byte[]? mechanismListMic,
             bool encodeSpnegoResponse)
         {
+            if (sessionRecord.ReauthenticationTarget != null)
+            {
+                return FinishReauthentication(sessionId, sessionRecord.ReauthenticationTarget, userName, userDomain, mechanismListMic, encodeSpnegoResponse);
+            }
+
             bool isGuestOrAnonymous = sessionRecord.IsGuest || sessionRecord.IsAnonymous;
 
             if (isGuestOrAnonymous)
@@ -2713,6 +2882,60 @@ namespace OpenCIFS.Server
             WriteDiagnostic(
                 "NTLM session setup authenticated session " + sessionId + " for '" + userDomain + "\\" + identity.UserName + "'" +
                 (identity.IsGuest ? " as guest" : identity.IsAnonymous ? " as anonymous" : string.Empty) + ".");
+            return CreateSessionSetupResult(NtStatus.Success, sessionId, response);
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.5.3 for a reauthentication that the GSS exchange accepted. Session.SecurityContext is not NULL,
+        /// so "no changes are necessary" to it (step 3) and the session keeps its user, guest and anonymous state; the
+        /// existing Session.SessionKey is retained (3.3.5.5.2, step 6 sets it only "if Session.SessionKey is NULL"); the
+        /// signing, application, encryption and decryption keys are not regenerated (steps 7, 8 and 11 apply only when
+        /// "the request is not for session reauthentication"). The final response is signed with the existing
+        /// Session.SigningKey (step 12). Because the security context is kept, a reauthentication with another user's
+        /// credentials does not change the identity the session acts as.
+        /// </summary>
+        private OpenCifsServerSessionSetupResult FinishReauthentication(
+            ulong sessionId,
+            ServerSessionRecord sessionRecord,
+            string userName,
+            string userDomain,
+            byte[]? mechanismListMic,
+            bool encodeSpnegoResponse)
+        {
+            sessionRecord.PendingReauthentication = null;
+            Smb2SessionFlags sessionFlags;
+
+            if (sessionRecord.IsGuest)
+            {
+                sessionFlags = Smb2SessionFlags.IsGuest;
+            }
+            else if (sessionRecord.IsAnonymous)
+            {
+                sessionFlags = Smb2SessionFlags.IsNull;
+            }
+            else
+            {
+                sessionFlags = sessionRecord.EncryptData ? Smb2SessionFlags.EncryptData : Smb2SessionFlags.None;
+            }
+
+            byte[] responseSecurityBuffer = encodeSpnegoResponse
+                ? SpnegoTokenCodec.EncodeNegTokenResp(new SpnegoNegTokenResp
+                {
+                    NegotiationState = SpnegoNegState.AcceptCompleted,
+                    SupportedMechanism = SpnegoMechanismOid.Ntlm,
+                    MechanismListMic = mechanismListMic
+                })
+                : Array.Empty<byte>();
+
+            Smb2SessionSetupResponse response = new Smb2SessionSetupResponse
+            {
+                SessionFlags = sessionFlags,
+                SecurityBuffer = responseSecurityBuffer
+            };
+            Smb2SessionSetupResponseValidator.Validate(response);
+            WriteDiagnostic(
+                "NTLM session setup reauthenticated session " + sessionId + " with credentials of '" + userDomain + "\\" + userName +
+                "'; the session keeps the identity '" + sessionRecord.UserDomain + "\\" + sessionRecord.UserName + "' and its keys.");
             return CreateSessionSetupResult(NtStatus.Success, sessionId, response);
         }
 
@@ -2960,6 +3183,24 @@ namespace OpenCIFS.Server
             }
 
             signingKey = null;
+            return false;
+        }
+
+        private bool TryGetGlobalSessionSigningKey(ulong sessionId, out byte[]? signingKey, out SigningAlgorithmId algorithm)
+        {
+            IReadOnlyList<OpenCifsServerHost> hosts = _SharedState.Hosts;
+
+            for (int index = 0; index < hosts.Count; index++)
+            {
+                if (!ReferenceEquals(hosts[index], this) && hosts[index].TryGetSessionSigningKey(sessionId, out signingKey))
+                {
+                    algorithm = hosts[index].GetNegotiatedSigningAlgorithm();
+                    return true;
+                }
+            }
+
+            signingKey = null;
+            algorithm = SigningAlgorithmId.HmacSha256;
             return false;
         }
 
@@ -3234,7 +3475,16 @@ namespace OpenCIFS.Server
                     throw new OpenCifsServerStateException("The bounded SMB3 encrypted response path does not support compounded packets that mix SMB2 session identifiers.");
                 }
 
-                if (header.Command == Smb2Command.Negotiate || header.Command == Smb2Command.SessionSetup)
+                if (header.Command == Smb2Command.Negotiate)
+                {
+                    return false;
+                }
+
+                // [MS-SMB2] 3.3.4.1.4: Session.EncryptData alone does not encrypt a SESSION_SETUP response, but any
+                // response to an encrypted request (a reauthentication of an encrypting session) is encrypted.
+                if (header.Command == Smb2Command.SessionSetup &&
+                    !IsSessionResponseEncryptionRequested(candidateSessionId) &&
+                    !_RetainedResponseEncryptionKeys.ContainsKey(candidateSessionId))
                 {
                     return false;
                 }
@@ -3347,6 +3597,44 @@ namespace OpenCIFS.Server
 
             Smb2HeaderValidator.Validate(responseHeader);
             return responseHeader;
+        }
+
+        /// <summary>
+        /// CHANGE_NOTIFY inside a compounded request ([MS-SMB2] 3.3.5.2.7): the server may fail an operation in a chain
+        /// that needs asynchronous processing. As Windows servers do (3.3.5.2.7 behavior note), it fails one that is
+        /// not last with STATUS_INTERNAL_ERROR; the last one is processed like a lone request, so it completes at once
+        /// or is answered with an interim response (3.3.4.2) inside the compounded response and completes later.
+        /// </summary>
+        private Smb2CompoundPacketEntry HandleCompoundedChangeNotify(Smb2Header requestHeader, Smb2ChangeNotifyRequest request, bool isLastEntry, Smb2HeaderFlags responseFlags)
+        {
+            OpenCifsServerAsyncResponse result;
+
+            try
+            {
+                Smb2ChangeNotifyRequestValidator.Validate(request);
+            }
+            catch (ProtocolValidationException)
+            {
+                return CreateCompoundedChangeNotifyError(requestHeader, NtStatus.InvalidParameter, responseFlags);
+            }
+
+            if (!isLastEntry)
+            {
+                return CreateCompoundedChangeNotifyError(requestHeader, NtStatus.InternalError, responseFlags);
+            }
+
+            result = HandleChangeNotifyCore(requestHeader, request);
+            result.Header.Flags |= responseFlags;
+            return new Smb2CompoundPacketEntry(result.Header, result.Payload);
+        }
+
+        private Smb2CompoundPacketEntry CreateCompoundedChangeNotifyError(Smb2Header requestHeader, NtStatus status, Smb2HeaderFlags responseFlags)
+        {
+            Smb2ErrorResponse errorResponse = new Smb2ErrorResponse();
+            Smb2ErrorResponseValidator.Validate(errorResponse);
+            return new Smb2CompoundPacketEntry(
+                CreateResponseHeader(requestHeader, status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId, additionalFlags: responseFlags),
+                errorResponse.ToByteArray());
         }
 
         private OpenCifsServerAsyncResponse CreateChangeNotifyErrorResponse(Smb2Header requestHeader, NtStatus status, ulong sessionId, uint treeId)
@@ -3630,6 +3918,10 @@ namespace OpenCIFS.Server
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, queryDirectoryResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         queryDirectoryResult.Response.ToByteArray());
+                case Smb2Command.ChangeNotify:
+                    Smb2ChangeNotifyRequest unrelatedChangeNotifyRequest = Smb2ChangeNotifyRequest.ReadFrom(trimmedPayload);
+                    ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.ChangeNotify, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
+                    return HandleCompoundedChangeNotify(requestHeader, unrelatedChangeNotifyRequest, CurrentRequest.CompoundEntryIsLast, Smb2HeaderFlags.None);
                 default:
                     throw new ProtocolValidationException("The SMB2 command is not supported by the current compounded-request surface.", nameof(requestEntry));
             }
@@ -3651,6 +3943,7 @@ namespace OpenCIFS.Server
 
             for (int index = 0; index < requestPacket.Entries.Count; index++)
             {
+                context.IsLastEntry = index == requestPacket.Entries.Count - 1;
                 responseEntries.Add(await HandleRelatedCompoundRequestEntryAsync(requestPacket.Entries[index], context, index == 0, cancellationToken).ConfigureAwait(false));
             }
 
@@ -4102,8 +4395,49 @@ namespace OpenCIFS.Server
                         CreateResponseHeader(effectiveHeader, ioctlResult.Status, sessionId: effectiveHeader.SessionId, treeId: effectiveHeader.TreeId, additionalFlags: responseFlags),
                         ioctlResult.Response.ToByteArray());
                 }
+                case Smb2Command.ChangeNotify:
+                {
+                    if (!PrepareRelatedFileId(effectiveHeader, requestHeader.Command, context, out ulong persistentFileId, out ulong volatileFileId, out Smb2CompoundPacketEntry? errorEntry, responseFlags))
+                    {
+                        return errorEntry!;
+                    }
+
+                    ValidateAndAcceptRequestHeader(effectiveHeader, Smb2Command.ChangeNotify, expectedSessionId: effectiveHeader.SessionId, expectedTreeId: effectiveHeader.TreeId, allowedRequestFlags: isFirstEntry ? Smb2HeaderFlags.None : Smb2HeaderFlags.RelatedOperations);
+                    Smb2ChangeNotifyRequest changeNotifyRequest = Smb2ChangeNotifyRequest.ReadFrom(trimmedPayload);
+                    changeNotifyRequest.PersistentFileId = persistentFileId;
+                    changeNotifyRequest.VolatileFileId = volatileFileId;
+                    Smb2CompoundPacketEntry changeNotifyEntry = HandleCompoundedChangeNotify(effectiveHeader, changeNotifyRequest, context.IsLastEntry, responseFlags);
+                    context.Update(
+                        status: changeNotifyEntry.Header.Status,
+                        sessionId: effectiveHeader.SessionId,
+                        hasSessionId: effectiveHeader.SessionId != 0,
+                        treeId: effectiveHeader.TreeId,
+                        hasTreeId: effectiveHeader.TreeId != 0,
+                        persistentFileId: persistentFileId,
+                        volatileFileId: volatileFileId,
+                        hasFileId: true,
+                        previousCouldGenerateFileId: false);
+                    return changeNotifyEntry;
+                }
                 default:
-                    throw new ProtocolValidationException("Related SMB2 compound request chains are only implemented for the current synchronous tree, file, metadata, locking, and open-scoped IOCTL surface.", nameof(requestEntry));
+                {
+                    // [MS-SMB2] 3.3.5.2.7.2: every operation of the chain is handled. Commands that take no part in the
+                    // related-identifier rules (SESSION_SETUP, LOGOFF, OPLOCK_BREAK, NEGOTIATE) are handled as in an
+                    // unrelated chain, with the identifiers the chain has reached.
+                    Smb2CompoundPacketEntry otherEntry = await HandleCompoundRequestEntryAsync(new Smb2CompoundPacketEntry(effectiveHeader, requestEntry.Payload), cancellationToken).ConfigureAwait(false);
+                    otherEntry.Header.Flags |= responseFlags;
+                    context.Update(
+                        status: otherEntry.Header.Status,
+                        sessionId: otherEntry.Header.SessionId,
+                        hasSessionId: otherEntry.Header.SessionId != 0,
+                        treeId: effectiveHeader.TreeId,
+                        hasTreeId: effectiveHeader.TreeId != 0,
+                        persistentFileId: context.PersistentFileId,
+                        volatileFileId: context.VolatileFileId,
+                        hasFileId: context.HasFileId,
+                        previousCouldGenerateFileId: false);
+                    return otherEntry;
+                }
             }
         }
 
@@ -4166,6 +4500,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.Lock:
                 case Smb2Command.Ioctl:
                 case Smb2Command.QueryDirectory:
+                case Smb2Command.ChangeNotify:
                     offset = 8;
                     break;
                 case Smb2Command.Read:
@@ -4207,6 +4542,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.QueryInfo:
                 case Smb2Command.SetInfo:
                 case Smb2Command.QueryDirectory:
+                case Smb2Command.ChangeNotify:
                     return true;
                 default:
                     return false;
@@ -4272,9 +4608,11 @@ namespace OpenCIFS.Server
 
         private static byte[] CreateDefaultResponsePayload(Smb2Command command)
         {
+            // [MS-SMB2] 2.2.2: the ERROR response body is the same for every command, so a command without a typed
+            // default body (CHANGE_NOTIFY, for example) fails within a related chain with the ERROR body.
             if (!TryCreateDefaultResponsePayload(command, out byte[]? payload) || payload == null)
             {
-                throw new ProtocolValidationException("No default error payload is available for the specified SMB2 command.", nameof(command));
+                return new Smb2ErrorResponse().ToByteArray();
             }
 
             return payload;
@@ -5895,6 +6233,8 @@ namespace OpenCIFS.Server
 
             public bool Encrypted { get; set; }
 
+            public bool CompoundEntryIsLast { get; set; }
+
             /// <summary>
             /// Entries of the packet that failed header verification before dispatch ([MS-SMB2] 3.3.5.2.4), by
             /// MessageId, with the status each is failed with.
@@ -5986,6 +6326,10 @@ namespace OpenCIFS.Server
             public OpenCifsServerSessionIdentity? Identity { get; set; }
 
             public PreauthIntegrityHashAccumulator? PreauthHash { get; set; }
+
+            public ServerSessionRecord? PendingReauthentication { get; set; }
+
+            public ServerSessionRecord? ReauthenticationTarget { get; set; }
         }
 
         internal sealed class ServerOpenRecord
@@ -6017,6 +6361,10 @@ namespace OpenCIFS.Server
             public uint Mode { get; set; }
 
             public long CurrentByteOffset { get; set; }
+
+            public OpenCifsServerAppInstance? AppInstance { get; set; }
+
+            public Smb2CreateOptions CreateOptions { get; set; }
 
             public uint ShareAccess { get; set; }
 
@@ -6087,6 +6435,12 @@ namespace OpenCIFS.Server
             public bool[] LockSequenceValid { get; } = new bool[MaximumLockSequenceIndex + 1];
 
             public byte[] LockSequenceNumbers { get; } = new byte[MaximumLockSequenceIndex + 1];
+
+            /// <summary>
+            /// The detached durable record this open became, set by the detach before the open's break handler is
+            /// switched, so a break that reached the live handler meanwhile can be passed on to it.
+            /// </summary>
+            public OpenCifsServerDurableOpenRecord? DetachedRecord { get; set; }
 
             public bool SuppressAccessTimeUpdates { get; set; }
 
@@ -6224,6 +6578,8 @@ namespace OpenCIFS.Server
             public bool PreviousCouldGenerateFileId { get; private set; }
 
             public NtStatus PreviousStatus { get; private set; } = NtStatus.Success;
+
+            public bool IsLastEntry { get; set; }
 
             public void Update(NtStatus status, ulong sessionId, bool hasSessionId, uint treeId, bool hasTreeId, ulong persistentFileId, ulong volatileFileId, bool hasFileId, bool previousCouldGenerateFileId)
             {

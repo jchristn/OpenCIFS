@@ -95,7 +95,7 @@ namespace OpenCIFS.Server.Tests.Shared
                     new TestCaseDescriptor(
                         suiteId: SuiteId,
                         caseId: "EchoWithoutSessionSucceeds",
-                        displayName: "An unsigned ECHO with SessionId 0 succeeds once the connection has a session ([MS-SMB2] 3.3.5.17)",
+                        displayName: "An unsigned ECHO with SessionId 0 succeeds before and after the connection has a session ([MS-SMB2] 3.3.5.17, <406>)",
                         executeAsync: EchoWithoutSessionSucceedsAsync)
                 });
         }
@@ -413,7 +413,8 @@ namespace OpenCIFS.Server.Tests.Shared
             {
                 OpenCifsServerHost host = CreateServerHost(sharePath);
                 OpenCifsServerOperationResult<Smb2EchoResponse> before = host.HandleEcho(0, new Smb2EchoRequest());
-                TestAssertions.Equal(NtStatus.AccessDenied, before.Status, "Before the connection has a session, an ECHO with SessionId 0 is refused.");
+                // [MS-SMB2] 3.3.5.17: an empty Connection.SessionTable is a SHOULD disconnect (<406>); this server answers.
+                TestAssertions.Equal(NtStatus.Success, before.Status, "Before the connection has a session, an ECHO with SessionId 0 is answered.");
                 AuthenticateSession(host);
                 OpenCifsServerOperationResult<Smb2EchoResponse> after = host.HandleEcho(0, new Smb2EchoRequest());
                 TestAssertions.Equal(NtStatus.Success, after.Status, "Once the connection has a session, an ECHO with SessionId 0 succeeds.");

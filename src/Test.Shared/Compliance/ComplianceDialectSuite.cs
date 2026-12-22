@@ -23,13 +23,28 @@ namespace OpenCIFS.Compliance.Tests.Shared
             cases.AddRange(ComplianceDirectoryCases.Create(dialect));
             cases.AddRange(ComplianceInfoCases.Create(dialect));
             cases.AddRange(ComplianceMessageCases.Create(dialect));
+            cases.AddRange(ComplianceCancelMatchingCases.Create(dialect));
+            cases.AddRange(ComplianceSessionFixCases.Create(dialect));
+            cases.AddRange(ComplianceDotDirectoryNameCases.Create(dialect));
+            cases.AddRange(ComplianceLeaseBreakWaitCases.Create(dialect));
+            cases.AddRange(ComplianceDurableDeleteOnCloseCases.Create(dialect));
+            cases.AddRange(ComplianceDurableExpiryCases.Create(dialect));
+            cases.AddRange(ComplianceDurableLeaseBreakOnDisconnectCases.Create(dialect));
             cases.AddRange(ComplianceCachingCases.Create(dialect));
             cases.AddRange(ComplianceSecurityCases.Create(dialect));
             cases.AddRange(ComplianceDialectSpecificCases.Create(dialect));
             cases.AddRange(ComplianceEncodingCases.Create(dialect));
             cases.AddRange(ComplianceConformanceFixCases.Create(dialect));
+            cases.AddRange(ComplianceDurableReconnectCases.Create(dialect));
+            cases.AddRange(ComplianceCompoundAsyncCases.Create(dialect));
+            cases.AddRange(ComplianceAllocationSizeCases.Create(dialect));
+            cases.AddRange(ComplianceAppInstanceCases.Create(dialect));
+            cases.AddRange(ComplianceWriteThroughLockSequenceCases.Create(dialect));
+            cases.AddRange(ComplianceReauthenticationCases.Create(dialect));
+            cases.AddRange(ComplianceClientReauthenticationCases.Create(dialect));
             cases.AddRange(ComplianceClientCases.Create(dialect));
             cases.AddRange(ComplianceDockerCases.Create(dialect));
+            cases.AddRange(ComplianceDockerExpectedFailuresRuleCases.Create(dialect));
             return cases;
         }
     }

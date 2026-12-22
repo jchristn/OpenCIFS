@@ -149,7 +149,7 @@
                                     });
                                 TestAssertions.Equal(NtStatus.Success, movedChildStandardResult.Status, "Expected FILE_STANDARD_INFORMATION on the moved child file to succeed.");
                                 FileStandardInformation movedChildStandardInformation = FileStandardInformation.ReadFrom(movedChildStandardResult.Response.OutputBuffer);
-                                TestAssertions.Equal(128UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state to move with the renamed directory subtree.");
+                                TestAssertions.Equal(4096UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state, block-aligned to the 4096-byte cluster ([MS-FSA] 2.1.5.15.1), to move with the renamed directory subtree.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> movedChildClose = host.HandleClose(
                                     sessionId,

@@ -570,7 +570,7 @@ namespace OpenCIFS.Server
                     return null;
             }
 
-            FileMetadata metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle!, cancellationToken).ConfigureAwait(false));
+            FileMetadata metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle!, cancellationToken).ConfigureAwait(false), openRecord.FileSystem);
             bool deletePendingNow = await IsSharedDeletePendingAsync(openRecord, cancellationToken).ConfigureAwait(false);
             FileBasicInformation basicInformation = new FileBasicInformation
             {

@@ -53,6 +53,15 @@ The kinds of check:
 - **Declined features.** Persistent handles, directory leases, quota, security descriptors, RDMA and compression must each get the status the spec gives for a server without them.
 - **Encoding round trips.** Every structure the protocol library models is compared byte for byte with a layout built from the spec, decoded, and re-encoded.
 
+### Interpretations in the server
+
+Where a section leaves the server a choice, the per-dialect suites test the choice made:
+
+- **Asynchronous operations in a compound** ([MS-SMB2] 3.3.5.2.7, 3.3.5.2.7.2). A CHANGE_NOTIFY that is last in a chain, related or unrelated, is processed like a lone request: an interim `STATUS_PENDING` inside the compounded response, then the final response. One elsewhere in a chain fails with `STATUS_INTERNAL_ERROR` (the section lets a server fail such operations; Windows uses this status), and a related operation after it takes that status. A send that mixes related and unrelated requests, or whose first request has `SMB2_FLAGS_RELATED_OPERATIONS`, fails every request with `STATUS_INVALID_PARAMETER`. None of these drops the connection.
+- **WRITE_THROUGH** ([MS-SMB2] 3.3.5.13). On SMB 2.1 and later, `SMB2_WRITEFLAG_WRITE_THROUGH` on an open without `FILE_NO_INTERMEDIATE_BUFFERING` fails with `STATUS_INVALID_PARAMETER` (unless SMB 3.0.2 or 3.1.1 also sets `SMB2_WRITEFLAG_WRITE_UNBUFFERED`). Some clients set the flag on ordinary opens (Linux cifs for `O_SYNC` writes, for example); `OpenCifsServerOptions.AllowWriteThroughWithoutNoIntermediateBuffering` accepts those writes and flushes them.
+- **Application instances** ([MS-SMB2] 3.3.5.9.13). The maximal access of every user includes `GENERIC_READ` (the server keeps no security descriptors), so a CREATE from another client with the same AppInstanceId, path and share always closes the earlier open, attached or detached, unless the SMB 3.1.1 version check fails it with `STATUS_FILE_FORCED_CLOSED`.
+- **Lock sequence verification** ([MS-SMB2] 3.3.5.14) applies to durable opens on SMB 2.1 and later. The server offers neither resilient handles nor multichannel, so other opens are not tracked.
+
 ### Running
 
 ```

@@ -9,6 +9,7 @@ namespace OpenCIFS.Server
     public sealed partial class OpenCifsServerHost
     {
         private const uint FsctlQuerySharedVirtualDiskSupport = 0x00090300U;
+        private const uint FileNoIntermediateBuffering = 0x00000008U;
         private const uint FsctlSvhdxSyncTunnelRequest = 0x00090304U;
         private const uint FsctlSvhdxAsyncTunnelRequest = 0x00090364U;
 
@@ -247,6 +248,23 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
             }
 
+            // [MS-SMB2] 3.3.5.13: on SMB 2.1 and later, SMB2_WRITEFLAG_WRITE_THROUGH (without
+            // SMB2_WRITEFLAG_WRITE_UNBUFFERED on SMB 3.0.2 and 3.1.1) on an open whose CreateOptions lack
+            // FILE_NO_INTERMEDIATE_BUFFERING fails with STATUS_INVALID_PARAMETER.
+            bool writeThrough = (request.Flags & Smb2WriteFlags.WriteThrough) != 0 &&
+                _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value != SmbDialect.Smb2002;
+
+            if (writeThrough && !Options.AllowWriteThroughWithoutNoIntermediateBuffering)
+            {
+                bool unbuffered = (request.Flags & Smb2WriteFlags.WriteUnbuffered) != 0 && _NegotiatedDialect!.Value >= SmbDialect.Smb302;
+
+                if (!unbuffered && ((uint)openRecord.CreateOptions & FileNoIntermediateBuffering) == 0)
+                {
+                    return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
+                }
+            }
+
             if (request.DataBuffer.Length == 0)
             {
                 Smb2WriteResponse emptyWriteResponse = new Smb2WriteResponse { Count = 0 };
@@ -272,6 +290,13 @@ namespace OpenCIFS.Server
                 try
                 {
                     await openRecord.FileSystem!.WriteAsync(openRecord.CallerContext!, openRecord.Handle, (long)request.Offset, request.DataBuffer, timestampUpdates, cancellationToken).ConfigureAwait(false);
+
+                    // [MS-SMB2] 3.3.5.13: a write-through write reaches underlying storage before completion.
+                    if (writeThrough)
+                    {
+                        await openRecord.FileSystem.FlushAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false);
+                    }
+
                     storage.Succeed();
                 }
                 catch (Exception exception) when (IsStorageException(exception))
@@ -524,7 +549,7 @@ namespace OpenCIFS.Server
                 {
                     try
                     {
-                        metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false));
+                        metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false), openRecord.FileSystem);
                     }
                     catch (Exception exception) when (IsStorageException(exception))
                     {
@@ -557,7 +582,8 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 logoff request ([MS-SMB2] 3.3.5.6). Every open of the session is closed.
+        /// Handle an SMB2 logoff request ([MS-SMB2] 3.3.5.6). Durable opens are detached for a later reconnect; every
+        /// other open of the session is closed.
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
         /// <param name="request">Logoff request body.</param>
@@ -823,6 +849,22 @@ namespace OpenCIFS.Server
                     CancelPendingLockWaits(openRecord);
                 }
 
+                // [MS-SMB2] 3.3.4.7: a lease break in progress whose lease has no other connected open can no longer be
+                // acknowledged; end its wait now instead of at the acknowledgment timeout. The breaker then closes the
+                // open if the break took handle caching away.
+                OpenCifsServerLeaseRecord? breakingLease = openRecord.LeaseRecord;
+
+                if (breakingLease != null && FindLiveLeaseOpen(breakingLease) == null)
+                {
+                    lock (breakingLease)
+                    {
+                        if (breakingLease.IsBreaking)
+                        {
+                            breakingLease.BreakCompletion?.TrySetResult(false);
+                        }
+                    }
+                }
+
                 OpenCifsServerDurableOpenRecord durableOpenRecord = new OpenCifsServerDurableOpenRecord
                 {
                     PersistentFileId = openRecord.State.PersistentFileId,
@@ -851,16 +893,21 @@ namespace OpenCIFS.Server
                     GrantedOplockLevel = grantedOplockLevel,
                     LeaseRecord = openRecord.LeaseRecord,
                     IsDeletePending = openRecord.State.IsDeletePending || openRecord.DeleteOnClose,
+                    DeleteOnClose = openRecord.DeleteOnClose,
                     SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates,
                     CurrentByteOffset = openRecord.CurrentByteOffset,
+                    AppInstance = openRecord.AppInstance,
+                    ClientGuid = _NegotiatedClientGuid,
+                    CreateOptions = openRecord.CreateOptions,
                     SharedOpenId = openRecord.SharedOpenId,
                     FileKey = openRecord.FileKey
                 };
 
                 // The open stays in the store, with its share mode and locks, marked detached until it is reclaimed
                 // or its durable timeout runs out ([MS-SMB2] 3.3.7.1).
+                openRecord.DetachedRecord = durableOpenRecord;
                 RegisterDetachedOpen(durableOpenRecord);
 
                 if (openRecord.FileKey != null)
@@ -890,11 +937,23 @@ namespace OpenCIFS.Server
         {
             List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
 
-            // [MS-SMB2] 3.3.5.6: LOGOFF closes every open of the session, and a close completes the CHANGE_NOTIFY
-            // requests pending on it with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.10).
+            // [MS-SMB2] 3.3.5.6: at LOGOFF a durable open loses its session, connection and tree connect and waits
+            // for a reconnect under the durable open scavenger timer; every other open is closed (3.3.4.17), and a
+            // close completes the CHANGE_NOTIFY requests pending on it with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.10).
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken, closedByClient: true).ConfigureAwait(false);
+                ulong volatileFileId = volatileFileIds[index];
+
+                if (sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord) &&
+                    openRecord != null &&
+                    CanDetachDurableOpen(openRecord))
+                {
+                    QueueCancelledChangeNotifyResponsesForOpen(volatileFileId, closedByClient: true);
+                    await DetachDurableOpenRecordAsync(sessionRecord, volatileFileId, openRecord).ConfigureAwait(false);
+                    continue;
+                }
+
+                await CloseOpenRecordAsync(sessionRecord, volatileFileId, cancellationToken, closedByClient: true).ConfigureAwait(false);
             }
 
             foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
@@ -910,14 +969,14 @@ namespace OpenCIFS.Server
         /// Session cleanup for the synchronous authentication paths: the session's opens are dropped at once and closed
         /// through their file systems, and removed from the shared-state store, in the background.
         /// </summary>
-        private void CleanupSessionRecord(ServerSessionRecord sessionRecord)
+        private void CleanupSessionRecord(ServerSessionRecord sessionRecord, bool closeOpens = false)
         {
             List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
             List<Task> closes = new List<Task>(volatileFileIds.Count);
 
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                closes.Add(CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], CancellationToken.None));
+                closes.Add(CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], CancellationToken.None, closedByClient: closeOpens));
             }
 
             foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
@@ -942,7 +1001,7 @@ namespace OpenCIFS.Server
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                WriteDiagnostic("Background open cleanup failed: " + exception.Message);
+                WriteDiagnostic("Background open cleanup or lease break failed: " + exception.Message);
             }
         }
 
@@ -1098,7 +1157,10 @@ namespace OpenCIFS.Server
             {
                 OpenCifsServerDurableOpenRecord durableOpenRecord = expired[index];
                 UnregisterLocalOpen(durableOpenRecord.SharedOpenId);
-                bool deleteNow = await RemoveSharedOpenAsync(durableOpenRecord.SharedOpenId, durableOpenRecord.FileKey, deleteOnClose: false).ConfigureAwait(false);
+
+                // [MS-SMB2] 3.3.2.2, 3.3.6.2: when the durable open scavenger timer expires the open is closed, so a
+                // delete-on-close open deletes the file ([MS-FSA] 2.1.5.5).
+                bool deleteNow = await RemoveSharedOpenAsync(durableOpenRecord.SharedOpenId, durableOpenRecord.FileKey, durableOpenRecord.DeleteOnClose).ConfigureAwait(false);
 
                 if (durableOpenRecord.Handle == null || durableOpenRecord.CallerContext == null)
                 {

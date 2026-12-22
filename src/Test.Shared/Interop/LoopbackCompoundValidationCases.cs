@@ -197,7 +197,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                     new TestCaseDescriptor(
                         suiteId: "Interop-LoopbackCompound",
                         caseId: "ClientAndServerRejectMixedCompoundStyles",
-                        displayName: "Client and server loopback reject compounded packets that mix unrelated and related styles",
+                        displayName: "Client and server loopback fail each request of a compounded packet that mixes unrelated and related styles with STATUS_INVALID_PARAMETER ([MS-SMB2] 3.3.5.2.7)",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -221,9 +221,14 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         client.CreateEchoRequest().ToByteArray())
                                 });
 
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => server.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(requestPacket.ToByteArray())),
-                                "Expected loopback compounded coverage to reject chains that mix unrelated and related styles.");
+                            Smb2CompoundPacket mixedResponse = server.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(requestPacket.ToByteArray()));
+                            TestAssertions.Equal(3, mixedResponse.Entries.Count, "Every request of a mixed chain gets a response.");
+
+                            for (int index = 0; index < mixedResponse.Entries.Count; index++)
+                            {
+                                TestAssertions.Equal(NtStatus.InvalidParameter, mixedResponse.Entries[index].Header.Status, "[MS-SMB2] 3.3.5.2.7: each request of a send that mixes related and unrelated requests fails with STATUS_INVALID_PARAMETER.");
+                            }
+
                             return Task.CompletedTask;
                         })
             };

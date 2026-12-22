@@ -2178,7 +2178,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     shareAccess: 0x00000007U,
                                     requestedOplockLevel: Smb2OplockLevel.Batch);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, reconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response);
+                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response, reconnectRequest);
                                 TestAssertions.True(reconnectedOpen.IsDurable, "Expected the reconnected loopback open to stay durable.");
                                 TestAssertions.Equal(durableOpen.PersistentFileId, reconnectedOpen.PersistentFileId, "Expected durable reconnect to preserve the persistent file identifier.");
                                 TestAssertions.False(reconnectedOpen.VolatileFileId == durableOpen.VolatileFileId, "Expected durable reconnect to allocate a fresh volatile file identifier.");
@@ -2315,7 +2315,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.False(reconnectedOpen.VolatileFileId == durableOpen.VolatileFileId, "Expected encrypted durable reconnect to allocate a fresh volatile file identifier.");
                                 TestAssertions.True(reconnectedOpen.UsesDurableHandleV2, "Expected the encrypted SMB 3.0.2 durable reconnect to remain on durable-handle v2.");
                                 TestAssertions.Equal(durableOpen.DurableCreateGuid, reconnectedOpen.DurableCreateGuid, "Expected the encrypted SMB 3.0.2 durable reconnect to preserve the durable create GUID.");
-                                TestAssertions.Equal(300000U, reconnectedOpen.DurableTimeoutMs, "Expected the encrypted SMB 3.0.2 durable reconnect to preserve the bounded durable timeout.");
+                                TestAssertions.Equal(0U, reconnectedOpen.DurableTimeoutMs, "A DH2C reconnect response carries no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2, so a client that did not create the open learns no timeout ([MS-SMB2] 3.3.5.9.12).");
 
                                 Smb2CompoundPacket readResponsePacket = RoundTripEncryptedPacket(
                                     secondHost,
@@ -2439,7 +2439,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     requestedLeaseState: leaseState,
                                     leaseKey: leaseKey);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, reconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response);
+                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response, reconnectRequest);
                                 TestAssertions.True(reconnectedOpen.IsDurable, "Expected the reconnected loopback durable lease open to stay durable.");
                                 TestAssertions.Equal(durableOpen.PersistentFileId, reconnectedOpen.PersistentFileId, "Expected durable lease reconnect to preserve the persistent file identifier.");
                                 TestAssertions.False(reconnectedOpen.VolatileFileId == durableOpen.VolatileFileId, "Expected durable lease reconnect to allocate a fresh volatile file identifier.");
@@ -2488,7 +2488,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                     new TestCaseDescriptor(
                         suiteId: "Interop-LoopbackDurable",
                         caseId: "ClientAndServerRejectMismatchedDurableReconnectAndPreserveDetachedOpen",
-                        displayName: "Client and server loopback reject mismatched durable reconnect requests and preserve the detached open for the correct retry",
+                        displayName: "Client and server loopback reclaim a batch-oplock durable open reconnected under another name, and a second reconnect does not find it ([MS-SMB2] 3.3.5.9.7)",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -2537,7 +2537,10 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     shareAccess: 0x00000007U,
                                     requestedOplockLevel: Smb2OplockLevel.Batch);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> invalidReconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, invalidReconnectRequest);
-                                TestAssertions.Equal(NtStatus.InvalidParameter, invalidReconnectResult.Status, "Expected the loopback durable reconnect flow to reject the wrong path.");
+                                // [MS-SMB2] 3.3.5.9.7: a DHnC reconnect of an open without a lease does not check the file name, so the
+                                // open is reclaimed under "wrong.txt", and a second reconnect does not find it (Open.Session is not NULL).
+                                TestAssertions.Equal(NtStatus.Success, invalidReconnectResult.Status, "Expected the loopback durable reconnect of a batch-oplock open to reclaim it under another name ([MS-SMB2] 3.3.5.9.7).");
+                                OpenState reclaimedOpen = secondClient.ApplyCreateResult(secondTreeId, "wrong.txt", invalidReconnectResult.Status, invalidReconnectResult.Response, invalidReconnectRequest);
 
                                 Smb2CreateRequest validReconnectRequest = secondClient.CreateDurableReconnectCreateRequest(
                                     secondTreeId,
@@ -2548,18 +2551,13 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     shareAccess: 0x00000007U,
                                     requestedOplockLevel: Smb2OplockLevel.Batch);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> validReconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, validReconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", validReconnectResult.Status, validReconnectResult.Response);
-                                TestAssertions.True(reconnectedOpen.IsDurable, "Expected the detached durable open to remain reconnectable after a mismatched retry.");
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, validReconnectResult.Status, "Expected a second reconnect of the reclaimed open to fail ([MS-SMB2] 3.3.5.9.7).");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = secondHost.HandleClose(
                                     secondSessionId,
                                     secondTreeId,
-                                    secondClient.CreateCloseRequest(reconnectedOpen.PersistentFileId, reconnectedOpen.VolatileFileId));
-                                secondClient.ApplyCloseResult(
-                                    reconnectedOpen.PersistentFileId,
-                                    reconnectedOpen.VolatileFileId,
-                                    closeResult.Status,
-                                    closeResult.Response);
+                                    secondClient.CreateCloseRequest(reclaimedOpen.PersistentFileId, reclaimedOpen.VolatileFileId));
+                                TestAssertions.Equal(NtStatus.Success, closeResult.Status, "Expected the reclaimed open to close.");
                             }
                             finally
                             {
@@ -2664,7 +2662,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     requestedLeaseState: leaseState,
                                     leaseKey: leaseKey);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> validReconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, validReconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", validReconnectResult.Status, validReconnectResult.Response);
+                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", validReconnectResult.Status, validReconnectResult.Response, validReconnectRequest);
                                 TestAssertions.True(reconnectedOpen.IsDurable, "Expected the detached durable lease open to remain reconnectable after rejected retries.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = secondHost.HandleClose(
@@ -2758,7 +2756,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     shareAccess: 0x00000007U,
                                     requestedOplockLevel: Smb2OplockLevel.Batch);
                                 OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, reconnectRequest);
-                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response);
+                                OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response, reconnectRequest);
 
                                 Task<OpenCifsServerOperationResult<Smb2CreateResponse>> competingOpenTask = secondHost.HandleCreateAsync(
                                     secondSessionId,
@@ -3700,7 +3698,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                     new TestCaseDescriptor(
                         suiteId: "Interop-LoopbackCompound",
                         caseId: "ClientAndServerRejectMixedCompoundStyles",
-                        displayName: "Client and server loopback reject compounded packets that mix unrelated and related styles",
+                        displayName: "Client and server loopback fail each request of a compounded packet that mixes unrelated and related styles with STATUS_INVALID_PARAMETER ([MS-SMB2] 3.3.5.2.7)",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -3724,9 +3722,14 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         client.CreateEchoRequest().ToByteArray())
                                 });
 
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => server.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(requestPacket.ToByteArray())),
-                                "Expected loopback compounded coverage to reject chains that mix unrelated and related styles.");
+                            Smb2CompoundPacket mixedResponse = server.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(requestPacket.ToByteArray()));
+                            TestAssertions.Equal(3, mixedResponse.Entries.Count, "Every request of a mixed chain gets a response.");
+
+                            for (int index = 0; index < mixedResponse.Entries.Count; index++)
+                            {
+                                TestAssertions.Equal(NtStatus.InvalidParameter, mixedResponse.Entries[index].Header.Status, "[MS-SMB2] 3.3.5.2.7: each request of a send that mixes related and unrelated requests fails with STATUS_INVALID_PARAMETER.");
+                            }
+
                             return Task.CompletedTask;
                         })
                 });
@@ -4761,7 +4764,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(openState.PersistentFileId, openState.VolatileFileId, FileInformationClass.StandardInformation));
                                 FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, standardResult.Status, standardResult.Response));
-                                TestAssertions.Equal(64UL, standardInformation.AllocationSize, "Unexpected loopback FILE_STANDARD_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, standardInformation.AllocationSize, "Unexpected loopback FILE_STANDARD_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, standardInformation.EndOfFile, "Unexpected loopback FILE_STANDARD_INFORMATION EOF size.");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> basicQueryResult = server.HandleQueryInfo(
@@ -4803,7 +4806,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(openState.PersistentFileId, openState.VolatileFileId, FileInformationClass.NetworkOpenInformation));
                                 FileNetworkOpenInformation networkOpenInformation = FileNetworkOpenInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, networkOpenQueryResult.Status, networkOpenQueryResult.Response));
-                                TestAssertions.Equal(64UL, networkOpenInformation.AllocationSize, "Unexpected loopback FILE_NETWORK_OPEN_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, networkOpenInformation.AllocationSize, "Unexpected loopback FILE_NETWORK_OPEN_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, networkOpenInformation.EndOfFile, "Unexpected loopback FILE_NETWORK_OPEN_INFORMATION EOF size.");
                                 TestAssertions.Equal(changeTime, networkOpenInformation.ChangeTime, "Unexpected loopback FILE_NETWORK_OPEN_INFORMATION change time after the explicit ChangeTime update.");
 
@@ -4830,7 +4833,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 FileAllInformation allInformation = FileAllInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, allInformationQueryResult.Status, allInformationQueryResult.Response));
                                 TestAssertions.Equal("notes.txt", allInformation.NameInformation.FileName, "Unexpected loopback FILE_ALL_INFORMATION name payload.");
-                                TestAssertions.Equal(64UL, allInformation.StandardInformation.AllocationSize, "Unexpected loopback FILE_ALL_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, allInformation.StandardInformation.AllocationSize, "Unexpected loopback FILE_ALL_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, allInformation.StandardInformation.EndOfFile, "Unexpected loopback FILE_ALL_INFORMATION EOF size.");
                                 TestAssertions.Equal(changeTime, allInformation.BasicInformation.ChangeTime, "Unexpected loopback FILE_ALL_INFORMATION change time after the explicit ChangeTime update.");
 
@@ -5594,7 +5597,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(movedChildOpen.PersistentFileId, movedChildOpen.VolatileFileId, FileInformationClass.StandardInformation));
                                 FileStandardInformation movedChildStandardInformation = FileStandardInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(movedChildOpen.PersistentFileId, movedChildOpen.VolatileFileId, movedChildStandardResult.Status, movedChildStandardResult.Response));
-                                TestAssertions.Equal(96UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state to move with the renamed directory subtree.");
+                                TestAssertions.Equal(4096UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state, block-aligned to the 4096-byte cluster ([MS-FSA] 2.1.5.15.1), to move with the renamed directory subtree.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> movedChildCloseResult = server.HandleClose(
                                     client.SessionId!.Value,

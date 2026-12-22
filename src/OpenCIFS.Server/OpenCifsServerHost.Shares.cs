@@ -307,7 +307,7 @@ namespace OpenCIFS.Server
             return code == 0x27 || code == 0x70 || (!OperatingSystem.IsWindows() && code == 28);
         }
 
-        private static FileMetadata ToFileMetadata(OpenCifsFileInformation information)
+        private static FileMetadata ToFileMetadata(OpenCifsFileInformation information, IOpenCifsFileSystem? fileSystem)
         {
             return new FileMetadata
             {
@@ -315,12 +315,31 @@ namespace OpenCIFS.Server
                 LastAccessTime = OpenCifsServerDirectoryEntryEncoder.ToFileTime(information.LastAccessTimeUtc),
                 LastWriteTime = OpenCifsServerDirectoryEntryEncoder.ToFileTime(information.LastWriteTimeUtc),
                 ChangeTime = OpenCifsServerDirectoryEntryEncoder.ToFileTime(information.ChangeTimeUtc),
-                AllocationSize = information.IsDirectory ? 0UL : (ulong)information.AllocationSize,
+                AllocationSize = information.IsDirectory ? 0UL : BlockAlignAllocationSize(information, fileSystem),
                 EndOfFile = information.IsDirectory ? 0UL : (ulong)information.EndOfFile,
                 FileAttributes = OpenCifsServerDirectoryEntryEncoder.NormalizeAttributes(information),
                 NumberOfLinks = information.NumberOfLinks,
                 ReparseTag = information.ReparseTag
             };
+        }
+
+        /// <summary>
+        /// [MS-FSA] 2.1.5.4, 2.1.5.15.1: Open.Stream.AllocationSize is BlockAlign(size, ClusterSize) and never below the
+        /// end of file. The file system reports bytes; the server rounds them up to the file system's cluster size
+        /// (<see cref="OpenCifsFileSystemCapabilities.ClusterSize" />) so every backend reports what the spec gives.
+        /// </summary>
+        internal static ulong BlockAlignAllocationSize(OpenCifsFileInformation information, IOpenCifsFileSystem? fileSystem)
+        {
+            ulong clusterSize = fileSystem?.Capabilities.ClusterSize ?? OpenCifsFileSystemCapabilities.DefaultClusterSize;
+            ulong size = (ulong)Math.Max(information.AllocationSize, information.EndOfFile);
+
+            if (size == 0)
+            {
+                return 0;
+            }
+
+            ulong remainder = size % clusterSize;
+            return remainder == 0 ? size : size + (clusterSize - remainder);
         }
 
         private static StringComparison GetPathComparison(IOpenCifsFileSystem? fileSystem)

@@ -41,7 +41,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
         /// Start a server. The defaults are the library defaults except that signing is not required and SMB 3.x
         /// encryption is not required, so each case opts into the policy it checks.
         /// </summary>
-        internal static async Task<ComplianceServer> StartAsync(Action<OpenCifsServerOptions>? configure, CancellationToken cancellationToken)
+        internal static async Task<ComplianceServer> StartAsync(Action<OpenCifsServerOptions>? configure, CancellationToken cancellationToken, Action<OpenCifsServerInMemoryFileSystem>? configureFileSystem = null)
         {
             int port = SecurityTestSupport.AllocatePort();
             ConcurrentQueue<string> diagnostics = new ConcurrentQueue<string>();
@@ -56,7 +56,9 @@ namespace OpenCIFS.Compliance.Tests.Shared
             options.DiagnosticLogger = message => diagnostics.Enqueue(message);
             configure?.Invoke(options);
             OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
-            builder.AddInMemoryShare(ShareName);
+            OpenCifsServerInMemoryFileSystem fileSystem = new OpenCifsServerInMemoryFileSystem(false);
+            configureFileSystem?.Invoke(fileSystem);
+            builder.AddShare(ShareName, fileSystem);
             builder.AddSrvsvcShareEnumerationEndpoint();
             builder.AddAccount(new OpenCifsServerAccount(UserName, Password, UserDomain));
             CancellationTokenSource cancellation = new CancellationTokenSource();

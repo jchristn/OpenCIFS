@@ -831,7 +831,7 @@
                             TestCaseVariantCoverage.AssertBalancedVariants(All, "Server");
                             return Task.CompletedTask;
                         })
-                });
+                }.Concat(ServerDefaultsSampleCreditsCases.CreateCases()).ToList());
         }
 
         /// <summary>
@@ -3517,9 +3517,14 @@
                                         new Smb2EchoRequest().ToByteArray())
                                 });
 
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => host.HandleCompoundRequestPacket(requestPacket),
-                                "Expected the server to reject compounded packets that mix unrelated and related SMB2 operation styles.");
+                            Smb2CompoundPacket mixedResponse = host.HandleCompoundRequestPacket(requestPacket);
+                            TestAssertions.Equal(3, mixedResponse.Entries.Count, "Every request of a mixed chain gets a response.");
+
+                            for (int index = 0; index < mixedResponse.Entries.Count; index++)
+                            {
+                                TestAssertions.Equal(NtStatus.InvalidParameter, mixedResponse.Entries[index].Header.Status, "[MS-SMB2] 3.3.5.2.7: each request of a send that mixes related and unrelated requests fails with STATUS_INVALID_PARAMETER.");
+                            }
+
                             return Task.CompletedTask;
                         })
                 });
@@ -3737,7 +3742,14 @@
                                     sessionId,
                                     treeId,
                                     CreateFileCreateRequest("..\\escape.txt", Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.ObjectPathNotFound, traversalResult.Status, "Expected path traversal outside the share root to be rejected.");
+                                // [MS-FSCC] 2.1.5.1: ".." at the root of the share is equivalent to ".", so the name stays inside the share.
+                                TestAssertions.Equal(NtStatus.Success, traversalResult.Status, "Expected \"..\" at the share root to resolve to the share root.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> insideResult = host.HandleCreate(
+                                    sessionId,
+                                    treeId,
+                                    CreateFileCreateRequest("escape.txt", Smb2CreateDisposition.Open));
+                                TestAssertions.Equal(NtStatus.Success, insideResult.Status, "Expected the file to be created at the share root.");
+                                TestAssertions.False(File.Exists(Path.Combine(Path.GetDirectoryName(sharePath)!, "escape.txt")), "Expected nothing to be created outside the share.");
 
                                 OpenCifsServerOperationResult<Smb2FlushResponse> staleHandleResult = host.HandleFlush(
                                     sessionId,
@@ -4842,7 +4854,7 @@
                                     });
                                 TestAssertions.Equal(NtStatus.Success, standardResult.Status, "Expected FILE_STANDARD_INFORMATION query to succeed.");
                                 FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(standardResult.Response.OutputBuffer);
-                                TestAssertions.Equal(64UL, standardInformation.AllocationSize, "Unexpected FILE_STANDARD_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, standardInformation.AllocationSize, "Unexpected FILE_STANDARD_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, standardInformation.EndOfFile, "Unexpected FILE_STANDARD_INFORMATION EOF size.");
                                 TestAssertions.False(standardInformation.DeletePending, "The open should not be delete-pending before FILE_DISPOSITION_INFORMATION runs.");
 
@@ -4913,7 +4925,7 @@
                                     });
                                 TestAssertions.Equal(NtStatus.Success, networkOpenResult.Status, "Expected FILE_NETWORK_OPEN_INFORMATION query to succeed.");
                                 FileNetworkOpenInformation networkOpenInformation = FileNetworkOpenInformation.ReadFrom(networkOpenResult.Response.OutputBuffer);
-                                TestAssertions.Equal(64UL, networkOpenInformation.AllocationSize, "Unexpected FILE_NETWORK_OPEN_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, networkOpenInformation.AllocationSize, "Unexpected FILE_NETWORK_OPEN_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, networkOpenInformation.EndOfFile, "Unexpected FILE_NETWORK_OPEN_INFORMATION EOF size.");
                                 TestAssertions.True((networkOpenInformation.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0, "Expected FILE_NETWORK_OPEN_INFORMATION attributes to include Hidden.");
                                 TestAssertions.Equal(changeTime, networkOpenInformation.ChangeTime, "Expected FILE_NETWORK_OPEN_INFORMATION change time to reflect the explicit ChangeTime update.");
@@ -4949,7 +4961,7 @@
                                 TestAssertions.Equal(NtStatus.Success, allInformationResult.Status, "Expected FILE_ALL_INFORMATION query to succeed.");
                                 FileAllInformation allInformation = FileAllInformation.ReadFrom(allInformationResult.Response.OutputBuffer);
                                 TestAssertions.Equal("alpha.txt", allInformation.NameInformation.FileName, "Unexpected FILE_ALL_INFORMATION name payload.");
-                                TestAssertions.Equal(64UL, allInformation.StandardInformation.AllocationSize, "Unexpected FILE_ALL_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, allInformation.StandardInformation.AllocationSize, "Unexpected FILE_ALL_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, allInformation.StandardInformation.EndOfFile, "Unexpected FILE_ALL_INFORMATION EOF size.");
                                 TestAssertions.Equal(changeTime, allInformation.BasicInformation.ChangeTime, "Expected FILE_ALL_INFORMATION change time to reflect the explicit ChangeTime update.");
 
@@ -5159,7 +5171,7 @@
                                     });
                                 TestAssertions.Equal(NtStatus.Success, suppressedStandardResult.Status, "Expected FILE_STANDARD_INFORMATION query after disabled timestamp updates to succeed.");
                                 FileStandardInformation suppressedStandardInformation = FileStandardInformation.ReadFrom(suppressedStandardResult.Response.OutputBuffer);
-                                TestAssertions.Equal(96UL, suppressedStandardInformation.AllocationSize, "Expected allocation updates to remain visible while timestamps are pinned.");
+                                TestAssertions.Equal(4096UL, suppressedStandardInformation.AllocationSize, "Expected allocation updates, block-aligned to the 4096-byte cluster ([MS-FSA] 2.1.5.15.1), to remain visible while timestamps are pinned.");
                                 TestAssertions.Equal(16UL, suppressedStandardInformation.EndOfFile, "Expected EOF updates to remain visible while timestamps are pinned.");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> suppressedBasicQueryResult = host.HandleQueryInfo(
@@ -5879,7 +5891,7 @@
                                     });
                                 TestAssertions.Equal(NtStatus.Success, movedChildStandardResult.Status, "Expected FILE_STANDARD_INFORMATION on the moved child file to succeed.");
                                 FileStandardInformation movedChildStandardInformation = FileStandardInformation.ReadFrom(movedChildStandardResult.Response.OutputBuffer);
-                                TestAssertions.Equal(128UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state to move with the renamed directory subtree.");
+                                TestAssertions.Equal(4096UL, movedChildStandardInformation.AllocationSize, "Expected declared allocation state, block-aligned to the 4096-byte cluster ([MS-FSA] 2.1.5.15.1), to move with the renamed directory subtree.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> movedChildClose = host.HandleClose(
                                     sessionId,
@@ -7513,9 +7525,8 @@
                                     "Expected durable lease reconnect to allocate a new volatile file identifier.");
                                 TestAssertions.Equal(Smb2OplockLevel.Lease, reconnectResult.Response.OplockLevel, "Expected durable lease reconnect to preserve the lease-backed oplock level.");
                                 Smb2CreateContext[] reconnectCreateContexts = Smb2CreateContextCodec.Decode(reconnectResult.Response.CreateContexts);
-                                TestAssertions.Equal(2, reconnectCreateContexts.Length, "Expected the durable lease reconnect response to return both durable and lease contexts.");
-                                TestAssertions.True(Smb2DurableHandleResponseContext.IsMatch(reconnectCreateContexts[0]), "Expected the reconnect response to retain durable reconnect state.");
-                                Smb2CreateResponseLeaseContext reconnectLeaseResponse = Smb2CreateResponseLeaseContext.ReadFrom(reconnectCreateContexts[1]);
+                                TestAssertions.Equal(1, reconnectCreateContexts.Length, "Expected the durable lease reconnect response to return the lease context only (SMB2_CREATE_DURABLE_HANDLE_RESPONSE is a MAY, [MS-SMB2] 3.3.5.9.7 step 15).");
+                                Smb2CreateResponseLeaseContext reconnectLeaseResponse = Smb2CreateResponseLeaseContext.ReadFrom(reconnectCreateContexts[0]);
                                 TestAssertions.SequenceEqual(leaseKey, reconnectLeaseResponse.LeaseKey, "Expected the reconnect lease response to preserve the original lease key.");
                                 TestAssertions.Equal(leaseState, reconnectLeaseResponse.LeaseState, "Expected the reconnect lease response to preserve the granted lease state.");
 
@@ -7625,11 +7636,7 @@
                                 TestAssertions.Equal(firstOpen.Response.PersistentFileId, reconnectResult.Response.PersistentFileId, "Expected SMB 3.0.2 durable-handle v2 reconnect to preserve the persistent file identifier.");
                                 TestAssertions.False(reconnectResult.Response.VolatileFileId == firstOpen.Response.VolatileFileId, "Expected SMB 3.0.2 durable-handle v2 reconnect to allocate a new volatile file identifier.");
                                 Smb2CreateContext[] reconnectCreateContexts = Smb2CreateContextCodec.Decode(reconnectResult.Response.CreateContexts);
-                                TestAssertions.Equal(1, reconnectCreateContexts.Length, "Expected the SMB 3.0.2 durable-handle v2 reconnect to return a single durable response context.");
-                                TestAssertions.True(Smb2DurableHandleResponseV2Context.IsMatch(reconnectCreateContexts[0]), "Expected the SMB 3.0.2 durable-handle v2 reconnect response to retain a durable-handle v2 response context.");
-                                Smb2DurableHandleResponseV2Context reconnectDurableResponse = Smb2DurableHandleResponseV2Context.ReadFrom(reconnectCreateContexts[0]);
-                                TestAssertions.Equal(300000U, reconnectDurableResponse.Timeout, "Expected SMB 3.0.2 durable-handle v2 reconnect to preserve the bounded durable timeout.");
-                                TestAssertions.Equal(Smb2DurableHandleFlags.None, reconnectDurableResponse.Flags, "Expected SMB 3.0.2 durable-handle v2 reconnect to stay non-persistent.");
+                                TestAssertions.Equal(0, reconnectCreateContexts.Length, "Expected the SMB 3.0.2 durable-handle v2 reconnect response to carry no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2 ([MS-SMB2] 3.3.5.9.12 \"Response Construction\").");
                             }
                             finally
                             {
@@ -7690,7 +7697,7 @@
                     new TestCaseDescriptor(
                         suiteId: "Server-Durable",
                         caseId: "ServerRejectsMismatchedDurableReconnectAndKeepsTheDetachedOpenAvailable",
-                        displayName: "Server rejects mismatched durable reconnect paths and keeps the detached open available for the correct reconnect",
+                        displayName: "Server reclaims a batch-oplock durable open reconnected under another name, and a second reconnect does not find it ([MS-SMB2] 3.3.5.9.7)",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -7725,7 +7732,7 @@
                                         "wrong.txt",
                                         firstOpen.Response.PersistentFileId,
                                         firstOpen.Response.VolatileFileId));
-                                TestAssertions.Equal(NtStatus.InvalidParameter, invalidReconnectResult.Status, "Expected reconnects with the wrong path to be rejected.");
+                                TestAssertions.Equal(NtStatus.Success, invalidReconnectResult.Status, "[MS-SMB2] 3.3.5.9.7 compares the file name only for a leased open, so a batch-oplock open is reclaimed under another name.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> validReconnectResult = secondHost.HandleCreate(
                                     secondSessionId,
@@ -7734,7 +7741,7 @@
                                         "shared.txt",
                                         firstOpen.Response.PersistentFileId,
                                         firstOpen.Response.VolatileFileId));
-                                TestAssertions.Equal(NtStatus.Success, validReconnectResult.Status, "Expected the detached durable open to remain reconnectable after a rejected mismatched reconnect.");
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, validReconnectResult.Status, "[MS-SMB2] 3.3.5.9.7 step 6: the open was reclaimed (Open.Session is not NULL), so a second reconnect does not find it.");
                                 TestAssertions.Equal(
                                     NtStatus.Success,
                                     secondHost.HandleClose(
@@ -7742,8 +7749,8 @@
                                         secondTreeId,
                                         new Smb2CloseRequest
                                         {
-                                            PersistentFileId = validReconnectResult.Response.PersistentFileId,
-                                            VolatileFileId = validReconnectResult.Response.VolatileFileId
+                                            PersistentFileId = invalidReconnectResult.Response.PersistentFileId,
+                                            VolatileFileId = invalidReconnectResult.Response.VolatileFileId
                                         }).Status,
                                     "Expected the successfully reconnected durable open to close cleanly.");
                             }

@@ -15,6 +15,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             List<TestCaseDescriptor> cases = new List<TestCaseDescriptor>();
             ComplianceClientCaseSet.AddWireCases(cases, dialect);
             ComplianceClientCaseSet.AddResponseCases(cases, dialect);
+            ComplianceClientDispatchCaseSet.AddCases(cases, dialect);
             ComplianceClientCaseSet.AddEndToEndCases(cases, dialect);
             ComplianceClientCaseSet.AddSambaCases(cases, dialect);
             return cases;

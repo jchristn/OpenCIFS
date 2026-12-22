@@ -152,6 +152,12 @@ namespace OpenCIFS.Client
         public Smb2LeaseState LeaseState { get; private set; }
 
         /// <summary>
+        /// File.LeaseEpoch of the lease backing this open on SMB 3.x ([MS-SMB2] 3.2.5.7.5, 3.2.5.19.2): sent as the Epoch
+        /// of SMB2_CREATE_REQUEST_LEASE_V2 when the open is reestablished (3.2.4.4). Always 0 below SMB 3.0 or without a lease.
+        /// </summary>
+        public ushort LeaseEpoch { get; private set; }
+
+        /// <summary>
         /// Whether the server granted this open durable reconnect state.
         /// </summary>
         public bool IsDurable { get; private set; }
@@ -224,6 +230,11 @@ namespace OpenCIFS.Client
         internal void SetLeaseState(Smb2LeaseState leaseState)
         {
             LeaseState = leaseState;
+        }
+
+        internal void SetLeaseEpoch(ushort leaseEpoch)
+        {
+            LeaseEpoch = leaseEpoch;
         }
 
         internal void UpdatePath(string path)

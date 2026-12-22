@@ -178,7 +178,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(openState.PersistentFileId, openState.VolatileFileId, FileInformationClass.StandardInformation));
                                 FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, standardResult.Status, standardResult.Response));
-                                TestAssertions.Equal(64UL, standardInformation.AllocationSize, "Unexpected loopback FILE_STANDARD_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, standardInformation.AllocationSize, "Unexpected loopback FILE_STANDARD_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, standardInformation.EndOfFile, "Unexpected loopback FILE_STANDARD_INFORMATION EOF size.");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> basicQueryResult = server.HandleQueryInfo(
@@ -220,7 +220,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(openState.PersistentFileId, openState.VolatileFileId, FileInformationClass.NetworkOpenInformation));
                                 FileNetworkOpenInformation networkOpenInformation = FileNetworkOpenInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, networkOpenQueryResult.Status, networkOpenQueryResult.Response));
-                                TestAssertions.Equal(64UL, networkOpenInformation.AllocationSize, "Unexpected loopback FILE_NETWORK_OPEN_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, networkOpenInformation.AllocationSize, "Unexpected loopback FILE_NETWORK_OPEN_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, networkOpenInformation.EndOfFile, "Unexpected loopback FILE_NETWORK_OPEN_INFORMATION EOF size.");
                                 TestAssertions.Equal(changeTime, networkOpenInformation.ChangeTime, "Unexpected loopback FILE_NETWORK_OPEN_INFORMATION change time after the explicit ChangeTime update.");
 
@@ -247,7 +247,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 FileAllInformation allInformation = FileAllInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, allInformationQueryResult.Status, allInformationQueryResult.Response));
                                 TestAssertions.Equal("notes.txt", allInformation.NameInformation.FileName, "Unexpected loopback FILE_ALL_INFORMATION name payload.");
-                                TestAssertions.Equal(64UL, allInformation.StandardInformation.AllocationSize, "Unexpected loopback FILE_ALL_INFORMATION allocation size.");
+                                TestAssertions.Equal(4096UL, allInformation.StandardInformation.AllocationSize, "Unexpected loopback FILE_ALL_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
                                 TestAssertions.Equal(12UL, allInformation.StandardInformation.EndOfFile, "Unexpected loopback FILE_ALL_INFORMATION EOF size.");
                                 TestAssertions.Equal(changeTime, allInformation.BasicInformation.ChangeTime, "Unexpected loopback FILE_ALL_INFORMATION change time after the explicit ChangeTime update.");
 

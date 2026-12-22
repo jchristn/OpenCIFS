@@ -120,10 +120,8 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolValidationException("The SMB2 durable-handle reconnect v2 context contains unsupported flags.", nameof(context));
             }
 
-            if (context.CreateGuid == Guid.Empty)
-            {
-                throw new ProtocolValidationException("The SMB2 durable-handle reconnect v2 context requires a non-empty create GUID.", nameof(context));
-            }
+            // [MS-SMB2] 2.2.13.2.12 places no constraint on CreateGuid; a reconnect whose CreateGuid matches no open
+            // fails with STATUS_OBJECT_NAME_NOT_FOUND (3.3.5.9.12), so a zero CreateGuid is not a parse error.
         }
     }
 }

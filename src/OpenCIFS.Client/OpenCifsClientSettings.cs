@@ -20,6 +20,7 @@ namespace OpenCIFS.Client
         /// <param name="connectTimeoutMs">Connection timeout in milliseconds.</param>
         /// <param name="dfsSiteName">Optional DFS site name for bounded DFS referral requests.</param>
         /// <param name="dfsReferralCacheCapacity">Maximum DFS referral entries retained in the bounded cache.</param>
+        /// <param name="disconnectTimeoutMs">Upper bound on the graceful TREE_DISCONNECT and LOGOFF exchange in milliseconds (default <c>5000</c>, clamped to 100 through 300000).</param>
         public OpenCifsClientSettings(
             string serverName,
             int serverPort = 445,
@@ -29,7 +30,8 @@ namespace OpenCIFS.Client
             bool preferEncryption = true,
             int connectTimeoutMs = 30000,
             string? dfsSiteName = null,
-            int dfsReferralCacheCapacity = 128)
+            int dfsReferralCacheCapacity = 128,
+            int disconnectTimeoutMs = 5000)
         {
             if (string.IsNullOrWhiteSpace(serverName))
             {
@@ -50,6 +52,7 @@ namespace OpenCIFS.Client
             ConnectTimeoutMs = Math.Clamp(connectTimeoutMs, 1000, 300000);
             DfsSiteName = dfsSiteName ?? string.Empty;
             DfsReferralCacheCapacity = Math.Clamp(dfsReferralCacheCapacity, 1, 65535);
+            DisconnectTimeoutMs = Math.Clamp(disconnectTimeoutMs, 100, 300000);
         }
 
         /// <summary>
@@ -97,6 +100,12 @@ namespace OpenCIFS.Client
         /// </summary>
         public int DfsReferralCacheCapacity { get; }
 
+        /// <summary>
+        /// Upper bound on the graceful TREE_DISCONNECT and LOGOFF exchange in milliseconds
+        /// (see <see cref="OpenCifsClientOptions.DisconnectTimeoutMs"/>).
+        /// </summary>
+        public int DisconnectTimeoutMs { get; }
+
         internal OpenCifsClientOptions ToOptions()
         {
             return new OpenCifsClientOptions
@@ -109,7 +118,8 @@ namespace OpenCIFS.Client
                 PreferEncryption = PreferEncryption,
                 ConnectTimeoutMs = ConnectTimeoutMs,
                 DfsSiteName = DfsSiteName,
-                DfsReferralCacheCapacity = DfsReferralCacheCapacity
+                DfsReferralCacheCapacity = DfsReferralCacheCapacity,
+                DisconnectTimeoutMs = DisconnectTimeoutMs
             };
         }
     }

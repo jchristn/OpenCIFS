@@ -1,6 +1,7 @@
 namespace OpenCIFS.Server
 {
     using System;
+    using System.Collections.Generic;
     using System.Text;
 
     /// <summary>
@@ -71,7 +72,8 @@ namespace OpenCIFS.Server
 
         /// <summary>
         /// Normalize an SMB path from a CREATE or rename request to the share-relative form. Accepts either separator,
-        /// trims leading and trailing separators, and validates each component per [MS-FSCC] 2.1.5.
+        /// trims leading and trailing separators, resolves "." and ".." components ([MS-FSCC] 2.1.5.1), and validates
+        /// each component per [MS-FSCC] 2.1.5.
         /// </summary>
         /// <param name="path">Path as sent by the client.</param>
         /// <param name="maximumComponentLength">Maximum component length declared by the file system.</param>
@@ -90,7 +92,7 @@ namespace OpenCIFS.Server
             }
 
             string[] components = trimmed.Split(Separator);
-            StringBuilder builder = new StringBuilder(trimmed.Length);
+            List<string> resolved = new List<string>(components.Length);
 
             for (int index = 0; index < components.Length; index++)
             {
@@ -103,12 +105,22 @@ namespace OpenCIFS.Server
                     return false;
                 }
 
-                if (string.Equals(component, ".", StringComparison.Ordinal) || string.Equals(component, "..", StringComparison.Ordinal))
+                // [MS-FSCC] 2.1.5.1: "." is the current directory and ".." its parent; ".." at the root of the share is
+                // equivalent to ".", so a path never resolves outside the share. [MS-SMB2] 3.3.5.9 fails a name only
+                // when it cannot be resolved this way.
+                if (string.Equals(component, ".", StringComparison.Ordinal))
                 {
-                    // Relative components are not resolved by an SMB server; [MS-SMB2] 3.3.5.9 lets the server fail them
-                    // with STATUS_INVALID_PARAMETER when they cannot be resolved inside the share.
-                    status = OpenCIFS.Protocol.NtStatus.ObjectPathNotFound;
-                    return false;
+                    continue;
+                }
+
+                if (string.Equals(component, "..", StringComparison.Ordinal))
+                {
+                    if (resolved.Count != 0)
+                    {
+                        resolved.RemoveAt(resolved.Count - 1);
+                    }
+
+                    continue;
                 }
 
                 if (component.Length > maximumComponentLength)
@@ -123,12 +135,19 @@ namespace OpenCIFS.Server
                     return false;
                 }
 
+                resolved.Add(component);
+            }
+
+            StringBuilder builder = new StringBuilder(trimmed.Length);
+
+            for (int index = 0; index < resolved.Count; index++)
+            {
                 if (index != 0)
                 {
                     builder.Append(Separator);
                 }
 
-                builder.Append(component);
+                builder.Append(resolved[index]);
             }
 
             normalizedPath = builder.ToString();

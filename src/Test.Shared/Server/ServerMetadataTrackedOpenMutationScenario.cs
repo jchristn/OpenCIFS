@@ -134,7 +134,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 CreateQueryInfoRequest(createResponse, Smb2InfoType.File, FileInformationClass.StandardInformation));
             TestAssertions.Equal(NtStatus.Success, standardResult.Status, "Expected FILE_STANDARD_INFORMATION query to succeed.");
             FileStandardInformation standardInformation = FileStandardInformation.ReadFrom(standardResult.Response.OutputBuffer);
-            TestAssertions.Equal(64UL, standardInformation.AllocationSize, "Unexpected FILE_STANDARD_INFORMATION allocation size.");
+            TestAssertions.Equal(4096UL, standardInformation.AllocationSize, "Unexpected FILE_STANDARD_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
             TestAssertions.Equal(12UL, standardInformation.EndOfFile, "Unexpected FILE_STANDARD_INFORMATION EOF size.");
             TestAssertions.False(standardInformation.DeletePending, "The open should not be delete-pending before FILE_DISPOSITION_INFORMATION runs.");
 
@@ -176,7 +176,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 CreateQueryInfoRequest(createResponse, Smb2InfoType.File, FileInformationClass.NetworkOpenInformation));
             TestAssertions.Equal(NtStatus.Success, networkOpenResult.Status, "Expected FILE_NETWORK_OPEN_INFORMATION query to succeed.");
             FileNetworkOpenInformation networkOpenInformation = FileNetworkOpenInformation.ReadFrom(networkOpenResult.Response.OutputBuffer);
-            TestAssertions.Equal(64UL, networkOpenInformation.AllocationSize, "Unexpected FILE_NETWORK_OPEN_INFORMATION allocation size.");
+            TestAssertions.Equal(4096UL, networkOpenInformation.AllocationSize, "Unexpected FILE_NETWORK_OPEN_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
             TestAssertions.Equal(12UL, networkOpenInformation.EndOfFile, "Unexpected FILE_NETWORK_OPEN_INFORMATION EOF size.");
             TestAssertions.True((networkOpenInformation.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0, "Expected FILE_NETWORK_OPEN_INFORMATION attributes to include Hidden.");
             TestAssertions.Equal(changeTime, networkOpenInformation.ChangeTime, "Expected FILE_NETWORK_OPEN_INFORMATION change time to reflect the explicit ChangeTime update.");
@@ -196,7 +196,7 @@ namespace OpenCIFS.Server.Tests.Shared
             TestAssertions.Equal(NtStatus.Success, allInformationResult.Status, "Expected FILE_ALL_INFORMATION query to succeed.");
             FileAllInformation allInformation = FileAllInformation.ReadFrom(allInformationResult.Response.OutputBuffer);
             TestAssertions.Equal("alpha.txt", allInformation.NameInformation.FileName, "Unexpected FILE_ALL_INFORMATION name payload.");
-            TestAssertions.Equal(64UL, allInformation.StandardInformation.AllocationSize, "Unexpected FILE_ALL_INFORMATION allocation size.");
+            TestAssertions.Equal(4096UL, allInformation.StandardInformation.AllocationSize, "Unexpected FILE_ALL_INFORMATION allocation size: BlockAlign(64, 4096) ([MS-FSA] 2.1.5.15.1).");
             TestAssertions.Equal(12UL, allInformation.StandardInformation.EndOfFile, "Unexpected FILE_ALL_INFORMATION EOF size.");
             TestAssertions.Equal(changeTime, allInformation.BasicInformation.ChangeTime, "Expected FILE_ALL_INFORMATION change time to reflect the explicit ChangeTime update.");
         }
@@ -326,7 +326,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 CreateQueryInfoRequest(createResponse, Smb2InfoType.File, FileInformationClass.StandardInformation));
             TestAssertions.Equal(NtStatus.Success, suppressedStandardResult.Status, "Expected FILE_STANDARD_INFORMATION query after disabled timestamp updates to succeed.");
             FileStandardInformation suppressedStandardInformation = FileStandardInformation.ReadFrom(suppressedStandardResult.Response.OutputBuffer);
-            TestAssertions.Equal(96UL, suppressedStandardInformation.AllocationSize, "Expected allocation updates to remain visible while timestamps are pinned.");
+            TestAssertions.Equal(4096UL, suppressedStandardInformation.AllocationSize, "Expected allocation updates, block-aligned to the 4096-byte cluster ([MS-FSA] 2.1.5.15.1), to remain visible while timestamps are pinned.");
             TestAssertions.Equal(16UL, suppressedStandardInformation.EndOfFile, "Expected EOF updates to remain visible while timestamps are pinned.");
 
             OpenCifsServerOperationResult<Smb2QueryInfoResponse> suppressedBasicQueryResult = host.HandleQueryInfo(

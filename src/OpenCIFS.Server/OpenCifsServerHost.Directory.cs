@@ -221,7 +221,7 @@ namespace OpenCIFS.Server
                     status = NtStatus.BufferOverflow;
                 }
 
-                OpenCifsServerDirectoryEntryEncoder.Write(buffer, entryOffset, request.FileInfoClass, entry.Name, entry.Information, nameBytesToCopy);
+                OpenCifsServerDirectoryEntryEncoder.Write(buffer, entryOffset, request.FileInfoClass, entry.Name, entry.Information, nameBytesToCopy, BlockAlignAllocationSize(entry.Information, openRecord.FileSystem));
 
                 if (lastEntryOffset >= 0)
                 {

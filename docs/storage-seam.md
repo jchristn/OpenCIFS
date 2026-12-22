@@ -42,6 +42,11 @@ The server, not the file system:
 - keeps delete-pending state and deletes on the last close ([MS-FSA] 2.1.5.4);
 - evaluates directory search patterns ([MS-FSA] 2.1.4.4) and pages QUERY_DIRECTORY results;
 - applies the FILE_BASIC_INFORMATION timestamp special values ([MS-FSCC] 2.4.7);
+- reports AllocationSize as `BlockAlign(max(AllocationSize, EndOfFile), ClusterSize)` wherever it appears (the
+  CREATE response, QUERY_INFO, QUERY_DIRECTORY, FileStreamInformation and the CLOSE post-query; [MS-FSA] 2.1.5.4,
+  2.1.5.15.1), so a file system can report the bytes it actually holds. The cluster size is
+  `OpenCifsFileSystemCapabilities.ClusterSize` (default 4096); a file system whose `GetVolumeInformationAsync`
+  reports another `BytesPerSector` times `SectorsPerAllocationUnit` should set it to that value;
 - publishes change notifications.
 
 The file system resolves names, applies the create disposition, stores data and metadata, renames, deletes and

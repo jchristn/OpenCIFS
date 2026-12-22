@@ -41,14 +41,17 @@ namespace OpenCIFS.Compliance.Tests.Shared
             entries.Add(Entry("CLIENT.RESPONSE.PENDING", "An interim STATUS_PENDING response makes the request async; the final response completes it and both grants count", "3.2.5.1.4, 3.2.5.1.5", ComplianceCatalog.AllDialects));
             entries.Add(Entry("CLIENT.RESPONSE.ZERO_CREDITS", "Responses that grant 0 credits are accepted and the client keeps using the credits it holds", "3.2.5.1.4", ComplianceCatalog.AllDialects));
             entries.Add(Entry("CLIENT.RESPONSE.ERROR_BODY", "An error response with the StructureSize 9 ERROR body returns its status to the application and leaves the session usable", "2.2.2, 3.2.5.1", ComplianceCatalog.AllDialects));
-            entries.Add(new ComplianceCatalogEntry(
-                "CLIENT.RESPONSE.SESSION_EXPIRED",
-                ComplianceArea.Client,
-                "STATUS_NETWORK_SESSION_EXPIRED makes the client reauthenticate the session and retry",
-                "3.2.5.1.6",
-                ComplianceCatalog.AllDialects,
-                ComplianceSupport.NotImplemented,
-                "OpenCIFS.Client has no session reauthentication; the request fails with the status."));
+            entries.Add(Entry("CLIENT.RESPONSE.SESSION_EXPIRED", "STATUS_NETWORK_SESSION_EXPIRED makes the client reauthenticate the session and retry", "3.2.5.1.6", ComplianceCatalog.AllDialects));
+
+            // Response dispatch, lease epochs and the end of a session (a scripted server).
+            entries.Add(Entry("CLIENT.DISPATCH.BREAK_DEFERRED", "An OPLOCK_BREAK notification that arrives while a request is in flight, or while an abandoned response is drained, is kept for the break waiter and never taken for a response", "3.2.5.1.2, 3.2.5.19", ComplianceCatalog.AllDialects));
+            entries.Add(Entry("CLIENT.DISPATCH.BREAK_ROUTING", "Pending oplock and lease break notifications each reach the waiter for their kind, whichever arrived first", "3.2.5.19.1, 3.2.5.19.2", ComplianceCatalog.Smb21AndLater));
+            entries.Add(Entry("CLIENT.DISPATCH.DISCARD_UNMATCHED", "A MessageId 0xFFFFFFFFFFFFFFFF message that is not an OPLOCK_BREAK, and a response to no outstanding request, are discarded", "3.2.5.1.2", ComplianceCatalog.AllDialects));
+            entries.Add(Entry("CLIENT.DISPATCH.COMPOUND_PENDING", "A compound member answered with an interim STATUS_PENDING stays pending until its final asynchronous response", "3.2.5.1.5", ComplianceCatalog.AllDialects));
+            entries.Add(Entry("CLIENT.LEASE.EPOCH_CREATE", "File.LeaseEpoch takes the Epoch of SMB2_CREATE_RESPONSE_LEASE_V2 when it advances; the same or an older epoch changes nothing", "3.2.4.3.8, 3.2.5.7.5", ComplianceCatalog.Smb3x));
+            entries.Add(Entry("CLIENT.LEASE.EPOCH_BREAK", "A Lease Break Notification is applied when NewEpoch advances File.LeaseEpoch and ignored (not acknowledged) when stale; a skipped epoch with the same state means purge", "2.2.23.2, 3.2.5.19.2", ComplianceCatalog.Smb3x));
+            entries.Add(Entry("CLIENT.LEASE.EPOCH_RECONNECT", "Reestablishing a leased durable open sends LeaseState = File.LeaseState and Epoch = File.LeaseEpoch", "2.2.13.2.10, 3.2.4.4", ComplianceCatalog.Smb3x));
+            entries.Add(Entry("CLIENT.LOGOFF.BOUNDED", "DisposeAsync and DisconnectAsync end the session in bounded time (DisconnectTimeoutMs, cancellation) when TREE_DISCONNECT or LOGOFF is not answered or the server is gone", "3.2.4.22, 3.2.4.23, 3.2.6.1", ComplianceCatalog.AllDialects));
 
             // End to end, per dialect, against the in-process server and Samba in Docker.
             entries.Add(Entry("CLIENT.E2E.SIGNING_REQUIRED", "Against a signing-required server: negotiate the pinned dialect, session, tree, file I/O, info, directory, rename, delete, lock, compounds, notify, echo", "3.2.4, 3.2.5", ComplianceCatalog.AllDialects));

@@ -117,6 +117,52 @@ tree-connect callback (`OpenCifsServerTreeConnectContext.Identity`), and it is a
 `OpenCifsServerHost.TryGetSessionIdentity`. If the authenticated-session callback returns a status, the session setup
 fails with that status and no session is kept.
 
+## Session reauthentication
+
+### Server ([MS-SMB2] 3.3.5.5, 3.3.5.5.2, 3.3.5.5.3)
+
+A SESSION_SETUP whose SessionId names a Valid session of the connection reauthenticates that session (3.3.5.5 step 6,
+a SHOULD that Windows follows). The server has no session expiry, so Session.State Expired (step 5) never occurs.
+
+- A leg with an initial GSS token (an SPNEGO NegTokenInit, or a raw NTLM NEGOTIATE_MESSAGE) starts a new exchange on
+  the existing SessionId; any other leg continues it. Every `STATUS_MORE_PROCESSING_REQUIRED` response carries the same
+  SessionId.
+- The session stays Valid while the exchange runs: 3.3.5.5.2 moves only an Expired session to InProgress, so the
+  session's other requests (READ, CREATE, ECHO, and so on) are processed as usual.
+- On success the session keeps `Session.SessionKey` (3.3.5.5.2: "the existing Session.SessionKey will be retained";
+  3.3.5.5.3 step 6 sets it only if it is NULL) and its signing, application, encryption and decryption keys (steps 7,
+  8 and 11 apply only when "the request is not for session reauthentication"). Its opens and tree connects stay usable.
+- The final response is signed with the existing signing key (step 12). On a signed session the intermediate
+  responses are signed too, since their requests were (3.3.4.1.1). On an encrypting session the legs arrive encrypted
+  and every response is encrypted with the existing key (3.3.4.1.4: "any response to a client request for which
+  Request.IsEncrypted is TRUE").
+- On SMB 3.1.1 the session preauthentication hash is not touched: 3.3.5.5.3 hashes the legs only when "this is not a
+  session reauthentication request", and no key is derived from it again.
+- The security context is kept. 3.3.5.5.3 step 3: "If Session.SecurityContext is not NULL ... no changes are
+  necessary", and `Session.UserName` comes from that context. A reauthentication with another user's valid credentials
+  therefore succeeds, and the session still acts as the user that established it (the tree-connect callback's
+  `Identity` and the caller context are unchanged). The spec has no rule that refuses it for a Valid session; the
+  `src_name` check that fails with `STATUS_NOT_SUPPORTED` applies to session binding only (3.3.5.5 step 4). The
+  authenticated-session callback is not called again.
+- If the authentication fails (for example `STATUS_LOGON_FAILURE` for a wrong password), the server removes the session,
+  closes every open in it, frees its tree connects, and returns the error (3.3.5.5.3). Later requests on the SessionId
+  fail with `STATUS_USER_SESSION_DELETED` (3.3.5.2.9). The error response is signed or encrypted with the removed
+  session's keys when the request was.
+
+### Client ([MS-SMB2] 3.2.4.2.3.1, 3.2.5.1.6, 3.2.5.3.2)
+
+`OpenCifsClientConnection.ReauthenticateAsync(OpenCifsClientCredential? credential = null, CancellationToken)` (and
+`TryReauthenticateAsync`) runs the SESSION_SETUP exchange on the session's SessionId with `PreviousSessionId` 0. Without
+a credential it uses the one the session was authenticated with. The legs are signed with the existing signing key on a
+session that requires signing (3.2.4.1.1) and encrypted on a session that encrypts (3.2.4.1.8); the session keys are not
+regenerated (3.2.5.3.2).
+
+When a response carries `STATUS_NETWORK_SESSION_EXPIRED`, the client reauthenticates the session with the remembered
+credential and retries the request once with a new MessageId (3.2.5.1.6). A compound is retried when every response in
+it has that status. If the reauthentication fails, the request fails with its status and the client terminates the
+session: the server has already removed it (3.3.5.5.3), so the client closes the connection and its tree and open
+handles become unusable.
+
 ## Guest and anonymous sessions
 
 Both are off by default.

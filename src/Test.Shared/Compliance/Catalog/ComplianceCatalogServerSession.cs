@@ -38,7 +38,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("STATUS.SESSION_SETUP.LOGON_FAILURE", ComplianceArea.Status, "Wrong password: STATUS_LOGON_FAILURE", "3.3.5.5.3", AllDialects),
                 Entry("STATUS.SESSION_SETUP.USER_SESSION_DELETED", ComplianceArea.Status, "Unknown SessionId: STATUS_USER_SESSION_DELETED", "3.3.5.5", AllDialects),
                 Entry("STATUS.STRUCTURE_SIZE.SESSION_SETUP", ComplianceArea.Status, "SESSION_SETUP StructureSize: STATUS_INVALID_PARAMETER", "3.3.5.2.6", AllDialects),
-                Entry("FEAT.SESSION.REAUTH", ComplianceArea.Feature, "Reauthentication of a valid session", "3.3.5.5.2", AllDialects, ComplianceSupport.NotImplemented, "SHOULD in 3.3.5.5 step 6; the server answers a new first leg on an established session with STATUS_INVALID_PARAMETER."),
+                Entry("FEAT.SESSION.REAUTH", ComplianceArea.Feature, "Reauthentication of a valid session", "3.3.5.5, 3.3.5.5.2, 3.3.5.5.3", AllDialects, ComplianceSupport.Implemented, "The server has no session expiry, so Session.State Expired (3.3.5.5 step 5) never occurs; the session stays Valid during the exchange and keeps its keys and security context."),
                 Entry("FEAT.MULTICHANNEL", ComplianceArea.Feature, "Session binding: STATUS_REQUEST_NOT_ACCEPTED", "3.3.5.5", AllDialects, ComplianceSupport.Declined, "IsMultiChannelCapable is FALSE."),
                 Entry("STATUS.LOGOFF.USER_SESSION_DELETED", ComplianceArea.Status, "LOGOFF of an unknown session: STATUS_USER_SESSION_DELETED", "3.3.5.2.9, 3.3.5.6", AllDialects),
                 Entry("STATUS.SESSION.USER_SESSION_DELETED", ComplianceArea.Status, "Session verification: STATUS_USER_SESSION_DELETED", "3.3.5.2.9", AllDialects),

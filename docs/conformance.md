@@ -60,8 +60,10 @@ dotnet run --project src/Test.Automated -f net10.0 -- --suite Compliance-SMB3-1-
   skipped with the kernel's own message; it is never reported as passed. If the harness itself has to skip a lane at
   run time, the case fails with that reason.
 - smbtorture cases run only with `OPENCIFS_SMBTORTURE_DOCKER=1` (tens of minutes per dialect). A case that needs no
-  Docker checks that every `expected-failures-<dialect>.txt` entry names one smb2 test once and gives a reason.
-- Images are built by the first lane of each tool and kept as `ocifs-comp-dock-*` for the rest of the run. Remove them
+  Docker checks that every `expected-failures-<dialect>.txt` entry names one smb2 test once and gives a category and a
+  reason (see Expected-failures files).
+- Images are built by the first lane of each tool and kept as `ocifs-comp-dock-*` (or `$OPENCIFS_DOCKER_NAME_PREFIX-*`
+  when that variable is set, so concurrent runs keep apart) for the rest of the run. Remove them
   with `docker images --format '{{.Repository}}:{{.Tag}}' | grep '^ocifs-comp-dock-' | xargs docker rmi`.
 
 ### CI
@@ -83,35 +85,57 @@ remaining subtests run one at a time.
 
 ### Expected-failures files
 
-`eng/smbtorture/expected-failures-<dialect>.txt`, one per dialect, two kinds of entry, each with a reason:
+`eng/smbtorture/expected-failures-<dialect>.txt`, one per dialect, two kinds of entry, each with a category and a reason:
 
 ```
-smb2.connect.connect  # reason          an expected failure (hangs and crashes count as failures)
-exclude smb2.lease  # reason             does not apply to the dialect: a suite is not run, a subtest's result is not counted
+smb2.dir.one  # NOT-ADVERTISED: reason       an expected failure (hangs and crashes count as failures)
+exclude smb2.lease  # NOT-ADVERTISED: reason  does not apply to the dialect: a suite is not run, a subtest's result is not counted
 ```
 
-A reason that starts with `SERVER-BUG:` is a spec violation in the server, with the [MS-SMB2] or [MS-FSA] section; the
-entry goes away when the server is fixed (the run then reports an unexpected pass until it is removed).
+Every entry is in exactly one of four categories:
+
+| Category | Meaning | The reason gives |
+|---|---|---|
+| `NOT-ADVERTISED` | An optional feature the server does not provide and does not advertise (named streams, security descriptors, short names, quotas, object IDs, server-side copy, resiliency, multichannel) | The spec text that makes the feature optional, and what the server advertises instead |
+| `WINDOWS-SPECIFIC` | The test encodes Windows (or smbd) behavior that differs from the spec text the server follows | Both sides: the section the server follows and where Windows or smbd differ (often a Windows behavior note) |
+| `SMBTORTURE-LIMITATION` | The client cannot exercise the server correctly: it hangs, crashes, or asserts a value the spec does not require | The evidence (source line, packet capture, or a Samba smbd control run) |
+| `ENVIRONMENT` | The test needs something the harness does not provide | What is missing |
+
+A spec violation in the server is never listed: it is fixed, with a compliance case at each affected dialect. The
+check without Docker (`ComplianceDockerExpectedFailures`) fails on an entry without a category, and on a
+`NOT-ADVERTISED` or `WINDOWS-SPECIFIC` entry that cites no `[MS-...]` section.
 
 ## Latest results
 
-Run on Docker Desktop (Linux kernel 7.0.14-linuxkit, arm64) against `feat/cifs-compliance` 17aa433, Samba 4.17.12 (Debian bookworm).
+Run on Docker Desktop (Linux kernel 7.0.14-linuxkit, arm64) against `feat/cifs-compliance-2` 531799e, Samba 4.17.12 (Debian bookworm), with `eng/run-smbtorture.ps1 -Dialect <dialect>` for each dialect (the server runs with `--maximum-credits 8192 --allow-anonymous true`). The suites ran on c2dbad6; 531799e changes only the failed re-authentication path, and `smb2.notify` and `smb2.session` were run again on it.
 
 ### smbtorture
 
 | Dialect | Results | Passed | Failed | Of those, hangs | Of those, client crashes | Skipped | Entries in expected-failures |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 2.0.2 (`SMB2_02`) | 339 | 121 | 106 | 14 | 3 | 112 | 102 |
-| 2.1 (`SMB2_10`) | 379 | 152 | 110 | 14 | 3 | 117 | 106 |
-| 3.0 (`SMB3_00`) | 394 | 166 | 127 | 14 | 0 | 101 | 123 |
-| 3.0.2 (`SMB3_02`) | 394 | 165 | 127 | 14 | 0 | 102 | 123 |
-| 3.1.1 (`SMB3_11`) | 394 | 179 | 153 | 4 | 0 | 62 | 149 |
+| 2.0.2 (`SMB2_02`) | 339 | 144 | 83 | 10 | 3 | 112 | 86 |
+| 2.1 (`SMB2_10`) | 379 | 176 | 86 | 10 | 3 | 117 | 87 |
+| 3.0 (`SMB3_00`) | 394 | 197 | 96 | 10 | 0 | 101 | 96 |
+| 3.0.2 (`SMB3_02`) | 394 | 196 | 96 | 10 | 0 | 102 | 95 |
+| 3.1.1 (`SMB3_11`) | 394 | 212 | 120 | 0 | 0 | 62 | 120 |
 
-Every failure of that run is in the dialect's expected-failures file except `smb2.notify.rmdir1` to `rmdir4`: `feat/cifs-compliance` d1214f7 fixed them, a targeted run of those four on d1214f7 passed 4 of 4 on every dialect, and they were removed. 2.0.2 runs fewer results because `smb2.lease` and `smb2.durable-v2-open` are excluded there, and 2.1 because `smb2.durable-v2-open` is.
+Entries per category (failure entries, then `exclude` entries, which are all NOT-ADVERTISED):
 
-Skipped results are subtests smbtorture itself skips (a capability the server does not advertise, or a dialect the test needs); excluded entries in the expected-failures files are listed there with their reason.
+| Dialect | NOT-ADVERTISED | WINDOWS-SPECIFIC | SMBTORTURE-LIMITATION | ENVIRONMENT | Excluded |
+|---|---:|---:|---:|---:|---:|
+| 2.0.2 | 54 | 14 | 14 | 1 | 3 |
+| 2.1 | 55 | 17 | 12 | 2 | 1 |
+| 3.0 | 58 | 24 | 10 | 4 | 0 |
+| 3.0.2 | 58 | 23 | 10 | 4 | 0 |
+| 3.1.1 | 91 | 25 | 0 | 4 | 0 |
+
+Results of that run outside the files: `smb2.durable-open.lease` (failure) at 3.0.2. See Intermittent results.
+
+2.0.2 runs fewer results because `smb2.lease` and `smb2.durable-v2-open` are excluded there, and 2.1 because `smb2.durable-v2-open` is. Skipped results are subtests smbtorture itself skips (a capability the server does not advertise, or a dialect the test needs). 3.1.1 lists more NOT-ADVERTISED entries because most `smb2.session.bind_negative_*` tests (multichannel) need 3.1.1 and are skipped below it, and the notify hangs (SMBTORTURE-LIMITATION) only happen below 3.1.1.
 
 ### smbclient
+
+`eng/run-samba-interop.ps1 -Conformance` against the same tip:
 
 | Dialect | plain | sign | seal |
 |---|---|---|---|
@@ -123,6 +147,8 @@ Skipped results are subtests smbtorture itself skips (a capability the server do
 
 ### mount.cifs
 
+`eng/run-linux-cifs-interop.ps1 -Conformance` against the same tip:
+
 | Dialect | plain | sign | seal |
 |---|---|---|---|
 | 2.0.2 | skipped (kernel) | skipped (kernel) | n/a (3.x only) |
@@ -131,36 +157,75 @@ Skipped results are subtests smbtorture itself skips (a capability the server do
 | 3.0.2 | passed | passed | passed |
 | 3.1.1 | passed | passed | passed |
 
-Kernel-refused lanes (reported as skipped, never as passed):
+Kernel-refused lanes (reported as skipped, never as passed): 2.0.2 plain and sign, where Linux kernel 7.0.14-linuxkit
+refused the mount before any SMB traffic ("CIFS: VFS: vers=2.0 mount not permitted when legacy dialects disabled").
 
-- 2.0.2 plain: Linux kernel 7.0.14-linuxkit refused the mount before any SMB traffic: CIFS: VFS: vers=2.0 mount not permitted when legacy dialects disabled
-- 2.0.2 sign: Linux kernel 7.0.14-linuxkit refused the mount before any SMB traffic: CIFS: VFS: vers=2.0 mount not permitted when legacy dialects disabled
+The Touchstone Docker cases (`--tag docker` in the five `Compliance-SMB*` suites) gave the same results: 37 passed, 0
+failed, 7 skipped (the five smbtorture cases without `OPENCIFS_SMBTORTURE_DOCKER=1`, and the two kernel-refused 2.0.2
+mount lanes).
 
+### Server fixes found by these runs
 
-### Open server findings (SERVER-BUG entries)
+Every failure these runs found that the spec text does not allow was fixed in the server, with a compliance case at each
+affected dialect, instead of being listed:
 
-Each entry is also the reason on the affected tests in `eng/smbtorture/expected-failures-<dialect>.txt`; when the
-server is fixed the run reports an unexpected pass and the entry is removed.
+- ECHO with SessionId 0 on a connection without a session (3.3.5.17 <406>): `smb2.connect.connect`, `session.two_logoff`.
+- LOGOFF detaches durable opens instead of closing them (3.3.5.6, 3.3.7.1): `durable-open.reopen4`.
+- A signed SESSION_SETUP for a session of another connection is verified with that session's key (3.3.5.2.4, 3.3.5.5
+  step 4 <291>): `session.bind_negative_smb3to2s`, `bind_negative_smb3to2d`.
+- "." and ".." path components ([MS-FSCC] 2.1.5.1): `notify.tree`.
+- A read-handle lease break that keeps handle caching does not make the opener wait ([MS-FSA] 2.1.4.12):
+  `lease.breaking4`.
+- FILE_DELETE_ON_CLOSE survives detach and reconnect, and the durable scavenger deletes the file when it closes an
+  expired open (3.3.6.2, [MS-FSA] 2.1.5.5): `durable-open.delete_on_close1`, `delete_on_close2`.
+- `Sample.OpenCifsServer --maximum-credits`: `smb2.credits.*`.
+- The DHnC reconnect response leaves out the optional DHnQ (3.3.5.9.7 <340>): `durable-open.reopen1a-lease`.
+- DH2C with a zero or mismatched CreateGuid fails with STATUS_OBJECT_NAME_NOT_FOUND (3.3.5.9.12 step 2.1):
+  `durable-v2-open.reopen2`.
+- A DHnC may reclaim an open made durable with DH2Q (3.3.5.9.7 has no such check): `durable-v2-open.reopen2b`.
+- A related CHANGE_NOTIFY after a failed request gets the ERROR body instead of a disconnect (2.2.2, 3.3.5.2.7.2):
+  `compound.related8`.
+- A durable lease open whose connection is lost during a handle break is closed (3.3.4.7):
+  `durable-open.open2-lease` (intermittent before the fix).
+- Session re-authentication (3.3.5.5): `session.reauth1`, `reauth2` (anonymous), `reauth6`.
+- Also fixed on `feat/cifs-compliance-2` while these runs were in progress: durable reconnect name and order checks,
+  AllocationSize, SMB2_CREATE_APP_INSTANCE_ID, related compound chains with CHANGE_NOTIFY (`related9`, `interim1`).
 
-| Finding | Spec | Tests |
-|---|---|---|
-| A durable reconnect whose file name differs from the open's fails with STATUS_INVALID_PARAMETER even when the open has no lease, and before the other reconnect checks | [MS-SMB2] 3.3.5.9.7 step 5, 3.3.5.9.12 step 2 | `smb2.durable-open.reopen2`, `smb2.durable-v2-open.reopen1`, `reopen1a`, `reopen2`, `reopen2b`, `reopen2-lease`, `reopen2-lease-v2` |
-| A DH2C reconnect that also carries a DHnQ request succeeds | [MS-SMB2] 3.3.5.9.12 step 2 | `smb2.durable-v2-open.create-blob` |
-| AllocationSize is not cluster-aligned after a write that extends it (0x1001, not 0x2000) | [MS-FSA] 2.1.5.4 | `smb2.durable-open.alloc-size` |
-| SMB2_CREATE_APP_INSTANCE_ID is ignored (the old open is broken, not closed) | [MS-SMB2] 3.3.5.9.13 | `smb2.durable-v2-open.app-instance` |
-| A related compound chain that contains CHANGE_NOTIFY drops the connection | [MS-SMB2] 3.3.5.2.7, 3.3.5.2.7.2 | `smb2.compound.related8`, `interim1`, `interim2` |
+### Intermittent results
 
-Found by these runs and fixed on `feat/cifs-compliance` while this work was in progress (the tests now pass): a second
-TREE_DISCONNECT status, READ and zero-length WRITE past MAXLONGLONG, durable reconnect with DesiredAccess 0 and the
-reconnect check order, CHANGE_NOTIFY filter bits (defined and undefined), CANCEL before the interim response,
-NOTIFY_CLEANUP on TREE_DISCONNECT and LOGOFF, the first related IOCTL's FileId, PreviousSessionId session removal,
-decryption with the session keys when encryption is not required, file position across a durable reconnect, changes
-queued while no notify is pending, and DELETE_PENDING for a watched directory that is deleted.
+Two results depend on how two of the client's connections interleave at the server, and are not listed (a run where
+they fail reports them as unexpected failures):
+
+- `smb2.notify.rmdir3` (seen once, at 3.0, as a hang). The test sends CHANGE_NOTIFY on one connection and the
+  delete-on-close RMDIR on another without waiting. When the RMDIR is processed first, the open the NOTIFY names never
+  had a ChangeNotifyEntry, and [MS-FSA] 2.1.5.11 completes a NOTIFY with STATUS_DELETE_PENDING only when that open's own
+  ChangeNotifyDirectoryMarkedDeleted is set (by the deleting open, 2.1.5.1.2.1 and 2.1.5.14.3), so it waits.
+- `smb2.durable-open.lease` (seen once, at 3.0.2, RH granted where the test expects RHW). The first connection's FIN and
+  the second connection's CREATE arrive together; when the W break reaches the durable open while it is being detached,
+  the open keeps an RH lease, which [MS-SMB2] 3.3.4.7 keeps for reconnect, so the second open gets RH. When the detach
+  completes first, the test passes.
 
 ### Notify hangs below 3.1.1
 
-On 2.0.2, 2.1, 3.0 and 3.0.2 most `smb2.notify` subtests hang (each is cut off after 120 s and recorded as a failure). This
-is the client, not the server: smbtorture 4.17 sends a synchronous SMB2 CANCEL with MessageId 0 unless AES-GMAC signing
-was negotiated (`smb2cli_req_compound_submit` in `libcli/smb/smbXcli_base.c`), and [MS-SMB2] 3.3.5.16 finds the request to
-cancel by MessageId, so the notify stays pending. On 3.1.1 (GMAC signing) the CANCEL carries the notify's MessageId and the
-same subtests pass.
+On 2.0.2, 2.1, 3.0 and 3.0.2 most `smb2.notify` subtests hang (each is cut off and recorded as a failure,
+`SMBTORTURE-LIMITATION`). This is the client, not the server: smbtorture 4.17 sets the CANCEL's MessageId to the
+request's only when the signing algorithm is AES-128-GMAC or later, and to 0 otherwise
+(`libcli/smb/smbXcli_base.c` lines 3319-3326), and it sends the CANCEL once (lines 2902-2938). [MS-SMB2] 3.3.5.16
+finds the request a synchronous CANCEL targets by MessageId, so nothing is cancelled and the notify stays pending.
+
+Packet evidence (tcpdump in the server's network namespace, decoded with tshark):
+
+| Run | CHANGE_NOTIFY | CANCEL | Server |
+|---|---|---|---|
+| OpenCIFS, SMB2_10 `notify.dir` | MessageId 9, TreeId 1, SessionId 1 | Flags 0x00000000 (not async, unsigned, zero signature), MessageId 0, TreeId 0, SessionId 1, CreditCharge 0, sent 9 us after the notify | Interim STATUS_PENDING (Flags 0x3, MessageId 9, AsyncId 1), then nothing until the client is killed |
+| OpenCIFS, SMB3_00 `notify.dir` | MessageId 14 | MessageId 0 | Same |
+| OpenCIFS, SMB2_02 `notify.mask` | MessageId 8 | MessageId 0 | Same |
+| OpenCIFS, SMB3_02 `notify.tcon` | MessageId 8 | MessageId 0 | Same |
+| OpenCIFS, SMB3_11 `notify.dir` (AES-GMAC) | MessageId 13 | Flags 0x10 (signed), MessageId 13 | STATUS_PENDING, then STATUS_CANCELLED; the test passes |
+| Samba smbd 4.17.12, SMB2_10 `notify.dir`, SMB2_02 `notify.mask`, SMB3_02 `notify.tcon` | as above | MessageId 0 | Hangs the same way |
+
+The raw CANCEL header from the SMB2_10 run: `fe534d42 4000 0000 00000000 0c00 0000 00000000 00000000
+0000000000000000 00000000 00000000 0100000000000000 0..0`, body `0400 0000`. The compliance case
+`Cancel.SyncUnmatchedMessageIdLeavesNotifyPending` (every dialect) pins the server side: a synchronous CANCEL whose
+MessageId matches no request gets no response, the notify stays pending, the connection stays usable, and a CANCEL
+by the notify's AsyncId then completes it with STATUS_CANCELLED.

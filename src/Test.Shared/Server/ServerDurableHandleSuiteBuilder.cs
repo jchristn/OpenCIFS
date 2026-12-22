@@ -182,9 +182,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                     "Expected durable lease reconnect to allocate a new volatile file identifier.");
                                 TestAssertions.Equal(Smb2OplockLevel.Lease, reconnectResult.Response.OplockLevel, "Expected durable lease reconnect to preserve the lease-backed oplock level.");
                                 Smb2CreateContext[] reconnectCreateContexts = Smb2CreateContextCodec.Decode(reconnectResult.Response.CreateContexts);
-                                TestAssertions.Equal(2, reconnectCreateContexts.Length, "Expected the durable lease reconnect response to return both durable and lease contexts.");
-                                TestAssertions.True(Smb2DurableHandleResponseContext.IsMatch(reconnectCreateContexts[0]), "Expected the reconnect response to retain durable reconnect state.");
-                                Smb2CreateResponseLeaseContext reconnectLeaseResponse = Smb2CreateResponseLeaseContext.ReadFrom(reconnectCreateContexts[1]);
+                                TestAssertions.Equal(1, reconnectCreateContexts.Length, "Expected the durable lease reconnect response to return the lease context only (SMB2_CREATE_DURABLE_HANDLE_RESPONSE is a MAY, [MS-SMB2] 3.3.5.9.7 step 15).");
+                                Smb2CreateResponseLeaseContext reconnectLeaseResponse = Smb2CreateResponseLeaseContext.ReadFrom(reconnectCreateContexts[0]);
                                 TestAssertions.SequenceEqual(leaseKey, reconnectLeaseResponse.LeaseKey, "Expected the reconnect lease response to preserve the original lease key.");
                                 TestAssertions.Equal(leaseState, reconnectLeaseResponse.LeaseState, "Expected the reconnect lease response to preserve the granted lease state.");
 
@@ -298,11 +297,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(firstOpen.Response.PersistentFileId, reconnectResult.Response.PersistentFileId, "Expected SMB 3.0.2 durable-handle v2 reconnect to preserve the persistent file identifier.");
                                 TestAssertions.False(reconnectResult.Response.VolatileFileId == firstOpen.Response.VolatileFileId, "Expected SMB 3.0.2 durable-handle v2 reconnect to allocate a new volatile file identifier.");
                                 Smb2CreateContext[] reconnectCreateContexts = Smb2CreateContextCodec.Decode(reconnectResult.Response.CreateContexts);
-                                TestAssertions.Equal(1, reconnectCreateContexts.Length, "Expected the SMB 3.0.2 durable-handle v2 reconnect to return a single durable response context.");
-                                TestAssertions.True(Smb2DurableHandleResponseV2Context.IsMatch(reconnectCreateContexts[0]), "Expected the SMB 3.0.2 durable-handle v2 reconnect response to retain a durable-handle v2 response context.");
-                                Smb2DurableHandleResponseV2Context reconnectDurableResponse = Smb2DurableHandleResponseV2Context.ReadFrom(reconnectCreateContexts[0]);
-                                TestAssertions.Equal(300000U, reconnectDurableResponse.Timeout, "Expected SMB 3.0.2 durable-handle v2 reconnect to preserve the bounded durable timeout.");
-                                TestAssertions.Equal(Smb2DurableHandleFlags.None, reconnectDurableResponse.Flags, "Expected SMB 3.0.2 durable-handle v2 reconnect to stay non-persistent.");
+                                TestAssertions.Equal(0, reconnectCreateContexts.Length, "Expected the SMB 3.0.2 durable-handle v2 reconnect response to carry no SMB2_CREATE_DURABLE_HANDLE_RESPONSE_V2 ([MS-SMB2] 3.3.5.9.12 \"Response Construction\").");
                             }
                             finally
                             {
@@ -365,7 +360,7 @@ namespace OpenCIFS.Server.Tests.Shared
                     new TestCaseDescriptor(
                         suiteId: "Server-Durable",
                         caseId: "ServerRejectsMismatchedDurableReconnectAndKeepsTheDetachedOpenAvailable",
-                        displayName: "Server rejects mismatched durable reconnect paths and keeps the detached open available for the correct reconnect",
+                        displayName: "Server reclaims a batch-oplock durable open reconnected under another name, and a second reconnect does not find it ([MS-SMB2] 3.3.5.9.7)",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -406,7 +401,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         "wrong.txt",
                                         firstOpen.Response.PersistentFileId,
                                         firstOpen.Response.VolatileFileId));
-                                TestAssertions.Equal(NtStatus.InvalidParameter, invalidReconnectResult.Status, "Expected reconnects with the wrong path to be rejected.");
+                                TestAssertions.Equal(NtStatus.Success, invalidReconnectResult.Status, "[MS-SMB2] 3.3.5.9.7 compares the file name only for a leased open, so a batch-oplock open is reclaimed under another name.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> validReconnectResult = secondHost.HandleCreate(
                                     secondSessionId,
@@ -415,7 +410,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         "shared.txt",
                                         firstOpen.Response.PersistentFileId,
                                         firstOpen.Response.VolatileFileId));
-                                TestAssertions.Equal(NtStatus.Success, validReconnectResult.Status, "Expected the detached durable open to remain reconnectable after a rejected mismatched reconnect.");
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, validReconnectResult.Status, "[MS-SMB2] 3.3.5.9.7 step 6: the open was reclaimed (Open.Session is not NULL), so a second reconnect does not find it.");
                                 TestAssertions.Equal(
                                     NtStatus.Success,
                                     secondHost.HandleClose(
@@ -423,8 +418,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                         secondTreeId,
                                         new Smb2CloseRequest
                                         {
-                                            PersistentFileId = validReconnectResult.Response.PersistentFileId,
-                                            VolatileFileId = validReconnectResult.Response.VolatileFileId
+                                            PersistentFileId = invalidReconnectResult.Response.PersistentFileId,
+                                            VolatileFileId = invalidReconnectResult.Response.VolatileFileId
                                         }).Status,
                                     "Expected the successfully reconnected durable open to close cleanly.");
                             }

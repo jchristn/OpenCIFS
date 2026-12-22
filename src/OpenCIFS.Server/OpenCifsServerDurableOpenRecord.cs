@@ -2,6 +2,7 @@ namespace OpenCIFS.Server
 {
     using System;
     using System.Collections.Generic;
+    using System.Threading.Tasks;
     using OpenCIFS.Protocol;
 
     /// <summary>
@@ -28,6 +29,12 @@ namespace OpenCIFS.Server
         public IOpenCifsFileSystem FileSystem { get; set; } = null!;
 
         public IOpenCifsFileHandle? Handle { get; set; }
+
+        /// <summary>
+        /// Completed once the record is in the detached table. A break that reaches the record between the switch of
+        /// the open's break handler and that moment waits for it, so it can take and release the open.
+        /// </summary>
+        public TaskCompletionSource<bool> Published { get; } = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public OpenCifsServerCallerContext? CallerContext { get; set; }
 
@@ -61,6 +68,12 @@ namespace OpenCIFS.Server
 
         public bool IsDeletePending { get; set; }
 
+        /// <summary>
+        /// The open was created with FILE_DELETE_ON_CLOSE: closing it, after a reconnect or when a break releases the
+        /// detached open, deletes the file ([MS-FSA] 2.1.5.5).
+        /// </summary>
+        public bool DeleteOnClose { get; set; }
+
         public bool SuppressAccessTimeUpdates { get; set; }
 
         public bool SuppressModificationTimeUpdates { get; set; }
@@ -72,6 +85,21 @@ namespace OpenCIFS.Server
         /// ([MS-SMB2] 3.3.5.9.7 reattaches the existing open).
         /// </summary>
         public long CurrentByteOffset { get; set; }
+
+        /// <summary>
+        /// Open.AppInstanceId and its version ([MS-SMB2] 3.3.5.9.13), kept so another client can reclaim the open.
+        /// </summary>
+        public OpenCifsServerAppInstance? AppInstance { get; set; }
+
+        /// <summary>
+        /// Connection.ClientGuid of the connection the open was detached from.
+        /// </summary>
+        public Guid ClientGuid { get; set; }
+
+        /// <summary>
+        /// Open.CreateOptions of the original CREATE.
+        /// </summary>
+        public Smb2CreateOptions CreateOptions { get; set; }
 
         public DateTimeOffset DetachedAtUtc { get; set; }
 
