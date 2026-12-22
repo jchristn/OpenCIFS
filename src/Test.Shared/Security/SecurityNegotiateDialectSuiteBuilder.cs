@@ -12,13 +12,17 @@ namespace OpenCIFS.Security.Tests.Shared
 
     /// <summary>
     /// Dialect selection from the NEGOTIATE Dialects array ([MS-SMB2] 2.2.3, 3.3.5.4) and the VALIDATE_NEGOTIATE_INFO
-    /// dialect comparison (3.3.5.15.12): values the server does not recognize are ignored, never rejected.
+    /// dialect comparison (3.3.5.15.12): values the server does not recognize are ignored, never rejected, and a
+    /// received request fails only for DialectCount 0 or when no dialect is common.
     /// </summary>
     internal static class SecurityNegotiateDialectSuiteBuilder
     {
         private const string SuiteId = "Security-NegotiateDialects";
         private const int DialectCountOffset = 2;
         private const int DialectArrayOffset = 36;
+        private const int SecurityModeOffset = 4;
+        private const int ClientGuidOffset = 12;
+        private const int ClientGuidLength = 16;
         private const ushort UnknownSmb2Revision = 0x0222;
         private const ushort UnknownSmb3Revision = 0x0399;
         private const ushort UnknownFutureRevision = 0x0400;
@@ -47,7 +51,7 @@ namespace OpenCIFS.Security.Tests.Shared
         {
             return new TestSuiteDescriptor(
                 suiteId: SuiteId,
-                displayName: "Security: NEGOTIATE dialect selection ignores unrecognized dialect values",
+                displayName: "Security: NEGOTIATE dialect selection and the received-request checks a server applies",
                 cases: new List<TestCaseDescriptor>
                 {
                     Case(
@@ -166,6 +170,42 @@ namespace OpenCIFS.Security.Tests.Shared
                             byte[] body = CreateBody(UnknownFutureRevision);
                             body[DialectCountOffset] = 0;
                             TestAssertions.Equal(NtStatus.InvalidParameter, SecurityTestSupport.SendNegotiate(new OpenCifsServerHost(new OpenCifsServerOptions()), body).Status, "Expected STATUS_INVALID_PARAMETER.");
+                        }),
+                    Case(
+                        "AcceptsDuplicateDialectValues",
+                        "Server selects from a Dialects array that repeats values; 3.3.5.4 has no duplicate check",
+                        () =>
+                        {
+                            OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions { MaximumDialect = SmbDialect.Smb302, RequireEncryptionForSmb3 = false });
+                            byte[] body = CreateBody(0x0210, 0x0302, 0x0210, 0x0302);
+                            SecurityNegotiateOutcome outcome = SecurityTestSupport.SendNegotiate(host, body);
+                            TestAssertions.Equal(NtStatus.Success, outcome.Status, "Duplicate dialect values must not fail the request.");
+                            TestAssertions.Equal(SmbDialect.Smb302, outcome.Response!.Dialect, "Expected SMB 3.0.2.");
+                        }),
+                    Case(
+                        "AcceptsUndefinedSecurityModeBits",
+                        "Server stores SecurityMode as received and does not fail undefined bits",
+                        () =>
+                        {
+                            OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions { MaximumDialect = SmbDialect.Smb21 });
+                            byte[] body = CreateBody(0x0202, 0x0210);
+                            body[SecurityModeOffset] = 0xFD;
+                            body[SecurityModeOffset + 1] = 0x80;
+                            SecurityNegotiateOutcome outcome = SecurityTestSupport.SendNegotiate(host, body);
+                            TestAssertions.Equal(NtStatus.Success, outcome.Status, "Undefined SecurityMode bits must not fail the request.");
+                            TestAssertions.Equal(SmbDialect.Smb21, outcome.Response!.Dialect, "Expected SMB 2.1.");
+                        }),
+                    Case(
+                        "AcceptsEmptyClientGuid",
+                        "Server stores an all-zero ClientGuid as received and negotiates SMB 2.1",
+                        () =>
+                        {
+                            OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions { MaximumDialect = SmbDialect.Smb21 });
+                            byte[] body = CreateBody(0x0202, 0x0210);
+                            Array.Clear(body, ClientGuidOffset, ClientGuidLength);
+                            SecurityNegotiateOutcome outcome = SecurityTestSupport.SendNegotiate(host, body);
+                            TestAssertions.Equal(NtStatus.Success, outcome.Status, "An all-zero ClientGuid must not fail the request.");
+                            TestAssertions.Equal(SmbDialect.Smb21, outcome.Response!.Dialect, "Expected SMB 2.1.");
                         }),
                     Case(
                         "ValidateNegotiateParserSetsAsideUnknownValues",

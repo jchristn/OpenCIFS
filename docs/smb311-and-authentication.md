@@ -182,7 +182,7 @@ signing, and encryption with no client changes.
 | `Security-Aead` | NIST SP 800-38C, RFC 3610, and GCM specification vectors; the portable AES-CCM and AES-GCM against the platform implementations |
 | `Security-Smb311Vectors` | Microsoft preauth hash, KDF, signing, and transform vectors (AES-128-GCM and AES-128-CCM), plus AES-256 and GMAC reference values |
 | `Security-NegotiateContexts` | Every negotiate-context MUST, positive and malformed, with exact status codes |
-| `Security-NegotiateDialects` | Unrecognized values in the NEGOTIATE and VALIDATE_NEGOTIATE_INFO Dialects arrays: ignored, greatest common dialect selected, STATUS_NOT_SUPPORTED when none is common |
+| `Security-NegotiateDialects` | Unrecognized values in the NEGOTIATE and VALIDATE_NEGOTIATE_INFO Dialects arrays: ignored, greatest common dialect selected, STATUS_NOT_SUPPORTED when none is common. Repeated dialects, undefined SecurityMode bits, and an all-zero ClientGuid are accepted as received |
 | `Security-SessionSetup` | Resolver, NTLMv1 and LM refusal, guest and anonymous policy, identity, and session preauth keys |
 | `Security-Smb311Loopback` | OpenCIFS.Client against the direct-TCP server with each cipher and signing algorithm |
 | `Security-DockerInterop` (tag `docker`) | smbclient `-m SMB3_11` with each encryption and signing algorithm, `mount.cifs vers=3.1.1,seal`, Python smbprotocol, and OpenCIFS.Client against Samba smbd restricted to each cipher and signing algorithm |
