@@ -37,3 +37,22 @@ smb2.create.quota-fake-file  # opens $Extend\$Quota:$Q:$INDEX_ALLOCATION, an NTF
 # Samba-specific expectations.
 smb2.read.position  # expects FilePositionInformation to advance after READ, which only Samba does; Windows (and this server) report 0
 smb2.read.bug14607  # needs FSCTL_SMBTORTURE_GLOBAL_READ_RESPONSE_BODY_PADDING8, a Samba-only test IOCTL
+
+# smb2.lock, smb2.oplock, smb2.lease (in-memory share).
+smb2.lock.replay_broken_windows  # sends FSCTL_LMR_REQ_RESILIENCY to make the open resilient; resilient handles are not supported, so the IOCTL is STATUS_NOT_SUPPORTED
+smb2.oplock.batch22b  # needs the Samba-only FSCTL_SMBTORTURE_FORCE_UNACKED_TIMEOUT (or iptables in the container) to block the transport
+smb2.oplock.batch26  # opens a named stream; the in-memory file system does not support named streams
+smb2.oplock.stream1  # creates a named stream; the in-memory file system does not support named streams
+smb2.oplock.levelii500  # acknowledges a break that is not in progress: [MS-SMB2] 3.3.5.22.1 requires STATUS_INVALID_DEVICE_STATE, Windows answers STATUS_INVALID_OPLOCK_PROTOCOL
+smb2.lease.request  # opens a named stream after the lease cases pass; the in-memory file system does not support named streams
+smb2.lease.breaking3  # expects Windows' queueing: one break level at a time while an earlier break is unacknowledged, and every waiting open held until the last break completes; the server completes each open when the break it needs is acknowledged
+smb2.lease.v2_breaking3  # same as breaking3 with lease V2 contexts, which are not implemented
+smb2.lease.breaking4  # expects an overwrite open that breaks a read-handle lease to none to complete before the acknowledgment; the server waits for the acknowledgment of a break that removes handle caching ([MS-FSA] 2.1.4.12)
+smb2.lease.break_twice  # uses lease V2 create contexts (SMB2_CREATE_REQUEST_LEASE_V2 with an epoch); only V1 lease contexts are implemented, so the V2 context is ignored
+smb2.lease.v2_epoch1  # lease V2 contexts and epochs are not implemented
+smb2.lease.v2_epoch2  # lease V2 contexts and epochs are not implemented
+smb2.lease.v2_epoch3  # lease V2 contexts and epochs are not implemented
+smb2.lease.v2_complex1  # lease V2 contexts and epochs are not implemented
+smb2.lease.v2_complex2  # lease V2 contexts and epochs are not implemented
+smb2.lease.v2_rename  # lease V2 contexts and epochs are not implemented
+smb2.lease.v2_bug15148  # lease V2 contexts and epochs are not implemented
