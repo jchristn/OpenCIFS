@@ -24,6 +24,7 @@
   - `Security-Aead`: NIST, RFC 3610, and GCM vectors, plus cross-checks against the platform implementations.
   - `Security-Smb311Vectors`: the Microsoft SMB 3.1.1 preauth, KDF, signing, and transform vectors.
   - `Security-NegotiateContexts`: every 3.3.5.4 MUST.
+  - `Security-NegotiateDialects`: dialect selection with unrecognized values in the NEGOTIATE and VALIDATE_NEGOTIATE_INFO Dialects arrays (3.3.5.4, 3.3.5.15.12).
   - `Security-SessionSetup`.
   - `Security-Smb311Loopback`.
   - `Security-DockerInterop`, tag `docker`: smbclient, mount.cifs, Python smbprotocol, and Samba smbd at SMB 3.1.1, in `ocifs-sec-*` containers on ports 22100-22199. It skips when Docker or privileged mode is unavailable, or when `OPENCIFS_SKIP_DOCKER=1`.
@@ -44,6 +45,7 @@
 - SMB 3.1.1 responses set `SMB2_GLOBAL_CAP_ENCRYPTION`, and SMB 3.0.x responses set it even when the client had not. It is now set only for SMB 3.0 and 3.0.2, and only when the client set it ([MS-SMB2] 3.3.5.4).
 - Malformed, duplicate, or missing negotiate contexts, and `DialectCount` 0, terminated the connection or were accepted. They now fail with `STATUS_INVALID_PARAMETER`. A missing SHA-512 fails with `STATUS_SMB_NO_PREAUTH_INTEGRITY_HASH_OVERLAP`. With no common cipher, the response still carries the encryption context, with cipher 0 ([MS-SMB2] 3.3.5.4).
 - A second NEGOTIATE on a negotiated connection was processed. It now terminates the connection ([MS-SMB2] 3.3.5.4).
+- A NEGOTIATE request whose Dialects array held a value the server does not recognize failed with `STATUS_INVALID_PARAMETER`. Unrecognized values are now ignored: the server selects the greatest common dialect from the rest, fails with `STATUS_NOT_SUPPORTED` only when none is common, and still fails `DialectCount` 0 with `STATUS_INVALID_PARAMETER` ([MS-SMB2] 2.2.3, 3.3.5.4). Samba's `smbd_smb2_request_process_negprot` behaves the same way. The VALIDATE_NEGOTIATE_INFO dialect check ignores unrecognized values too, and terminates the connection when none of the values is a common dialect ([MS-SMB2] 3.3.5.15.12). `Smb2NegotiateRequest` and `ValidateNegotiateInfoRequest` gain `UnrecognizedDialectValues`, which holds the unrecognized values, and `Smb2NegotiateRequest` gains `DialectCount`. A parsed request whose values are all unrecognized has an empty `Dialects` array.
 - With encryption required, a session on a connection that cannot encrypt was accepted. It now fails with `STATUS_ACCESS_DENIED` ([MS-SMB2] 3.3.5.5).
 - A wrong password returned `STATUS_ACCESS_DENIED`. It now returns `STATUS_LOGON_FAILURE` ([MS-SMB2] 3.3.5.5.3).
 - VALIDATE_NEGOTIATE_INFO had two problems. It was accepted on SMB 3.1.1 connections. A mismatch returned an error instead of terminating the connection. Both now terminate the connection. The dialect check also uses the greatest common dialect rather than the order of the list ([MS-SMB2] 3.3.5.15.12).

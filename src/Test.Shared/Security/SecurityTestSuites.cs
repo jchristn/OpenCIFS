@@ -20,6 +20,7 @@ namespace OpenCIFS.Security.Tests.Shared
                     SecurityAeadSuiteBuilder.Build(),
                     SecurityVectorSuiteBuilder.Build(),
                     SecurityNegotiateContextSuiteBuilder.Build(),
+                    SecurityNegotiateDialectSuiteBuilder.Build(),
                     SecuritySessionSuiteBuilder.Build(),
                     SecurityLoopbackSuiteBuilder.Build(),
                     SecurityDockerInteropSuiteBuilder.Build()

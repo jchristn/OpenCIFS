@@ -1001,9 +1001,12 @@ namespace OpenCIFS.Core.Tests.Shared
                             byte[] unknownDialectBytes = request.ToByteArray();
                             unknownDialectBytes[38] = 0xFF;
                             unknownDialectBytes[39] = 0xFF;
-                            TestAssertions.Throws<ProtocolEncodingException>(
-                                () => Smb2NegotiateRequest.ReadFrom(unknownDialectBytes),
-                                "An SMB2 negotiate request with an unknown dialect should fail to parse.");
+                            Smb2NegotiateRequest unknownDialectRequest = Smb2NegotiateRequest.ReadFrom(unknownDialectBytes);
+                            TestAssertions.Equal(2, unknownDialectRequest.DialectCount, "An unknown dialect value should still count toward DialectCount ([MS-SMB2] 3.3.5.4).");
+                            TestAssertions.Equal(1, unknownDialectRequest.Dialects.Length, "An unknown dialect value should be set aside, not rejected ([MS-SMB2] 3.3.5.4).");
+                            TestAssertions.Equal(SmbDialect.Smb2002, unknownDialectRequest.Dialects[0], "The known dialect beside an unknown value should be kept.");
+                            TestAssertions.Equal(1, unknownDialectRequest.UnrecognizedDialectValues.Length, "The unknown dialect value should be kept as unrecognized.");
+                            TestAssertions.Equal((ushort)0xFFFF, unknownDialectRequest.UnrecognizedDialectValues[0], "The unknown dialect wire value changed.");
 
                             Smb2NegotiateRequest smb311ShapeRequest = new Smb2NegotiateRequest
                             {

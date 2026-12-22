@@ -23,7 +23,7 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolValidationException("The SMB2 negotiate request security mode contains unsupported bits.", nameof(request));
             }
 
-            if (request.Dialects.Length == 0)
+            if (request.DialectCount == 0)
             {
                 throw new ProtocolValidationException("The SMB2 negotiate request must carry at least one dialect.", nameof(request));
             }
