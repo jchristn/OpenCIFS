@@ -304,7 +304,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
         /// Answer the first SESSION_SETUP leg with STATUS_MORE_PROCESSING_REQUIRED and an NTLM CHALLENGE in an SPNEGO
         /// negTokenResp ([MS-SMB2] 3.3.5.5.3, [MS-NLMP] 2.2.1.2).
         /// </summary>
-        internal async Task ChallengeAsync(ComplianceClientWireMessage first, ulong sessionId, CancellationToken token)
+        internal async Task ChallengeAsync(ComplianceClientWireMessage first, ulong sessionId, CancellationToken token, bool sign = false)
         {
             byte[]? negotiateToken = ComplianceClientWireDecoder.SessionSetupNtlmToken(first);
             NtlmNegotiateFlags clientFlags = negotiateToken != null ? NtlmNegotiateMessage.ReadFrom(negotiateToken).Flags : ChallengeFlags;
@@ -330,7 +330,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 SupportedMechanism = SpnegoMechanismOid.Ntlm,
                 ResponseToken = challenge.ToByteArray()
             });
-            await RespondAsync(first, (uint)NtStatus.MoreProcessingRequired, ComplianceClientResponses.SessionSetup(0, challengeToken), token, sessionId: sessionId).ConfigureAwait(false);
+            await RespondAsync(first, (uint)NtStatus.MoreProcessingRequired, ComplianceClientResponses.SessionSetup(0, challengeToken), token, sign: sign, sessionId: sessionId).ConfigureAwait(false);
         }
 
         private async Task SendPayloadAsync(byte[] payload, CancellationToken token)

@@ -24,6 +24,9 @@
 
 ### Added
 
+- Session reauthentication in the server ([MS-SMB2] 3.3.5.5 step 6, 3.3.5.5.2, 3.3.5.5.3): a SESSION_SETUP for a Valid session runs a new SPNEGO/NTLM or raw NTLM exchange on the same SessionId. The session stays Valid meanwhile, keeps its SessionKey, signing and encryption keys, security context, opens and tree connects, and the final response is signed with the existing key; a failed reauthentication removes the session, closes its opens and frees its tree connects. See docs/smb311-and-authentication.md.
+- Session reauthentication in the client: `OpenCifsClientConnection.ReauthenticateAsync` and `TryReauthenticateAsync` ([MS-SMB2] 3.2.4.2.3.1, 3.2.5.3.2), and a request answered with `STATUS_NETWORK_SESSION_EXPIRED` is retried after the client reauthenticates the session ([MS-SMB2] 3.2.5.1.6). `NtStatus.NetworkSessionExpired` is added.
+- Tests: `Reauth.*` in the per-dialect compliance suites, and the client cases `ClientReauthenticatesExpiredSession`, `ClientExpiredSessionReauthenticationFails`, `ClientReauthenticateOnDemandSigned` and `ClientReauthenticateOnDemandEncrypted`.
 - `SMB2_CREATE_APP_INSTANCE_ID` and `SMB2_CREATE_APP_INSTANCE_VERSION` on SMB 3.x ([MS-SMB2] 3.3.5.9.13): a CREATE naming the AppInstanceId of another client's open of the same path and share closes that open, attached or detached; on SMB 3.1.1 an open whose application instance version is not lower than the request's fails the CREATE with `STATUS_FILE_FORCED_CLOSED`. `NtStatus.FileForcedClosed` is added.
 - Tests: `CompoundAsync.*`, `AllocationSize.*`, `AppInstance.*`, `WriteThrough.*` and `LockSequence.DurableOpenReplay` in the per-dialect compliance suites.
 - `IOpenCifsCredentialResolver`, `OpenCifsServerCredentialRequest`, `OpenCifsServerCredential`, and `OpenCifsServerStaticCredentialResolver`: a host credential store consulted during NTLM session setup. It returns the NT hash or declines the user. The direct-TCP server resolves outside its request lock. The builders gain `WithCredentialResolver` and `AddUser`.
@@ -76,6 +79,9 @@
 
 ### Fixed
 
+- A SESSION_SETUP for an established session no longer fails with STATUS_INVALID_PARAMETER and tears the session down; it reauthenticates the session ([MS-SMB2] 3.3.5.5 step 6).
+- The server encrypts its response to an encrypted SESSION_SETUP ([MS-SMB2] 3.3.4.1.4: "any response to a client request for which Request.IsEncrypted is TRUE"); before, SESSION_SETUP responses were never encrypted.
+- The client signs a SESSION_SETUP for its authenticated session with the existing signing key ([MS-SMB2] 3.2.4.1.1) and encrypts it on an encrypting session ([MS-SMB2] 3.2.4.1.8).
 - Server: a CHANGE_NOTIFY inside a compounded request no longer drops the connection. Last in a related or unrelated chain it is processed like a lone request (an interim `STATUS_PENDING` inside the compounded response, then the final response); elsewhere in a chain it fails with `STATUS_INTERNAL_ERROR`, which 3.3.5.2.7 permits for operations that need asynchronous processing, as Windows does, and a related operation after it inherits that status ([MS-SMB2] 3.3.5.2.7, 3.3.5.2.7.2, 3.3.4.2). A related chain that reaches SESSION_SETUP, LOGOFF or OPLOCK_BREAK handles them instead of disconnecting.
 - Server: a transport send that mixes related and unrelated requests, or whose first request has `SMB2_FLAGS_RELATED_OPERATIONS`, fails each request with `STATUS_INVALID_PARAMETER` instead of disconnecting ([MS-SMB2] 3.3.5.2.7, 3.3.5.2.7.2).
 - Server: AllocationSize is `BlockAlign(size, ClusterSize)` and never below the end of file in the CREATE response, QUERY_INFO, QUERY_DIRECTORY, FileStreamInformation and the CLOSE post-query, whatever the file system reports ([MS-FSA] 2.1.5.4, 2.1.5.15.1). The cluster size is the new `OpenCifsFileSystemCapabilities.ClusterSize` (default 4096, a power of two from 512 to 2 MiB), and the local and in-memory file systems report the same value in FileFsSizeInformation.
