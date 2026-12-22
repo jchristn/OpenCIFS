@@ -116,7 +116,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                             await tree.Connection.DisposeAsync().ConfigureAwait(false);
                             await Task.Delay(200, token).ConfigureAwait(false);
                             peer = await tree.OpenPeerAsync(token, clientGuid).ConfigureAwait(false);
-                            ComplianceMessage reconnect = await peer.CreateAsync("reconnect.txt", token, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { ComplianceRequests.DurableV1Reconnect(open.PersistentFileId, open.VolatileFileId) }).ConfigureAwait(false);
+                            ComplianceMessage reconnect = await peer.CreateAsync("reconnect.txt", token, desiredAccess: 0, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { ComplianceRequests.DurableV1Reconnect(open.PersistentFileId, open.VolatileFileId) }).ConfigureAwait(false);
                             ComplianceAssert.Status(NtStatus.Success, reconnect, "DHnC reconnect");
                             ComplianceCreateResponse reclaimed = ComplianceCreateResponse.Parse(reconnect.Body);
                             TestAssertions.Equal(open.PersistentFileId, reclaimed.PersistentFileId, "The reconnect returns the durable FileId.Persistent.");
@@ -265,7 +265,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                             peer = await tree.OpenPeerAsync(token, clientGuid).ConfigureAwait(false);
                             ComplianceMessage wrong = await peer.CreateAsync("reconnect2.txt", token, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { ComplianceRequests.DurableV2Reconnect(open.PersistentFileId, open.VolatileFileId, Guid.NewGuid(), 0) }).ConfigureAwait(false);
                             ComplianceAssert.Error(NtStatus.ObjectNameNotFound, wrong, dialect, "DH2C with a different CreateGuid");
-                            ComplianceMessage reconnect = await peer.CreateAsync("reconnect2.txt", token, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { ComplianceRequests.DurableV2Reconnect(open.PersistentFileId, open.VolatileFileId, createGuid, 0) }).ConfigureAwait(false);
+                            ComplianceMessage reconnect = await peer.CreateAsync("reconnect2.txt", token, desiredAccess: 0, oplock: ComplianceRequests.OplockBatch, contexts: new ComplianceCreateContext[] { ComplianceRequests.DurableV2Reconnect(open.PersistentFileId, open.VolatileFileId, createGuid, 0) }).ConfigureAwait(false);
                             ComplianceAssert.Status(NtStatus.Success, reconnect, "DH2C reconnect");
                             ComplianceCreateResponse reclaimed = ComplianceCreateResponse.Parse(reconnect.Body);
                             TestAssertions.Equal(open.PersistentFileId, reclaimed.PersistentFileId, "The reconnect returns the durable FileId.Persistent.");

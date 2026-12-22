@@ -952,6 +952,25 @@ namespace OpenCIFS.Server
 
             OpenCifsServerCancelResult result = new OpenCifsServerCancelResult();
 
+            // [MS-SMB2] 3.3.5.16: a CANCEL by MessageId can reach a CHANGE_NOTIFY that has already gone pending before
+            // the client saw its interim response; it completes with STATUS_CANCELLED like a CANCEL by AsyncId.
+            if ((requestHeader.Flags & Smb2HeaderFlags.AsyncCommand) == 0 &&
+                _PendingChangeNotifySubscriptions.ContainsKey(requestHeader.MessageId) &&
+                _PendingRequests.TryGetValue(requestHeader.MessageId, out RequestState? pendingNotifyState) &&
+                pendingNotifyState.Header != null &&
+                pendingNotifyState.Header.SessionId == requestHeader.SessionId)
+            {
+                Smb2Header notifyHeader = pendingNotifyState.Header;
+                pendingNotifyState.Cancel();
+                _PendingChangeNotifySubscriptions.TryRemove(notifyHeader.MessageId, out _);
+                Smb2ErrorResponse notifyCancelledResponse = new Smb2ErrorResponse();
+                Smb2ErrorResponseValidator.Validate(notifyCancelledResponse);
+                result.TargetResponseHeader = CreateResponseHeader(notifyHeader, NtStatus.Cancelled, sessionId: notifyHeader.SessionId, treeId: notifyHeader.TreeId);
+                result.TargetResponsePayload = notifyCancelledResponse.ToByteArray();
+                result.WasCancelled = true;
+                return result;
+            }
+
             // [MS-SMB2] 3.3.5.16: a request that is still being processed is not answered by the CANCEL itself. A
             // cancelable wait (a blocking byte-range lock) ends and the request completes with STATUS_CANCELLED; any
             // other request finishes normally.
@@ -1209,6 +1228,15 @@ namespace OpenCIFS.Server
             if (!CanListDirectory(openRecord.DesiredAccess))
             {
                 return CreateChangeNotifyErrorResponse(requestHeader, NtStatus.AccessDenied, requestHeader.SessionId, requestHeader.TreeId);
+            }
+
+            // [MS-SMB2] 3.3.5.16: a CANCEL that arrived while this request was being dispatched completes it now.
+            lock (_ConnectionSync)
+            {
+                if (_InFlightRequests.TryGetValue(requestHeader.MessageId, out InFlightRequest? inFlight) && inFlight.CancelRequested)
+                {
+                    return CreateChangeNotifyErrorResponse(requestHeader, NtStatus.Cancelled, requestHeader.SessionId, requestHeader.TreeId);
+                }
             }
 
             Smb2Header interimHeader = CreateInterimAsyncResponseHeader(requestHeader);
@@ -3640,6 +3668,21 @@ namespace OpenCIFS.Server
                 }
             }
 
+            // [MS-SMB2] 3.3.5.2.7.2: the first operation of a related chain takes its FileId from the request itself.
+            if (isFirstEntry && CommandRequiresFileId(requestHeader.Command) && TryReadRequestFileId(requestHeader.Command, trimmedPayload, out ulong firstPersistentFileId, out ulong firstVolatileFileId))
+            {
+                context.Update(
+                    status: NtStatus.Success,
+                    sessionId: requestHeader.SessionId,
+                    hasSessionId: requestHeader.SessionId != 0,
+                    treeId: requestHeader.TreeId,
+                    hasTreeId: requestHeader.TreeId != 0,
+                    persistentFileId: firstPersistentFileId,
+                    volatileFileId: firstVolatileFileId,
+                    hasFileId: true,
+                    previousCouldGenerateFileId: false);
+            }
+
             switch (requestHeader.Command)
             {
                 case Smb2Command.Echo:
@@ -3945,7 +3988,7 @@ namespace OpenCIFS.Server
                     Smb2IoctlRequest ioctlRequest = Smb2IoctlRequest.ReadFrom(trimmedPayload);
                     ValidateCreditCharge(effectiveHeader, Math.Max((ulong)ioctlRequest.InputBuffer.Length, (ulong)ioctlRequest.MaxInputResponse + ioctlRequest.MaxOutputResponse), nameof(effectiveHeader));
 
-                    if (IsWildcardIoctlFileId(ioctlRequest.PersistentFileId, ioctlRequest.VolatileFileId))
+                    if (!isFirstEntry && IsWildcardIoctlFileId(ioctlRequest.PersistentFileId, ioctlRequest.VolatileFileId))
                     {
                         Smb2IoctlResponse invalidIoctlResponse = new Smb2IoctlResponse
                         {
@@ -4036,6 +4079,49 @@ namespace OpenCIFS.Server
                 default:
                     return false;
             }
+        }
+
+        /// <summary>
+        /// The FileId of a request body: at offset 8 for CLOSE, FLUSH, LOCK, IOCTL and QUERY_DIRECTORY, 16 for READ,
+        /// WRITE and SET_INFO, and 24 for QUERY_INFO ([MS-SMB2] 2.2.15 to 2.2.39).
+        /// </summary>
+        private static bool TryReadRequestFileId(Smb2Command command, byte[] payload, out ulong persistentFileId, out ulong volatileFileId)
+        {
+            int offset;
+
+            switch (command)
+            {
+                case Smb2Command.Close:
+                case Smb2Command.Flush:
+                case Smb2Command.Lock:
+                case Smb2Command.Ioctl:
+                case Smb2Command.QueryDirectory:
+                    offset = 8;
+                    break;
+                case Smb2Command.Read:
+                case Smb2Command.Write:
+                case Smb2Command.SetInfo:
+                    offset = 16;
+                    break;
+                case Smb2Command.QueryInfo:
+                    offset = 24;
+                    break;
+                default:
+                    persistentFileId = 0;
+                    volatileFileId = 0;
+                    return false;
+            }
+
+            if (payload.Length < offset + 16)
+            {
+                persistentFileId = 0;
+                volatileFileId = 0;
+                return false;
+            }
+
+            persistentFileId = BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(offset, 8));
+            volatileFileId = BinaryPrimitives.ReadUInt64LittleEndian(payload.AsSpan(offset + 8, 8));
+            return true;
         }
 
         private static bool CommandRequiresFileId(Smb2Command command)

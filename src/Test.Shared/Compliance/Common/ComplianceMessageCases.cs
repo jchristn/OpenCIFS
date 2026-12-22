@@ -223,6 +223,21 @@ namespace OpenCIFS.Compliance.Tests.Shared
                             ComplianceAssert.Error(NtStatus.ObjectNameNotFound, responses[index], dialect, "Entry " + index + " of the failed chain");
                         }
                     }),
+                ComplianceCase.Create(dialect, "Compound.RelatedFirstFileIdFromRequest", "The first operation of a related chain takes its FileId from the request: an IOCTL whose FileId is 0xFFFFFFFFFFFFFFFF names no open and fails with STATUS_FILE_CLOSED, and the operations after it fail with the same status ([MS-SMB2] 3.3.5.2.7.2, 3.3.5.15)",
+                    ComplianceCase.Ids("FEAT.COMPOUND.RELATED_ERROR"),
+                    async token =>
+                    {
+                        await using ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
+                        List<ComplianceRequest> chain = new List<ComplianceRequest>
+                        {
+                            tree.Request(Smb2Command.Ioctl, ComplianceRequests.Ioctl(0x00144064U, WildcardFileId, WildcardFileId, Array.Empty<byte>(), 16)),
+                            Related(tree, Smb2Command.Close, ComplianceRequests.Close(WildcardFileId, WildcardFileId))
+                        };
+                        IReadOnlyList<ulong> ids = await tree.Connection.SendCompoundAsync(chain, true, token).ConfigureAwait(false);
+                        List<ComplianceMessage> responses = await ReceiveAllAsync(tree.Connection, ids, token).ConfigureAwait(false);
+                        ComplianceAssert.Error(NtStatus.FileClosed, responses[0], dialect, "FSCTL_SRV_ENUMERATE_SNAPSHOTS on FileId 0xFFFFFFFFFFFFFFFF first in a related chain");
+                        ComplianceAssert.Error(NtStatus.FileClosed, responses[1], dialect, "The related CLOSE after it");
+                    }),
                 ComplianceCase.Create(dialect, "Compound.RelatedWithoutFileId", "A related operation that needs a FileId after one that neither has nor generates one fails with STATUS_INVALID_HANDLE ([MS-SMB2] 3.3.5.2.7.2)",
                     ComplianceCase.Ids("STATUS.COMPOUND.INVALID_HANDLE"),
                     async token =>
