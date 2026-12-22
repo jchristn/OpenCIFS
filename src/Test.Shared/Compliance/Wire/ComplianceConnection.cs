@@ -490,6 +490,26 @@ namespace OpenCIFS.Compliance.Tests.Shared
             return result;
         }
 
+        /// <summary>
+        /// Drop the connection at once with a TCP reset, as a client that crashes or loses its network does: no SMB
+        /// request is completed and nothing still queued is sent.
+        /// </summary>
+        internal void Abort()
+        {
+            try
+            {
+                _Client.Client.LingerState = new LingerOption(true, 0);
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            _Client.Dispose();
+        }
+
         public async ValueTask DisposeAsync()
         {
             try

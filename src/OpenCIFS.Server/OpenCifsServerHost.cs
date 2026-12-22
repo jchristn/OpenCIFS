@@ -4215,6 +4215,22 @@ namespace OpenCIFS.Server
 
                 if (CommandRequiresFileId(requestHeader.Command) && context.PreviousStatus != NtStatus.Success && (context.HasFileId || context.PreviousCouldGenerateFileId))
                 {
+                    if (requestHeader.Command == Smb2Command.Close && context.HasFileId)
+                    {
+                        // [MS-SMB2] 3.3.5.2.7.2: the CLOSE takes the error of the failed operation before it, but the
+                        // open the chain generated or named is still closed, as Samba does. A client sends CREATE,
+                        // SET_INFO, CLOSE for rmdir and link and treats the CLOSE as done whatever its status, so a
+                        // SET_INFO that fails (a non-empty directory, an unsupported hard link) would otherwise leave
+                        // the open behind for the life of the session, and the file or directory undeletable.
+                        Smb2CloseRequest releaseRequest = new Smb2CloseRequest
+                        {
+                            PersistentFileId = context.PersistentFileId,
+                            VolatileFileId = context.VolatileFileId
+                        };
+
+                        await HandleCloseAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, releaseRequest, cancellationToken).ConfigureAwait(false);
+                    }
+
                     return CreateRelatedErrorResponseEntry(effectiveHeader, requestHeader.Command, context.PreviousStatus, context, responseFlags);
                 }
             }

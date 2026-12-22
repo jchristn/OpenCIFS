@@ -43,6 +43,7 @@ namespace OpenCIFS.Server
             InstanceId = options?.InstanceId ?? ("ocifs-" + Guid.NewGuid().ToString("N"));
             InstanceLeaseDuration = options?.InstanceLeaseDuration ?? TimeSpan.FromSeconds(30);
             BreakAcknowledgmentTimeout = options?.BreakAcknowledgmentTimeout ?? TimeSpan.FromSeconds(35);
+            _Options = options ?? new OpenCifsServerOptions();
             _BreakHandler = new BreakHandler(this);
             OpenCifsServerTelemetry.TrackSharedState(this);
         }
@@ -133,11 +134,14 @@ namespace OpenCIFS.Server
         {
             get
             {
-                List<KeyValuePair<OpenCifsServerHost, long>> entries = new List<KeyValuePair<OpenCifsServerHost, long>>(_Hosts);
-                entries.Sort((left, right) => left.Value.CompareTo(right.Value));
-                List<OpenCifsServerHost> hosts = new List<OpenCifsServerHost>(entries.Count);
+                // ToArray takes a consistent snapshot. Copying through ICollection<T> (new List<T>(dictionary)) reads
+                // Count and then copies, so a connection that registers in between throws ArgumentException and one
+                // that unregisters leaves default entries whose host is null.
+                KeyValuePair<OpenCifsServerHost, long>[] entries = _Hosts.ToArray();
+                Array.Sort(entries, (left, right) => left.Value.CompareTo(right.Value));
+                List<OpenCifsServerHost> hosts = new List<OpenCifsServerHost>(entries.Length);
 
-                for (int index = 0; index < entries.Count; index++)
+                for (int index = 0; index < entries.Length; index++)
                 {
                     hosts.Add(entries[index].Key);
                 }
@@ -283,9 +287,97 @@ namespace OpenCIFS.Server
 
                 durableOpenRecord.DetachedAtUtc = DateTimeOffset.UtcNow;
                 _DetachedDurableOpens[durableOpenRecord.PersistentFileId] = durableOpenRecord;
+                ScheduleDurableScavenger_NoLock();
             }
 
             durableOpenRecord.Published.TrySetResult(true);
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.2.2: arm the durable open scavenger timer for the earliest expiry among the detached durable
+        /// opens, so an open nobody reconnects is closed when its timeout lapses even when no request arrives (before,
+        /// expired opens were only released by the next CREATE or CLOSE on the instance, and kept their storage handle,
+        /// share mode and byte-range locks until then).
+        /// </summary>
+        private void ScheduleDurableScavenger_NoLock()
+        {
+            DateTimeOffset? earliest = null;
+
+            foreach (KeyValuePair<ulong, OpenCifsServerDurableOpenRecord> entry in _DetachedDurableOpens)
+            {
+                if (entry.Value.DurableTimeoutMs == 0)
+                {
+                    continue;
+                }
+
+                DateTimeOffset expiresAt = entry.Value.DetachedAtUtc.AddMilliseconds(entry.Value.DurableTimeoutMs);
+
+                if (earliest == null || expiresAt < earliest.Value)
+                {
+                    earliest = expiresAt;
+                }
+            }
+
+            if (earliest == null)
+            {
+                return;
+            }
+
+            if (_ScavengerDueUtc != null && _ScavengerDueUtc.Value <= earliest.Value)
+            {
+                return;
+            }
+
+            _ScavengerDueUtc = earliest.Value;
+            TimeSpan due = earliest.Value - DateTimeOffset.UtcNow;
+
+            if (due < TimeSpan.Zero)
+            {
+                due = TimeSpan.Zero;
+            }
+
+            _ScavengerTimer ??= new Timer(OnDurableScavengerTimer, null, Timeout.Infinite, Timeout.Infinite);
+            _ScavengerTimer.Change(due + TimeSpan.FromMilliseconds(10), Timeout.InfiniteTimeSpan);
+        }
+
+        private void OnDurableScavengerTimer(object? state)
+        {
+            _ = ScavengeExpiredDurableOpensAsync();
+        }
+
+        private async Task ScavengeExpiredDurableOpensAsync()
+        {
+            bool hasExpired;
+
+            lock (_Sync)
+            {
+                _ScavengerDueUtc = null;
+                PruneExpiredDetachedDurableOpens_NoLock(DateTimeOffset.UtcNow);
+                hasExpired = _ExpiredDurableOpens.Count != 0;
+                ScheduleDurableScavenger_NoLock();
+            }
+
+            if (!hasExpired)
+            {
+                return;
+            }
+
+            // Closing an open needs a host (its storage, shared-state and change-notify paths); a connection-less host
+            // of this instance does it, as the next CREATE of any connection would.
+            OpenCifsServerHost host = new OpenCifsServerHost(_Options, this);
+
+            try
+            {
+                await host.ReleaseExpiredDurableOpensAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                _Options.DiagnosticLogger?.Invoke("The durable open scavenger failed to close an expired open: " + exception.Message);
+            }
+            finally
+            {
+                host.UnregisterFromSharedState();
+            }
         }
 
         internal bool TryTakeDetachedDurableOpen(ulong persistentFileId, out OpenCifsServerDurableOpenRecord? durableOpenRecord)
@@ -675,6 +767,9 @@ namespace OpenCIFS.Server
         private readonly CancellationTokenSource _Fenced = new CancellationTokenSource();
         private readonly BreakHandler _BreakHandler;
         private readonly List<OpenCifsServerDurableOpenRecord> _ExpiredDurableOpens = new List<OpenCifsServerDurableOpenRecord>();
+        private readonly OpenCifsServerOptions _Options;
+        private Timer? _ScavengerTimer;
+        private DateTimeOffset? _ScavengerDueUtc;
         private readonly ConcurrentDictionary<OpenCifsServerHost, long> _Hosts = new ConcurrentDictionary<OpenCifsServerHost, long>();
 
         private long _NextHostSequence;
