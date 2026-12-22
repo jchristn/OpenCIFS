@@ -41,5 +41,26 @@ namespace OpenCIFS.Client
         /// Whether the client sent a lease-break acknowledgment for this notification.
         /// </summary>
         public bool WasAcknowledged { get; set; }
+
+        /// <summary>
+        /// File.LeaseEpoch before the notification. Always 0 below SMB 3.0.
+        /// </summary>
+        public ushort PreviousEpoch { get; set; }
+
+        /// <summary>
+        /// File.LeaseEpoch after the notification ([MS-SMB2] 3.2.5.19.2). Always 0 below SMB 3.0.
+        /// </summary>
+        public ushort NewEpoch { get; set; }
+
+        /// <summary>
+        /// Whether the notification was stale (its NewEpoch did not advance File.LeaseEpoch on SMB 3.x) and was ignored:
+        /// the lease state is unchanged and no acknowledgment was sent ([MS-SMB2] 3.2.5.19.2).
+        /// </summary>
+        public bool IsStale { get; set; }
+
+        /// <summary>
+        /// Whether the application must purge cached data for the file ([MS-SMB2] 3.2.5.19.2).
+        /// </summary>
+        public bool RequiresCachePurge { get; set; }
     }
 }

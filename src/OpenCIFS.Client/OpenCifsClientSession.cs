@@ -18,6 +18,7 @@
         private const int Smb2HeaderSignatureOffset = 48;
         private const int Smb2HeaderSignatureLength = 16;
         private const string ShareRootOpenPath = "\\";
+        private const ushort MaximumLeaseEpochAdvance = 32767;
 
         private readonly ConnectionState _ConnectionState = new ConnectionState();
         private SessionState _SessionState = new SessionState();
@@ -25,6 +26,7 @@
         private readonly Dictionary<ulong, RequestState> _PendingRequests = new Dictionary<ulong, RequestState>();
         private readonly Dictionary<uint, TreeConnectState> _Trees = new Dictionary<uint, TreeConnectState>();
         private readonly Dictionary<ulong, ClientOpenRecord> _Opens = new Dictionary<ulong, ClientOpenRecord>();
+        private readonly Dictionary<string, ClientLeaseRecord> _Leases = new Dictionary<string, ClientLeaseRecord>(StringComparer.Ordinal);
         private SmbDialect[]? _LastOfferedDialects;
         private Smb2SecurityMode _NegotiatedClientSecurityMode = Smb2SecurityMode.SigningEnabled;
         private Smb2GlobalCapabilities _NegotiatedClientCapabilities = Smb2GlobalCapabilities.None;
@@ -344,6 +346,11 @@
             return header;
         }
 
+        internal bool IsRequestPending(ulong messageId)
+        {
+            return _PendingRequests.ContainsKey(messageId);
+        }
+
         /// <summary>
         /// Create an SMB2 cancel request body.
         /// </summary>
@@ -442,11 +449,8 @@
 
             if ((responseHeader.Flags & Smb2HeaderFlags.AsyncCommand) != 0)
             {
-                if ((responseHeader.Flags & Smb2HeaderFlags.RelatedOperations) != 0)
-                {
-                    throw new OpenCifsClientProtocolException("Async SMB2 responses are not supported inside related compounded chains in the current slice.", nameof(responseHeader));
-                }
-
+                // [MS-SMB2] 3.2.5.1.5: any member of a compound, related or not, may go asynchronous; its interim
+                // response marks it async and its final response completes it.
                 // [MS-SMB2] 3.2.5.1.4: the credits of any response, interim or final, go into the sequence window; a
                 // grant of 0 is legal and adds nothing.
                 if (responseHeader.Status == NtStatus.Pending)
@@ -1447,7 +1451,7 @@
                 Smb2LeaseState effectiveLeaseState = requestedLeaseState == Smb2LeaseState.None
                     ? Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching
                     : requestedLeaseState;
-                createContexts.Add(CreateLeaseRequestContext(CreateLeaseKey(leaseKey), effectiveLeaseState));
+                createContexts.Add(CreateLeaseRequestContext(CreateLeaseKey(leaseKey), effectiveLeaseState, epoch: 0));
             }
 
             return CreateCreateRequestCore(
@@ -1481,6 +1485,11 @@
         /// <param name="leaseKey">Optional 16-byte SMB 2.1 lease key for a lease-backed reconnect request.</param>
         /// <param name="durableCreateGuid">Original SMB 3.x durable-handle create GUID when reconnecting a durable-handle v2 open.</param>
         /// <param name="useDurableHandleV2">Whether to emit the SMB 3.x durable-handle reconnect v2 context.</param>
+        /// <param name="leaseEpoch">
+        /// File.LeaseEpoch of the lease being re-requested on SMB 3.x ([MS-SMB2] 3.2.4.4), used when the lease key is
+        /// not tracked on this session (for example after the transport was lost). Default value: <c>0</c>. Ignored
+        /// below SMB 3.0 and when no lease is re-requested.
+        /// </param>
         /// <returns>Create request.</returns>
         public Smb2CreateRequest CreateDurableReconnectCreateRequest(
             uint treeId,
@@ -1496,7 +1505,8 @@
             Smb2LeaseState requestedLeaseState = Smb2LeaseState.None,
             byte[]? leaseKey = null,
             Guid durableCreateGuid = default,
-            bool useDurableHandleV2 = false)
+            bool useDurableHandleV2 = false,
+            ushort leaseEpoch = 0)
         {
             List<Smb2CreateContext> createContexts = new List<Smb2CreateContext>();
 
@@ -1527,11 +1537,16 @@
             if (requestedOplockLevel == Smb2OplockLevel.Lease && leaseKey != null)
             {
                 EnsureLeaseRequestSupported(createOptions);
+
+                // [MS-SMB2] 3.2.4.4: the lease is re-requested with LeaseState = File.LeaseState and, on 3.x, Epoch =
+                // File.LeaseEpoch. A lease still tracked on this session supplies its own epoch.
+                ushort effectiveEpoch = TryGetLeaseEpoch(leaseKey, out ushort trackedEpoch) ? trackedEpoch : leaseEpoch;
                 createContexts.Add(CreateLeaseRequestContext(
                     CreateLeaseKey(leaseKey),
                     requestedLeaseState == Smb2LeaseState.None
                         ? Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching
-                        : requestedLeaseState));
+                        : requestedLeaseState,
+                    effectiveEpoch));
             }
 
             return CreateCreateRequestCore(
@@ -1585,6 +1600,7 @@
             uint durableTimeoutMs = 0;
             bool isPersistent = false;
             Smb2CreateResponseLeaseContext? leaseResponseContext = null;
+            ushort? leaseEpoch = null;
 
             Smb2CreateContext[] createContexts = Smb2CreateContextCodec.Decode(response.CreateContexts);
 
@@ -1648,6 +1664,11 @@
                         LeaseKey = leaseV2.LeaseKey,
                         LeaseState = leaseV2.LeaseState
                     };
+
+                    if (NegotiatedDialect.HasValue && NegotiatedDialect.Value >= SmbDialect.Smb30)
+                    {
+                        leaseEpoch = leaseV2.Epoch;
+                    }
                 }
             }
 
@@ -1658,10 +1679,11 @@
 
             if (leaseResponseContext != null)
             {
-                openState.SetLease(leaseResponseContext.LeaseKey, leaseResponseContext.LeaseState);
-
-                // [MS-SMB2] 3.2.5.7: a lease is one state shared by every open that uses its key.
-                SetLeaseStateForKey(leaseResponseContext.LeaseKey, leaseResponseContext.LeaseState);
+                // [MS-SMB2] 3.2.5.7.4 and 3.2.5.7.5: the granted state goes to File.LeaseState (on 3.x only when the
+                // Epoch advances), and a lease is one state shared by every open that uses its key.
+                Smb2LeaseState fileLeaseState = ApplyLeaseGrant(leaseResponseContext.LeaseKey, leaseResponseContext.LeaseState, leaseEpoch);
+                openState.SetLease(leaseResponseContext.LeaseKey, fileLeaseState);
+                SetLeaseStateForKey(leaseResponseContext.LeaseKey, fileLeaseState);
             }
 
             if (_Opens.TryGetValue(response.VolatileFileId, out ClientOpenRecord? existingRecord))
@@ -1829,6 +1851,54 @@
             Smb2LeaseBreakNotificationValidator.Validate(notification);
             ClientOpenRecord openRecord = GetTrackedOpenByLeaseKey(treeId, notification.LeaseKey);
             Smb2LeaseState previousLeaseState = openRecord.State.LeaseState;
+            bool isSmb3 = NegotiatedDialect.HasValue && NegotiatedDialect.Value >= SmbDialect.Smb30;
+            ClientLeaseRecord leaseRecord = GetOrCreateLeaseRecord(notification.LeaseKey, previousLeaseState);
+            ushort previousEpoch = leaseRecord.Epoch;
+            bool requiresAcknowledgment = (notification.Flags & Smb2LeaseBreakNotificationFlags.AcknowledgmentRequired) != 0;
+
+            if (isSmb3)
+            {
+                // [MS-SMB2] 3.2.5.19.2: on 3.x the new LeaseState is taken only when NewEpoch differs from File.LeaseEpoch
+                // and (NewEpoch - File.LeaseEpoch) <= 32767 in 16-bit arithmetic; any other break is stale (it was
+                // already superseded) and leaves File.LeaseState and File.LeaseEpoch unchanged.
+                ushort epochDelta = unchecked((ushort)(notification.NewEpoch - previousEpoch));
+
+                if (epochDelta == 0 || epochDelta > MaximumLeaseEpochAdvance)
+                {
+                    return new OpenCifsClientLeaseBreakNotificationResult(
+                        openRecord.State,
+                        previousLeaseState,
+                        previousLeaseState,
+                        requiresAcknowledgment: false,
+                        previousEpoch,
+                        previousEpoch,
+                        isStale: true,
+                        requiresCachePurge: false);
+                }
+
+                if ((notification.NewLeaseState & ~notification.CurrentLeaseState) != 0)
+                {
+                    throw new OpenCifsClientProtocolException("The SMB2 lease-break notification new lease state is not a subset of its current lease state.", nameof(notification));
+                }
+
+                // [MS-SMB2] 3.2.5.19.2: losing READ caching, or a break that keeps the state but skips an epoch, means the
+                // application must purge its cached data for the file.
+                bool requiresCachePurge =
+                    ((previousLeaseState & Smb2LeaseState.ReadCaching) != 0 && (notification.NewLeaseState & Smb2LeaseState.ReadCaching) == 0) ||
+                    (previousLeaseState == notification.NewLeaseState && epochDelta > 1);
+                leaseRecord.LeaseState = notification.NewLeaseState;
+                leaseRecord.Epoch = notification.NewEpoch;
+                SetLeaseStateForKey(notification.LeaseKey, notification.NewLeaseState);
+                return new OpenCifsClientLeaseBreakNotificationResult(
+                    openRecord.State,
+                    previousLeaseState,
+                    notification.NewLeaseState,
+                    requiresAcknowledgment,
+                    previousEpoch,
+                    notification.NewEpoch,
+                    isStale: false,
+                    requiresCachePurge);
+            }
 
             if (previousLeaseState != notification.CurrentLeaseState)
             {
@@ -1840,12 +1910,41 @@
                 throw new OpenCifsClientProtocolException("The SMB2 lease-break notification new lease state is not a subset of the tracked open state.", nameof(notification));
             }
 
+            // [MS-SMB2] 2.2.23.2: on SMB 2.1 NewEpoch is reserved and ignored; the new LeaseState is copied (3.2.5.19.2).
+            leaseRecord.LeaseState = notification.NewLeaseState;
             SetLeaseStateForKey(notification.LeaseKey, notification.NewLeaseState);
             return new OpenCifsClientLeaseBreakNotificationResult(
                 openRecord.State,
                 previousLeaseState,
                 notification.NewLeaseState,
-                (notification.Flags & Smb2LeaseBreakNotificationFlags.AcknowledgmentRequired) != 0);
+                requiresAcknowledgment,
+                previousEpoch,
+                previousEpoch,
+                isStale: false,
+                requiresCachePurge: (previousLeaseState & Smb2LeaseState.ReadCaching) != 0 && (notification.NewLeaseState & Smb2LeaseState.ReadCaching) == 0);
+        }
+
+        /// <summary>
+        /// Get File.LeaseEpoch ([MS-SMB2] 3.2.1.5) of a lease held on this session: the epoch of the last lease state
+        /// change the server reported for the key, in an SMB2_CREATE_RESPONSE_LEASE_V2 (3.2.5.7.5) or a Lease Break
+        /// Notification (3.2.5.19.2). Always 0 below SMB 3.0.
+        /// </summary>
+        /// <param name="leaseKey">16-byte lease key.</param>
+        /// <param name="epoch">The tracked epoch, or 0 when the key is not tracked.</param>
+        /// <returns><c>true</c> when an open on this session holds a lease with <paramref name="leaseKey"/>.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="leaseKey"/> is null.</exception>
+        public bool TryGetLeaseEpoch(byte[] leaseKey, out ushort epoch)
+        {
+            ArgumentNullException.ThrowIfNull(leaseKey);
+
+            if (_Leases.TryGetValue(Convert.ToHexString(leaseKey), out ClientLeaseRecord? leaseRecord))
+            {
+                epoch = leaseRecord.Epoch;
+                return true;
+            }
+
+            epoch = 0;
+            return false;
         }
 
         /// <summary>
@@ -2987,6 +3086,91 @@
             return openRecord;
         }
 
+        private Smb2LeaseState ApplyLeaseGrant(byte[] leaseKey, Smb2LeaseState grantedState, ushort? grantedEpoch)
+        {
+            string id = Convert.ToHexString(leaseKey);
+
+            if (!_Leases.TryGetValue(id, out ClientLeaseRecord? leaseRecord))
+            {
+                _Leases[id] = new ClientLeaseRecord
+                {
+                    LeaseState = grantedState,
+                    Epoch = grantedEpoch ?? 0
+                };
+                return grantedState;
+            }
+
+            if (!grantedEpoch.HasValue)
+            {
+                // [MS-SMB2] 3.2.5.7.4: SMB2_CREATE_RESPONSE_LEASE copies LeaseState into File.LeaseState.
+                leaseRecord.LeaseState = grantedState;
+                return grantedState;
+            }
+
+            // [MS-SMB2] 3.2.5.7.5: a delta of 0 is no change, a positive delta (1 to 32767 in 16-bit arithmetic) sets
+            // File.LeaseState and File.LeaseEpoch from the context, and an epoch behind File.LeaseEpoch is older than the
+            // state the client already holds, so it is not applied.
+            ushort epochDelta = unchecked((ushort)(grantedEpoch.Value - leaseRecord.Epoch));
+
+            if (epochDelta != 0 && epochDelta <= MaximumLeaseEpochAdvance)
+            {
+                leaseRecord.LeaseState = grantedState;
+                leaseRecord.Epoch = grantedEpoch.Value;
+            }
+
+            return leaseRecord.LeaseState;
+        }
+
+        private ClientLeaseRecord GetOrCreateLeaseRecord(byte[] leaseKey, Smb2LeaseState leaseState)
+        {
+            string id = Convert.ToHexString(leaseKey);
+
+            if (!_Leases.TryGetValue(id, out ClientLeaseRecord? leaseRecord))
+            {
+                leaseRecord = new ClientLeaseRecord
+                {
+                    LeaseState = leaseState,
+                    Epoch = 0
+                };
+                _Leases[id] = leaseRecord;
+            }
+
+            return leaseRecord;
+        }
+
+        private void PruneUnusedLeases()
+        {
+            if (_Leases.Count == 0)
+            {
+                return;
+            }
+
+            HashSet<string> inUse = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (ClientOpenRecord openRecord in _Opens.Values)
+            {
+                if (openRecord.State.LeaseKey.Length == 16)
+                {
+                    inUse.Add(Convert.ToHexString(openRecord.State.LeaseKey));
+                }
+            }
+
+            List<string> unused = new List<string>();
+
+            foreach (string id in _Leases.Keys)
+            {
+                if (!inUse.Contains(id))
+                {
+                    unused.Add(id);
+                }
+            }
+
+            for (int index = 0; index < unused.Count; index++)
+            {
+                _Leases.Remove(unused[index]);
+            }
+        }
+
         private void SetLeaseStateForKey(byte[] leaseKey, Smb2LeaseState leaseState)
         {
             foreach (ClientOpenRecord openRecord in _Opens.Values)
@@ -3086,6 +3270,7 @@
             {
                 openRecord.State.Dispose();
                 _Opens.Remove(volatileFileId);
+                PruneUnusedLeases();
             }
         }
 
@@ -3176,18 +3361,18 @@
             }
         }
 
-        private Smb2CreateContext CreateLeaseRequestContext(byte[] leaseKey, Smb2LeaseState leaseState)
+        private Smb2CreateContext CreateLeaseRequestContext(byte[] leaseKey, Smb2LeaseState leaseState, ushort epoch)
         {
-            // [MS-SMB2] 3.2.4.3.8: SMB 3.x attaches SMB2_CREATE_REQUEST_LEASE_V2 (2.2.13.2.10) with Epoch 0; SMB 2.1
-            // attaches SMB2_CREATE_REQUEST_LEASE (2.2.13.2.8). The client holds no directory leases, so no parent
-            // lease key is ever set.
+            // [MS-SMB2] 3.2.4.3.8: SMB 3.x attaches SMB2_CREATE_REQUEST_LEASE_V2 (2.2.13.2.10), Epoch 0 on a new open
+            // and File.LeaseEpoch on an open reestablishment (3.2.4.4); SMB 2.1 attaches SMB2_CREATE_REQUEST_LEASE
+            // (2.2.13.2.8). The client holds no directory leases, so no parent lease key is ever set.
             if (NegotiatedDialect.HasValue && NegotiatedDialect.Value >= SmbDialect.Smb30)
             {
                 return new Smb2CreateRequestLeaseV2Context
                 {
                     LeaseKey = leaseKey,
                     LeaseState = leaseState,
-                    Epoch = 0
+                    Epoch = epoch
                 }.ToCreateContext();
             }
 
@@ -3232,6 +3417,8 @@
                 openRecord.State.Dispose();
                 _Opens.Remove(volatileFileId);
             }
+
+            PruneUnusedLeases();
         }
 
         private void ResetAuthenticatedState()
@@ -3242,6 +3429,7 @@
             }
 
             _Opens.Clear();
+            _Leases.Clear();
 
             foreach (TreeConnectState treeState in _Trees.Values)
             {
