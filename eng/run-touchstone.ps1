@@ -6,10 +6,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# The entire OpenCIFS Touchstone suite (Core, Server, Client, and Interop) is now
-# exposed through the single consolidated automated runner, OpenCIFS.Test.Automated,
-# which executes OpenCIFS.Test.Shared.AllSuites.All.
-$project = "src/OpenCIFS.Test.Automated/OpenCIFS.Test.Automated.csproj"
+# The entire OpenCIFS Touchstone suite (Core, Server, Client, Interop, and Telemetry) is
+# exposed through the single consolidated automated runner, src/Test.Automated,
+# which executes OpenCIFS.Test.Shared.AllSuites.All from src/Test.Shared.
+$project = "src/Test.Automated/Test.Automated.csproj"
 
 $runArgs = @(
     "run",

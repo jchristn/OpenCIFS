@@ -3,7 +3,6 @@ namespace Sample.OpenCifsServer
     using System;
     using System.IO;
     using System.Text.Json;
-    using System.Text.Json.Serialization;
     using System.Threading;
     using OpenCIFS.Server;
 
@@ -95,16 +94,14 @@ namespace Sample.OpenCifsServer
             }
 
             string json = File.ReadAllText(configurationPath);
-            JsonSerializerOptions serializerOptions = CreateSerializerOptions();
-            SampleServerConfiguration? configuration = JsonSerializer.Deserialize<SampleServerConfiguration>(json, serializerOptions);
+            SampleServerConfiguration? configuration = JsonSerializer.Deserialize(json, SampleServerJsonContext.Default.SampleServerConfiguration);
             return configuration ?? new SampleServerConfiguration();
         }
 
         private static void WriteDefaultConfiguration(string configurationPath)
         {
             SampleServerConfiguration configuration = new SampleServerConfiguration();
-            JsonSerializerOptions serializerOptions = CreateSerializerOptions();
-            string json = JsonSerializer.Serialize(configuration, serializerOptions);
+            string json = JsonSerializer.Serialize(configuration, SampleServerJsonContext.Default.SampleServerConfiguration);
             string? configurationDirectory = Path.GetDirectoryName(Path.GetFullPath(configurationPath));
 
             if (!String.IsNullOrEmpty(configurationDirectory))
@@ -127,18 +124,6 @@ namespace Sample.OpenCifsServer
             builder.AddAccount(account);
             builder.AddSrvsvcShareEnumerationEndpoint();
             return builder;
-        }
-
-        private static JsonSerializerOptions CreateSerializerOptions()
-        {
-            JsonSerializerOptions serializerOptions = new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true,
-                WriteIndented = true
-            };
-            serializerOptions.Converters.Add(new JsonStringEnumConverter());
-
-            return serializerOptions;
         }
 
         private static string FormatExceptionForConsole(Exception exception)

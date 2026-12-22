@@ -1,0 +1,49 @@
+namespace OpenCIFS.Test.Shared
+{
+    using System.Collections.Generic;
+    using OpenCIFS.Client.Tests.Shared;
+    using OpenCIFS.Core.Tests.Shared;
+    using OpenCIFS.Interop.Tests.Shared;
+    using OpenCIFS.Server.Tests.Shared;
+    using OpenCIFS.Telemetry.Tests.Shared;
+    using Touchstone.Core;
+
+    /// <summary>
+    /// Central Touchstone source of truth that aggregates every OpenCIFS shared suite
+    /// across the Core, Server, Client, and Interop domains. Every runner adapter
+    /// (automated CLI, AOT, xUnit v3, and NUnit) executes exactly this aggregate.
+    /// Implements <see cref="ITestSuiteProvider"/> with a public parameterless constructor so the
+    /// xUnit v3 adapter can rebuild rows by type in the process that runs them.
+    /// </summary>
+    public sealed class AllSuites : ITestSuiteProvider
+    {
+        /// <summary>
+        /// All shared Touchstone suites for the entire OpenCIFS platform, in execution order:
+        /// protocol/core foundations, then server, then client, then in-process interop loopback, then telemetry emission.
+        /// </summary>
+        public static IReadOnlyList<TestSuiteDescriptor> All
+        {
+            get
+            {
+                List<TestSuiteDescriptor> suites = new List<TestSuiteDescriptor>();
+                suites.AddRange(CoreTestSuites.All);
+                suites.AddRange(ServerTestSuites.All);
+                suites.AddRange(ClientTestSuites.All);
+                suites.AddRange(InteropTestSuites.All);
+                suites.AddRange(TelemetryTestSuites.All);
+                return suites;
+            }
+        }
+
+        /// <summary>
+        /// The same suites as <see cref="All"/>, with fresh descriptors on each access.
+        /// </summary>
+        public IReadOnlyList<TestSuiteDescriptor> Suites
+        {
+            get
+            {
+                return All;
+            }
+        }
+    }
+}

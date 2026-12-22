@@ -12,3 +12,5 @@ artifacts/
 *.log
 coverage/
 
+out/
+results-*.json
