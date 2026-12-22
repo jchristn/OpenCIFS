@@ -150,7 +150,7 @@ Every label value comes from a fixed set, including when a peer sends unknown va
 | `smb.status` | NT status name in upper snake case for every status OpenCIFS defines (`SUCCESS`, `PENDING`, `ACCESS_DENIED`, `LOGON_FAILURE`, `OBJECT_NAME_NOT_FOUND`, `SHARING_VIOLATION`, `DISK_FULL`, ...), otherwise `OTHER`. |
 | `smb.dialect`, `smb.dialect.min`, `smb.dialect.max` | `1.0`, `2.0.2`, `2.1`, `3.0`, `3.0.2`, `3.1.1`, `unknown`. |
 | `stage` | Packet stages `queued`, `decode`, `dispatch`, `encode`, `send`; error-only stage `storage`. |
-| `reason` | `client_closed`, `transport_error`, `protocol_error`, `server_error`, `shutdown`. |
+| `reason` | `client_closed`, `transport_error`, `protocol_error`, `server_error`, `shutdown`, `timeout` (FrameReceiveTimeout or UnauthenticatedConnectionTimeout), `limit` (refused by MaximumConnections). |
 | `smb.packet.kind` | `smb2`, `smb2_compound`, `smb1_negotiate`. |
 | `auth.mechanism` | `ntlm`, `spnego_ntlm`, `legacy_ntlm`, `kerberos` (rejected as unsupported), `unknown` (malformed first leg). |
 | `smb.session.kind` | `user`, `guest`, `anonymous`, `none` (failed). |
