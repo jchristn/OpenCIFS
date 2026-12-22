@@ -382,10 +382,12 @@ try {
 
         # A fresh server per dialect: no state from an earlier dialect's tests carries over. smb2.credits expects a
         # server that grants thousands of credits ([MS-SMB2] 3.3.1.2 leaves the number to the server), so the
-        # harness raises the sample host's limit from its default of 64.
+        # harness raises the sample host's limit from its default of 64. smb2.session.reauth2 re-authenticates as
+        # anonymous, an optional server setting ([MS-NLMP] 3.2.5.1.2) that smbd's test configuration allows, so the
+        # harness turns it on too.
         & docker rm -f $serverContainer 2>$null | Out-Null
         Start-OpenCifsConformanceServer -ContainerName $serverContainer -NetworkName $networkName -Alias $serverAlias -ImageName $serverImage `
-            -ServerArguments @("--require-signing", "false", "--require-encryption-for-smb3", "false", "--maximum-credits", "8192")
+            -ServerArguments @("--require-signing", "false", "--require-encryption-for-smb3", "false", "--maximum-credits", "8192", "--allow-anonymous", "true")
 
         try {
             foreach ($test in $run.Tests) {

@@ -10,13 +10,44 @@ namespace OpenCIFS.Compliance.Tests.Shared
     /// <summary>
     /// What the Docker conformance lanes need from the machine (Docker, privileged containers, pwsh, the smbtorture
     /// opt-in) and the reason a lane skips when something is missing. Every Docker object the lanes create is named
-    /// <c>ocifs-comp-dock-*</c>.
+    /// <c>ocifs-comp-dock-*</c>, or <c>&lt;OPENCIFS_DOCKER_NAME_PREFIX&gt;-*</c> when that variable is set.
     /// </summary>
     internal static class ComplianceDockerEnvironment
     {
         internal const string DockerTag = "docker";
 
-        internal const string NamePrefix = "ocifs-comp-dock";
+        internal const string DefaultNamePrefix = "ocifs-comp-dock";
+
+        internal const string NamePrefixVariable = "OPENCIFS_DOCKER_NAME_PREFIX";
+
+        /// <summary>
+        /// Prefix of every Docker object the lanes create: <c>OPENCIFS_DOCKER_NAME_PREFIX</c> when set (lower case
+        /// letters, digits and dashes), so concurrent runs on one Docker host keep apart, else <c>ocifs-comp-dock</c>.
+        /// </summary>
+        internal static string NamePrefix
+        {
+            get
+            {
+                string? value = Environment.GetEnvironmentVariable(NamePrefixVariable);
+
+                if (string.IsNullOrEmpty(value))
+                {
+                    return DefaultNamePrefix;
+                }
+
+                for (int index = 0; index < value.Length; index++)
+                {
+                    char c = value[index];
+
+                    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+                    {
+                        throw new InvalidOperationException(NamePrefixVariable + " may hold only lower case letters, digits and dashes: " + value);
+                    }
+                }
+
+                return value;
+            }
+        }
 
         internal const string SmbtortureEnableVariable = "OPENCIFS_SMBTORTURE_DOCKER";
 
