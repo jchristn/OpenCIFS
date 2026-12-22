@@ -702,6 +702,8 @@ namespace OpenCIFS.Server
                 TaskCompletionSource<bool>? started = null;
                 Smb2LeaseState current;
                 Smb2LeaseState newState;
+                Smb2LeaseState? pendingWithoutWait = null;
+                bool mustWait;
                 bool lowered = false;
 
                 lock (leaseRecord)
@@ -713,10 +715,20 @@ namespace OpenCIFS.Server
 
                     current = leaseRecord.LeaseState;
                     newState = ComputeLeaseAfterBreak(current, mask);
+                    mustWait = MustWaitForLeaseBreak(current, mask);
 
                     if (leaseRecord.IsBreaking)
                     {
-                        inProgress = leaseRecord.BreakCompletion;
+                        if (!mustWait)
+                        {
+                            // [MS-FSA] 2.1.4.12, cases (READ_CACHING|HANDLE_CACHING|BREAK_TO_*): an operation that does
+                            // not take handle caching away does not wait for a read-handle lease that is breaking.
+                            pendingWithoutWait = ComputeLeaseAfterBreak(leaseRecord.PendingBreakLeaseState, mask);
+                        }
+                        else
+                        {
+                            inProgress = leaseRecord.BreakCompletion;
+                        }
                     }
                     else if (newState == current)
                     {
@@ -741,6 +753,12 @@ namespace OpenCIFS.Server
                         leaseRecord.PendingBreakLeaseState = newState;
                         leaseRecord.BreakCompletion = started;
                     }
+                }
+
+                if (pendingWithoutWait.HasValue)
+                {
+                    await UpdateSharedLeaseAsync(openRecord, leaseRecord, pendingWithoutWait.Value, cancellationToken).ConfigureAwait(false);
+                    return new OpenCifsSharedBreakResult(openRecord.SharedOpenId, OpenCifsSharedBreakOutcome.Notified, pendingWithoutWait.Value);
                 }
 
                 if (inProgress != null)
@@ -788,31 +806,56 @@ namespace OpenCIFS.Server
                     return new OpenCifsSharedBreakResult(openRecord.SharedOpenId, OpenCifsSharedBreakOutcome.Notified, newState);
                 }
 
-                bool acknowledged = await WaitForBreakAsync(started, cancellationToken).ConfigureAwait(false);
-                Smb2LeaseState remaining;
-
-                lock (leaseRecord)
+                if (!mustWait)
                 {
-                    if (!acknowledged && leaseRecord.IsBreaking && ReferenceEquals(leaseRecord.BreakCompletion, started))
-                    {
-                        // [MS-SMB2] 3.3.6.5: the lease break acknowledgment timer expired; the lease is gone.
-                        leaseRecord.LeaseState = Smb2LeaseState.None;
-                        leaseRecord.PendingBreakLeaseState = Smb2LeaseState.None;
-                        leaseRecord.IsBreaking = false;
-                        leaseRecord.BreakCompletion = null;
-                    }
-
-                    remaining = leaseRecord.LeaseState;
+                    // [MS-FSA] 2.1.4.12, case (READ_CACHING|HANDLE_CACHING): the break of a read-handle lease that
+                    // keeps handle caching needs an acknowledgment, but the operation that caused it does not wait
+                    // for it (NeedToWait stays FALSE). The acknowledgment, or its timer, completes the break later.
+                    _ = ObserveBackgroundAsync(CompleteLeaseBreakAsync(openRecord, leaseRecord, started, CancellationToken.None));
+                    await UpdateSharedLeaseAsync(openRecord, leaseRecord, newState, cancellationToken).ConfigureAwait(false);
+                    return new OpenCifsSharedBreakResult(openRecord.SharedOpenId, OpenCifsSharedBreakOutcome.Notified, newState);
                 }
 
-                started.TrySetResult(acknowledged);
-                UpdateLeaseStateForTrackedOpens(leaseRecord);
-                await UpdateSharedLeaseAsync(openRecord, leaseRecord, cancellationToken).ConfigureAwait(false);
-                return new OpenCifsSharedBreakResult(
-                    openRecord.SharedOpenId,
-                    acknowledged ? OpenCifsSharedBreakOutcome.Acknowledged : OpenCifsSharedBreakOutcome.TimedOut,
-                    remaining);
+                return await CompleteLeaseBreakAsync(openRecord, leaseRecord, started, cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        /// <summary>
+        /// [MS-FSA] 2.1.4.12: whether the operation that breaks a lease waits for the acknowledgment. A lease with write
+        /// caching is exclusive and every break of it waits; a read-handle (or read) lease is shared and the operation
+        /// waits only when it takes handle caching away.
+        /// </summary>
+        private static bool MustWaitForLeaseBreak(Smb2LeaseState current, Smb2LeaseState mask)
+        {
+            return (current & Smb2LeaseState.WriteCaching) != 0 || (mask & Smb2LeaseState.HandleCaching) != 0;
+        }
+
+        private async Task<OpenCifsSharedBreakResult> CompleteLeaseBreakAsync(ServerOpenRecord openRecord, OpenCifsServerLeaseRecord leaseRecord, TaskCompletionSource<bool> started, CancellationToken cancellationToken)
+        {
+            bool acknowledged = await WaitForBreakAsync(started, cancellationToken).ConfigureAwait(false);
+            Smb2LeaseState remaining;
+
+            lock (leaseRecord)
+            {
+                if (!acknowledged && leaseRecord.IsBreaking && ReferenceEquals(leaseRecord.BreakCompletion, started))
+                {
+                    // [MS-SMB2] 3.3.6.5: the lease break acknowledgment timer expired; the lease is gone.
+                    leaseRecord.LeaseState = Smb2LeaseState.None;
+                    leaseRecord.PendingBreakLeaseState = Smb2LeaseState.None;
+                    leaseRecord.IsBreaking = false;
+                    leaseRecord.BreakCompletion = null;
+                }
+
+                remaining = leaseRecord.LeaseState;
+            }
+
+            started.TrySetResult(acknowledged);
+            UpdateLeaseStateForTrackedOpens(leaseRecord);
+            await UpdateSharedLeaseAsync(openRecord, leaseRecord, cancellationToken).ConfigureAwait(false);
+            return new OpenCifsSharedBreakResult(
+                openRecord.SharedOpenId,
+                acknowledged ? OpenCifsSharedBreakOutcome.Acknowledged : OpenCifsSharedBreakOutcome.TimedOut,
+                remaining);
         }
 
         /// <summary>
@@ -968,18 +1011,23 @@ namespace OpenCIFS.Server
         /// <summary>
         /// Write the state of a lease into the store entries of every open of this instance that uses it.
         /// </summary>
-        private async Task UpdateSharedLeaseAsync(ServerOpenRecord openRecord, OpenCifsServerLeaseRecord leaseRecord, CancellationToken cancellationToken)
+        private Task UpdateSharedLeaseAsync(ServerOpenRecord openRecord, OpenCifsServerLeaseRecord leaseRecord, CancellationToken cancellationToken)
         {
-            if (openRecord.FileKey == null)
-            {
-                return;
-            }
-
             Smb2LeaseState leaseState;
 
             lock (leaseRecord)
             {
                 leaseState = leaseRecord.LeaseState;
+            }
+
+            return UpdateSharedLeaseAsync(openRecord, leaseRecord, leaseState, cancellationToken);
+        }
+
+        private async Task UpdateSharedLeaseAsync(ServerOpenRecord openRecord, OpenCifsServerLeaseRecord leaseRecord, Smb2LeaseState leaseState, CancellationToken cancellationToken)
+        {
+            if (openRecord.FileKey == null)
+            {
+                return;
             }
 
             Guid leaseKey = leaseRecord.LeaseKeyGuid;

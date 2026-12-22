@@ -955,7 +955,7 @@ namespace OpenCIFS.Server
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                WriteDiagnostic("Background open cleanup failed: " + exception.Message);
+                WriteDiagnostic("Background open cleanup or lease break failed: " + exception.Message);
             }
         }
 
