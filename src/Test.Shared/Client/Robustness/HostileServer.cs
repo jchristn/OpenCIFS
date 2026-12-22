@@ -104,6 +104,21 @@ namespace OpenCIFS.Client.Tests.Shared
 
         internal int ResponsesSent => _ResponseIndex;
 
+        /// <summary>
+        /// Requests that arrived inside an SMB3 transform.
+        /// </summary>
+        internal int EncryptedRequests { get; private set; }
+
+        /// <summary>
+        /// DialectRevision to answer NEGOTIATE with instead of the server's dialect.
+        /// </summary>
+        internal ushort? NegotiateDialectRevision { get; set; }
+
+        /// <summary>
+        /// Negotiate contexts to answer an SMB 3.1.1 NEGOTIATE with instead of the server's own.
+        /// </summary>
+        internal List<ComplianceNegotiateContext>? NegotiateContexts { get; set; }
+
         internal HostileServerConnection? Connection => _Connection;
 
         internal static HostileServer Start(SmbDialect dialect, Func<HostileServer, HostileServerResponse, CancellationToken, Task>? hook, CancellationToken token, Action<HostileServer>? configure = null)
@@ -259,6 +274,7 @@ namespace OpenCIFS.Client.Tests.Shared
                     if (request.WasEncrypted)
                     {
                         encrypt = true;
+                        EncryptedRequests++;
                     }
 
                     HostileServerResponse response = Answer(request, ref lastCreatedFileId);
@@ -328,7 +344,9 @@ namespace OpenCIFS.Client.Tests.Shared
                         Buffer.BlockCopy(payload, 0, full, 4, payload.Length);
                         int count = Math.Clamp(partial.Value, 0, full.Length);
                         await connection.SendRawAsync(full.AsSpan(0, count).ToArray(), token).ConfigureAwait(false);
-                        after = HostileServerAfterSend.Stall;
+
+                        // A partial frame is followed by a stall, or by a close when the response asks for one.
+                        after = after == HostileServerAfterSend.Close ? HostileServerAfterSend.Close : HostileServerAfterSend.Stall;
                     }
                     else
                     {
@@ -565,7 +583,7 @@ namespace OpenCIFS.Client.Tests.Shared
             return new HostileServerResponse(index, request, message, sign, encrypt);
         }
 
-        private static byte[] Body(ComplianceClientWireMessage request)
+        internal static byte[] Body(ComplianceClientWireMessage request)
         {
             try
             {
@@ -597,7 +615,11 @@ namespace OpenCIFS.Client.Tests.Shared
 
             List<ComplianceNegotiateContext>? contexts = null;
 
-            if (Dialect == SmbDialect.Smb311)
+            if (NegotiateContexts != null)
+            {
+                contexts = NegotiateContexts;
+            }
+            else if (Dialect == SmbDialect.Smb311)
             {
                 contexts = new List<ComplianceNegotiateContext>
                 {
@@ -608,7 +630,7 @@ namespace OpenCIFS.Client.Tests.Shared
             }
 
             ushort securityMode = ComplianceSteps.SigningEnabled | ComplianceSteps.SigningRequired;
-            return ComplianceClientResponses.Negotiate(ComplianceDialects.Revision(Dialect), securityMode, capabilities, _ServerGuid, MaxSize, contexts);
+            return ComplianceClientResponses.Negotiate(NegotiateDialectRevision ?? ComplianceDialects.Revision(Dialect), securityMode, capabilities, _ServerGuid, MaxSize, contexts);
         }
 
         private byte[] SessionSetupBody(ComplianceClientWireMessage request, out NtStatus status, out bool sign)
