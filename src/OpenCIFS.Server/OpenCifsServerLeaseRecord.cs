@@ -30,6 +30,29 @@ namespace OpenCIFS.Server
 
         public bool IsBreaking { get; set; }
 
+        /// <summary>
+        /// Lease.Version ([MS-SMB2] 3.3.1.13): 2 when the lease was created by an SMB2_CREATE_REQUEST_LEASE_V2,
+        /// otherwise 1. Guarded by locking the record.
+        /// </summary>
+        public int Version { get; set; } = 1;
+
+        /// <summary>
+        /// Lease.Epoch ([MS-SMB2] 3.3.1.13), meaningful for version 2 leases. Guarded by locking the record.
+        /// </summary>
+        public ushort Epoch { get; set; }
+
+        /// <summary>
+        /// Lease.ParentLeaseKey ([MS-SMB2] 3.3.1.13), or null when the creating request did not set
+        /// SMB2_LEASE_FLAG_PARENT_LEASE_KEY_SET.
+        /// </summary>
+        public byte[]? ParentLeaseKey { get; set; }
+
+        /// <summary>
+        /// Lease.FileDeleteOnClose ([MS-SMB2] 3.3.1.13): an open of the lease was created with FILE_DELETE_ON_CLOSE.
+        /// Guarded by locking the record.
+        /// </summary>
+        public bool FileDeleteOnClose { get; set; }
+
         public int OpenCount { get; set; }
 
         /// <summary>
