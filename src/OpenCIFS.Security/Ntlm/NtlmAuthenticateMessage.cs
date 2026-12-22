@@ -79,7 +79,10 @@ namespace OpenCIFS.Security
             byte[] domainBytes = string.IsNullOrEmpty(DomainName) ? Array.Empty<byte>() : encoding.GetBytes(DomainName);
             byte[] userBytes = string.IsNullOrEmpty(UserName) ? Array.Empty<byte>() : encoding.GetBytes(UserName);
             byte[] workstationBytes = string.IsNullOrEmpty(Workstation) ? Array.Empty<byte>() : encoding.GetBytes(Workstation);
-            byte[] versionBytes = Version ?? Array.Empty<byte>();
+            // [MS-NLMP] 2.2.1.3: the 8-byte Version field is always present (all zero unless NTLMSSP_NEGOTIATE_VERSION
+            // is set) and the 16-byte MIC follows it at offset 72; a MIC written at offset 64 would not be found by a
+            // peer that follows the layout.
+            byte[] versionBytes = Version == null || Version.Length == 0 ? new byte[8] : Version;
             bool includeMic = IncludeMessageIntegrityCodeField || (MessageIntegrityCode != null && MessageIntegrityCode.Length != 0);
 
             uint preambleLength = checked((uint)(versionBytes.Length + (includeMic ? 16 : 0)));
@@ -159,7 +162,7 @@ namespace OpenCIFS.Security
 
             if (payloadOffset >= 88)
             {
-                message.Version = buffer.Slice(64, 8).ToArray();
+                message.Version = (flags & NtlmNegotiateFlags.Version) != 0 ? buffer.Slice(64, 8).ToArray() : null;
                 message.MessageIntegrityCode = buffer.Slice(72, 16).ToArray();
                 message.MessageIntegrityCodeOffset = 72;
                 message.IncludeMessageIntegrityCodeField = true;
@@ -170,7 +173,7 @@ namespace OpenCIFS.Security
                 message.MessageIntegrityCodeOffset = 64;
                 message.IncludeMessageIntegrityCodeField = true;
             }
-            else if (payloadOffset >= 72 && payloadOffset != 80)
+            else if (payloadOffset >= 72 && payloadOffset != 80 && (flags & NtlmNegotiateFlags.Version) != 0)
             {
                 message.Version = buffer.Slice(64, 8).ToArray();
             }
