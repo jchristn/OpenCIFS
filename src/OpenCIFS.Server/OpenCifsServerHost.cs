@@ -1395,13 +1395,12 @@ namespace OpenCIFS.Server
                 throw new ArgumentNullException(nameof(request), "Request cannot be null.");
             }
 
-            try
+            // [MS-SMB2] 3.3.5.4 fails a received request only for DialectCount 0, with STATUS_INVALID_PARAMETER. The rules
+            // in Smb2NegotiateRequestValidator are client-side construction rules (2.2.3): a server stores SecurityMode
+            // and ClientGuid as received and selects from the Dialects array, duplicates included.
+            if (request.DialectCount == 0)
             {
-                Smb2NegotiateRequestValidator.Validate(request);
-            }
-            catch (ProtocolValidationException exception)
-            {
-                failureReason = exception.Message;
+                failureReason = "The SMB2 negotiate request must carry at least one dialect.";
                 return NtStatus.InvalidParameter;
             }
 
@@ -1409,6 +1408,7 @@ namespace OpenCIFS.Server
             WriteDiagnostic(
                 "Negotiate request received: capabilities=" + request.Capabilities +
                 ", dialects=[" + String.Join(", ", request.Dialects) + "]" +
+                ", unrecognizedDialects=" + request.UnrecognizedDialectValues.Length +
                 ", negotiateContextCount=" + request.NegotiateContextCount +
                 ", negotiateContextBytes=" + request.NegotiateContextData.Length +
                 ", requireEncryptionForSmb3=" + Options.RequireEncryptionForSmb3 + ".");

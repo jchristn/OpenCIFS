@@ -33,7 +33,9 @@ namespace OpenCIFS.Protocol
         public ulong ClientStartTime { get; set; }
 
         /// <summary>
-        /// Client-offered SMB2/3 dialects.
+        /// Client-offered SMB2/3 dialects that this implementation recognizes.
+        /// A request parsed from the wire carries an empty array here when every offered value was unrecognized;
+        /// those values are kept in <see cref="UnrecognizedDialectValues"/>.
         /// </summary>
         public SmbDialect[] Dialects
         {
@@ -54,6 +56,35 @@ namespace OpenCIFS.Protocol
                 }
 
                 _Dialects = value;
+            }
+        }
+
+        /// <summary>
+        /// Dialect revision values from the Dialects array that this implementation does not recognize.
+        /// [MS-SMB2] 3.3.5.4 selects the greatest common dialect, so these values never cause a failure on their own;
+        /// they are kept so that the request round-trips and DialectCount stays the wire value.
+        /// They are serialized after <see cref="Dialects"/>.
+        /// </summary>
+        public ushort[] UnrecognizedDialectValues
+        {
+            get
+            {
+                return _UnrecognizedDialectValues;
+            }
+            set
+            {
+                _UnrecognizedDialectValues = value ?? throw new ArgumentNullException(nameof(UnrecognizedDialectValues), "UnrecognizedDialectValues cannot be null.");
+            }
+        }
+
+        /// <summary>
+        /// Total number of dialect revision values carried in the Dialects array, recognized or not.
+        /// </summary>
+        public int DialectCount
+        {
+            get
+            {
+                return Dialects.Length + UnrecognizedDialectValues.Length;
             }
         }
 
@@ -126,9 +157,21 @@ namespace OpenCIFS.Protocol
         /// <returns>Request-body bytes.</returns>
         public byte[] ToByteArray()
         {
+            int dialectCount = DialectCount;
+
+            if (dialectCount == 0)
+            {
+                throw new InvalidOperationException("An SMB2 negotiate request must carry at least one dialect value.");
+            }
+
+            if (dialectCount > UInt16.MaxValue)
+            {
+                throw new InvalidOperationException("An SMB2 negotiate request cannot carry more than 65535 dialect values.");
+            }
+
             LittleEndianWriter writer = new LittleEndianWriter();
             writer.WriteUInt16(StructureSize);
-            writer.WriteUInt16((ushort)Dialects.Length);
+            writer.WriteUInt16((ushort)dialectCount);
             writer.WriteUInt16((ushort)SecurityMode);
             writer.WriteUInt16(0);
             writer.WriteUInt32((uint)Capabilities);
@@ -137,7 +180,7 @@ namespace OpenCIFS.Protocol
 
             if (carriesSmb311Shape)
             {
-                int dialectBytesLength = Dialects.Length * sizeof(ushort);
+                int dialectBytesLength = dialectCount * sizeof(ushort);
                 int negotiateContextOffset = 0;
 
                 if (NegotiateContextCount != 0 || NegotiateContextData.Length != 0)
@@ -157,6 +200,11 @@ namespace OpenCIFS.Protocol
             for (int index = 0; index < Dialects.Length; index++)
             {
                 writer.WriteUInt16(SmbDialectCatalog.ToSmb2WireDialect(Dialects[index]));
+            }
+
+            for (int index = 0; index < UnrecognizedDialectValues.Length; index++)
+            {
+                writer.WriteUInt16(UnrecognizedDialectValues[index]);
             }
 
             if (carriesSmb311Shape && NegotiateContextData.Length != 0)
@@ -210,21 +258,34 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The SMB2 negotiate request must advertise at least one dialect.");
             }
 
-            SmbDialect[] dialects = new SmbDialect[dialectCount];
+            if (buffer.Length < FixedHeaderLength + (dialectCount * sizeof(ushort)))
+            {
+                throw new ProtocolEncodingException("The SMB2 negotiate request dialect array exceeds the available payload.");
+            }
+
+            // [MS-SMB2] 2.2.3 requires the array to contain at least one known revision, and 3.3.5.4 selects the
+            // greatest common dialect, so a value this implementation does not recognize is set aside, not rejected.
+            // When no common dialect remains, negotiation fails with STATUS_NOT_SUPPORTED.
+            List<SmbDialect> recognizedDialects = new List<SmbDialect>(dialectCount);
+            List<ushort> unrecognizedDialectValues = new List<ushort>();
 
             for (int index = 0; index < dialectCount; index++)
             {
                 ushort wireDialect = reader.ReadUInt16();
 
-                if (!SmbDialectCatalog.TryFromSmb2WireDialect(wireDialect, out SmbDialect dialect))
+                if (SmbDialectCatalog.TryFromSmb2WireDialect(wireDialect, out SmbDialect dialect))
                 {
-                    throw new ProtocolEncodingException("The SMB2 negotiate request contains an unknown dialect value.");
+                    recognizedDialects.Add(dialect);
                 }
-
-                dialects[index] = dialect;
+                else
+                {
+                    unrecognizedDialectValues.Add(wireDialect);
+                }
             }
 
-            request.Dialects = dialects;
+            SmbDialect[] dialects = recognizedDialects.ToArray();
+            request._Dialects = dialects;
+            request.UnrecognizedDialectValues = unrecognizedDialectValues.ToArray();
 
             if (Array.IndexOf(dialects, SmbDialect.Smb311) >= 0)
             {
@@ -263,6 +324,7 @@ namespace OpenCIFS.Protocol
 
         private SmbDialect[] _Dialects = new SmbDialect[] { SmbDialect.Smb2002 };
         private byte[] _NegotiateContextData = Array.Empty<byte>();
+        private ushort[] _UnrecognizedDialectValues = Array.Empty<ushort>();
 
         private static int AlignToEight(int value)
         {

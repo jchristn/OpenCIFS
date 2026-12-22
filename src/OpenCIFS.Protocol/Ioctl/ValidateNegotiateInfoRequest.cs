@@ -1,6 +1,7 @@
 namespace OpenCIFS.Protocol
 {
     using System;
+    using System.Collections.Generic;
 
     /// <summary>
     /// VALIDATE_NEGOTIATE_INFO request payload carried in FSCTL_VALIDATE_NEGOTIATE_INFO.
@@ -25,7 +26,9 @@ namespace OpenCIFS.Protocol
         public Smb2SecurityMode SecurityMode { get; set; } = Smb2SecurityMode.SigningEnabled;
 
         /// <summary>
-        /// Client-offered dialect list from the original negotiate exchange.
+        /// Client-offered dialects from the original negotiate exchange that this implementation recognizes.
+        /// A request parsed from the wire carries an empty array here when every offered value was unrecognized;
+        /// those values are kept in <see cref="UnrecognizedDialectValues"/>.
         /// </summary>
         public SmbDialect[] Dialects
         {
@@ -50,20 +53,54 @@ namespace OpenCIFS.Protocol
         }
 
         /// <summary>
+        /// Dialect revision values from the Dialects array that this implementation does not recognize.
+        /// [MS-SMB2] 3.3.5.15.12 compares the greatest common dialect with Connection.Dialect, so these values never
+        /// cause a failure on their own. They are serialized after <see cref="Dialects"/>.
+        /// </summary>
+        public ushort[] UnrecognizedDialectValues
+        {
+            get
+            {
+                return _UnrecognizedDialectValues;
+            }
+            set
+            {
+                _UnrecognizedDialectValues = value ?? throw new ArgumentNullException(nameof(UnrecognizedDialectValues), "UnrecognizedDialectValues cannot be null.");
+            }
+        }
+
+        /// <summary>
         /// Serialize the request to wire format.
         /// </summary>
         /// <returns>Serialized bytes.</returns>
         public byte[] ToByteArray()
         {
+            int dialectCount = Dialects.Length + UnrecognizedDialectValues.Length;
+
+            if (dialectCount == 0)
+            {
+                throw new InvalidOperationException("A VALIDATE_NEGOTIATE_INFO request must carry at least one dialect value.");
+            }
+
+            if (dialectCount > UInt16.MaxValue)
+            {
+                throw new InvalidOperationException("A VALIDATE_NEGOTIATE_INFO request cannot carry more than 65535 dialect values.");
+            }
+
             LittleEndianWriter writer = new LittleEndianWriter();
             writer.WriteUInt32((uint)Capabilities);
             writer.WriteBytes(ClientGuid.ToByteArray());
             writer.WriteUInt16((ushort)SecurityMode);
-            writer.WriteUInt16((ushort)Dialects.Length);
+            writer.WriteUInt16((ushort)dialectCount);
 
             for (int index = 0; index < Dialects.Length; index++)
             {
                 writer.WriteUInt16(SmbDialectCatalog.ToSmb2WireDialect(Dialects[index]));
+            }
+
+            for (int index = 0; index < UnrecognizedDialectValues.Length; index++)
+            {
+                writer.WriteUInt16(UnrecognizedDialectValues[index]);
             }
 
             return writer.ToArray();
@@ -102,24 +139,31 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The VALIDATE_NEGOTIATE_INFO request dialect payload length does not match the available buffer.");
             }
 
-            SmbDialect[] dialects = new SmbDialect[dialectCount];
+            // [MS-SMB2] 3.3.5.15.12 determines the greatest common dialect, so a value this implementation does not
+            // recognize is set aside, not rejected.
+            List<SmbDialect> recognizedDialects = new List<SmbDialect>(dialectCount);
+            List<ushort> unrecognizedDialectValues = new List<ushort>();
 
-            for (int index = 0; index < dialects.Length; index++)
+            for (int index = 0; index < dialectCount; index++)
             {
                 ushort wireDialect = reader.ReadUInt16();
 
-                if (!SmbDialectCatalog.TryFromSmb2WireDialect(wireDialect, out SmbDialect dialect))
+                if (SmbDialectCatalog.TryFromSmb2WireDialect(wireDialect, out SmbDialect dialect))
                 {
-                    throw new ProtocolEncodingException("The VALIDATE_NEGOTIATE_INFO request contains an unknown dialect value.");
+                    recognizedDialects.Add(dialect);
                 }
-
-                dialects[index] = dialect;
+                else
+                {
+                    unrecognizedDialectValues.Add(wireDialect);
+                }
             }
 
-            request.Dialects = dialects;
+            request._Dialects = recognizedDialects.ToArray();
+            request.UnrecognizedDialectValues = unrecognizedDialectValues.ToArray();
             return request;
         }
 
         private SmbDialect[] _Dialects = new SmbDialect[] { SmbDialect.Smb2002 };
+        private ushort[] _UnrecognizedDialectValues = Array.Empty<ushort>();
     }
 }
