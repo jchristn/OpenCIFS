@@ -33,6 +33,7 @@
                 suites.AddRange(InteropTestSuites.All);
                 suites.AddRange(TelemetryTestSuites.All);
                 suites.Add(SeamSuite.Create());
+                suites.Add(SampleShareStorageSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 return suites;
             }

@@ -37,6 +37,11 @@ namespace Sample.OpenCifsServer
         public string SharePath { get; set; } = "SampleShare";
 
         /// <summary>
+        /// Where the share content is kept. Default <see cref="SampleServerShareStorage.LocalDisk" />.
+        /// </summary>
+        public SampleServerShareStorage ShareStorage { get; set; } = SampleServerShareStorage.LocalDisk;
+
+        /// <summary>
         /// Minimum negotiated dialect.
         /// </summary>
         public SmbDialect MinimumDialect { get; set; } = SmbDialect.Smb2002;
@@ -110,6 +115,7 @@ namespace Sample.OpenCifsServer
                 BindPort = options.BindPort ?? BindPort,
                 ShareName = options.ShareName ?? ShareName,
                 SharePath = options.SharePath ?? SharePath,
+                ShareStorage = options.ShareStorage ?? ShareStorage,
                 MinimumDialect = options.MinimumDialect ?? MinimumDialect,
                 MaximumDialect = options.MaximumDialect ?? MaximumDialect,
                 RequireSigning = options.RequireSigning ?? RequireSigning,

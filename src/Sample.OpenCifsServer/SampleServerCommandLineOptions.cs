@@ -53,6 +53,11 @@ namespace Sample.OpenCifsServer
         public string? SharePath { get; set; }
 
         /// <summary>
+        /// Optional share-storage override (<c>--share-storage local-disk|in-memory</c>).
+        /// </summary>
+        public SampleServerShareStorage? ShareStorage { get; set; }
+
+        /// <summary>
         /// Optional minimum-dialect override.
         /// </summary>
         public SmbDialect? MinimumDialect { get; set; }

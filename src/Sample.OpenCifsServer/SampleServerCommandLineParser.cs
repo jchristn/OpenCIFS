@@ -50,6 +50,9 @@ namespace Sample.OpenCifsServer
                     case "--share-path":
                         options.SharePath = ReadValue(args, ref index, argument);
                         break;
+                    case "--share-storage":
+                        options.ShareStorage = ParseShareStorage(argument, ReadValue(args, ref index, argument));
+                        break;
                     case "--minimum-dialect":
                         options.MinimumDialect = ParseDialect(argument, ReadValue(args, ref index, argument));
                         break;
@@ -143,6 +146,17 @@ namespace Sample.OpenCifsServer
             if (!Int32.TryParse(value, out int parsedValue))
             {
                 throw new ArgumentException("Invalid integer value for " + argumentName + ": " + value + ".");
+            }
+
+            return parsedValue;
+        }
+
+        private static SampleServerShareStorage ParseShareStorage(string argumentName, string value)
+        {
+            if (!Enum.TryParse(value.Replace("-", string.Empty, StringComparison.Ordinal), ignoreCase: true, out SampleServerShareStorage parsedValue) ||
+                !Enum.IsDefined(parsedValue))
+            {
+                throw new ArgumentException("Invalid share storage value for " + argumentName + ": " + value + ". Use local-disk or in-memory.");
             }
 
             return parsedValue;
