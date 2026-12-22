@@ -10,6 +10,8 @@ namespace OpenCIFS.Server
     public sealed partial class OpenCifsServerHost
     {
         private const int RenameInformationFixedLength = 20;
+        private const int FileBasicInformationMinimumLength = 36;
+        private const int FileBasicInformationEncodedLength = 40;
 
         /// <summary>
         /// Handle an SMB2 query-info request ([MS-SMB2] 3.3.5.20).
@@ -25,7 +27,6 @@ namespace OpenCIFS.Server
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            Smb2QueryInfoRequestValidator.Validate(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -40,6 +41,21 @@ namespace OpenCIFS.Server
             if (openRecord.IsNamedPipeEndpoint || openRecord.Handle == null)
             {
                 return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
+            }
+
+            NtStatus infoTypeStatus = OpenCifsServerRequestChecks.CheckInfoType(request.InfoType);
+
+            if (infoTypeStatus != NtStatus.Success)
+            {
+                return CreateOperationResult(infoTypeStatus, new Smb2QueryInfoResponse());
+            }
+
+            byte informationClass = (byte)request.FileInfoClass;
+
+            if (request.InfoType == Smb2InfoType.File ? !OpenCifsServerRequestChecks.IsQueryableFileInformationClass(informationClass) : !OpenCifsServerRequestChecks.IsQueryableFileSystemInformationClass(informationClass))
+            {
+                // [MS-SMB2] 3.3.5.20.1, 3.3.5.20.2: a class that cannot be queried.
+                return CreateOperationResult(NtStatus.InvalidInfoClass, new Smb2QueryInfoResponse());
             }
 
             if (request.InputBuffer.Length != 0 || request.AdditionalInformation != 0 || request.Flags != 0)
@@ -89,9 +105,17 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(MapStorageException(exception), new Smb2QueryInfoResponse());
             }
 
+            NtStatus queryStatus = NtStatus.Success;
+
             if (request.OutputBufferLength < outputBuffer.Length)
             {
-                return CreateOperationResult(NtStatus.BufferTooSmall, new Smb2QueryInfoResponse());
+                if (request.OutputBufferLength < OpenCifsServerRequestChecks.GetQueryFixedLength(request.InfoType, informationClass, outputBuffer.Length))
+                {
+                    return CreateOperationResult(NtStatus.InfoLengthMismatch, new Smb2QueryInfoResponse());
+                }
+
+                outputBuffer = outputBuffer.AsSpan(0, (int)request.OutputBufferLength).ToArray();
+                queryStatus = NtStatus.BufferOverflow;
             }
 
             Smb2QueryInfoResponse response = new Smb2QueryInfoResponse
@@ -99,7 +123,7 @@ namespace OpenCIFS.Server
                 OutputBuffer = outputBuffer
             };
             Smb2QueryInfoResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
+            return CreateOperationResult(queryStatus, response);
         }
 
         /// <summary>
@@ -116,7 +140,6 @@ namespace OpenCIFS.Server
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            Smb2SetInfoRequestValidator.Validate(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -177,9 +200,26 @@ namespace OpenCIFS.Server
 
         private async Task<NtStatus> ApplySetInfoAsync(ServerOpenRecord openRecord, Smb2SetInfoRequest request, CancellationToken cancellationToken)
         {
+            NtStatus infoTypeStatus = OpenCifsServerRequestChecks.CheckInfoType(request.InfoType);
+
+            if (infoTypeStatus != NtStatus.Success)
+            {
+                return infoTypeStatus;
+            }
+
             if (request.InfoType != Smb2InfoType.File)
             {
+                // [MS-SMB2] 3.3.5.21.2: the storage seam has no settable file system information.
                 return NtStatus.NotSupported;
+            }
+
+            // [MS-FSA] 2.1.5.15: an input buffer smaller than the class is STATUS_INFO_LENGTH_MISMATCH; a larger one is
+            // accepted and the extra bytes are ignored.
+            int requiredLength = GetSetInfoFixedLength(request.FileInfoClass);
+
+            if (requiredLength > 0 && request.Buffer.Length < requiredLength)
+            {
+                return NtStatus.InfoLengthMismatch;
             }
 
             switch (request.FileInfoClass)
@@ -190,7 +230,10 @@ namespace OpenCIFS.Server
                         return NtStatus.AccessDenied;
                     }
 
-                    return await ApplyFileBasicInformationAsync(openRecord, FileBasicInformation.ReadFrom(request.Buffer), cancellationToken).ConfigureAwait(false);
+                    // The four reserved bytes that end FILE_BASIC_INFORMATION ([MS-FSCC] 2.4.7) may be left out.
+                    byte[] basicBuffer = new byte[FileBasicInformationEncodedLength];
+                    request.Buffer.AsSpan(0, Math.Min(request.Buffer.Length, FileBasicInformationEncodedLength)).CopyTo(basicBuffer);
+                    return await ApplyFileBasicInformationAsync(openRecord, FileBasicInformation.ReadFrom(basicBuffer), cancellationToken).ConfigureAwait(false);
                 case FileInformationClass.AllocationInformation:
                     if (!CanWriteData(openRecord.DesiredAccess))
                     {
@@ -202,7 +245,7 @@ namespace OpenCIFS.Server
                         return NtStatus.InvalidParameter;
                     }
 
-                    FileAllocationInformation allocationInformation = FileAllocationInformation.ReadFrom(request.Buffer);
+                    FileAllocationInformation allocationInformation = FileAllocationInformation.ReadFrom(request.Buffer.AsMemory(0, 8));
 
                     if (allocationInformation.AllocationSize > Int64.MaxValue)
                     {
@@ -224,7 +267,7 @@ namespace OpenCIFS.Server
                         return NtStatus.InvalidParameter;
                     }
 
-                    FileEndOfFileInformation endOfFileInformation = FileEndOfFileInformation.ReadFrom(request.Buffer);
+                    FileEndOfFileInformation endOfFileInformation = FileEndOfFileInformation.ReadFrom(request.Buffer.AsMemory(0, 8));
 
                     if (endOfFileInformation.EndOfFile > Int64.MaxValue)
                     {
@@ -241,8 +284,8 @@ namespace OpenCIFS.Server
                         return NtStatus.AccessDenied;
                     }
 
-                    FileDispositionInformation dispositionInformation = FileDispositionInformation.ReadFrom(request.Buffer);
-                    return await ApplyDeletePendingStateAsync(openRecord, dispositionInformation.DeletePending, cancellationToken).ConfigureAwait(false);
+                    // [MS-FSCC] 2.4.11: DeletePending is a BOOLEAN, so any non-zero value requests the delete.
+                    return await ApplyDeletePendingStateAsync(openRecord, request.Buffer[0] != 0, cancellationToken).ConfigureAwait(false);
                 case FileInformationClass.RenameInformation:
                     if (request.Buffer.Length < RenameInformationFixedLength)
                     {
@@ -259,6 +302,22 @@ namespace OpenCIFS.Server
                     // [MS-SMB2] 3.3.5.21.1: classes [MS-FSCC] 2.4 documents as settable are STATUS_NOT_SUPPORTED when the
                     // store does not implement them; every other class is STATUS_INVALID_INFO_CLASS.
                     return IsSettableFileInformationClass(request.FileInfoClass) ? NtStatus.NotSupported : NtStatus.InvalidInfoClass;
+            }
+        }
+
+        private static int GetSetInfoFixedLength(FileInformationClass informationClass)
+        {
+            switch (informationClass)
+            {
+                case FileInformationClass.BasicInformation:
+                    return FileBasicInformationMinimumLength;
+                case FileInformationClass.AllocationInformation:
+                case FileInformationClass.EndOfFileInformation:
+                    return 8;
+                case FileInformationClass.DispositionInformation:
+                    return 1;
+                default:
+                    return 0;
             }
         }
 
@@ -661,6 +720,18 @@ namespace OpenCIFS.Server
                 return NtStatus.Success;
             }
 
+            NtStatus status = await CheckCanDeleteAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+            if (status == NtStatus.Success)
+            {
+                SetDeletePendingForFile(openRecord, deletePending: true);
+            }
+
+            return status;
+        }
+
+        private async Task<NtStatus> CheckCanDeleteAsync(ServerOpenRecord openRecord, CancellationToken cancellationToken)
+        {
             OpenCifsFileInformation information = await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle!, cancellationToken).ConfigureAwait(false);
 
             if ((information.FileAttributes & ProtocolFileAttributes.ReadOnly) != 0)
@@ -679,7 +750,6 @@ namespace OpenCIFS.Server
                 return NtStatus.DirectoryNotEmpty;
             }
 
-            SetDeletePendingForFile(openRecord, deletePending: true);
             return NtStatus.Success;
         }
 

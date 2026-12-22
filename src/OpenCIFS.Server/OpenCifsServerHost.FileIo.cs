@@ -577,7 +577,7 @@ namespace OpenCIFS.Server
                 CanDelete = openRecord.CanDelete,
                 GrantedOplockLevel = openRecord.GrantedOplockLevel,
                 LeaseRecord = openRecord.LeaseRecord,
-                IsDeletePending = openRecord.State.IsDeletePending,
+                IsDeletePending = openRecord.State.IsDeletePending || openRecord.DeleteOnClose,
                 SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
                 SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
                 SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates
@@ -642,6 +642,11 @@ namespace OpenCIFS.Server
 
                 if (openRecord.FileSystem != null && openRecord.Handle != null && openRecord.CallerContext != null)
                 {
+                    if (openRecord.DeleteOnClose && !openRecord.State.IsDeletePending)
+                    {
+                        SetDeletePendingForFile(openRecord, deletePending: true);
+                    }
+
                     _SharedState.QueueHandleRelease(new OpenCifsServerDurableOpenRecord
                     {
                         ShareName = openRecord.ShareName,
@@ -673,6 +678,11 @@ namespace OpenCIFS.Server
             if (!sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord))
             {
                 return;
+            }
+
+            if (openRecord.DeleteOnClose && openRecord.FileSystem != null && !openRecord.State.IsDeletePending)
+            {
+                SetDeletePendingForFile(openRecord, deletePending: true);
             }
 
             bool deletePending = openRecord.State.IsDeletePending;

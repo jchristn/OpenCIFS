@@ -1,4 +1,4 @@
-namespace OpenCIFS.Test.Shared
+﻿namespace OpenCIFS.Test.Shared
 {
     using System.Collections.Generic;
     using OpenCIFS.Client.Tests.Shared;
@@ -32,6 +32,7 @@ namespace OpenCIFS.Test.Shared
                 suites.AddRange(ClientTestSuites.All);
                 suites.AddRange(InteropTestSuites.All);
                 suites.AddRange(TelemetryTestSuites.All);
+                suites.Add(SeamSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 return suites;
             }

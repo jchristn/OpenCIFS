@@ -2113,8 +2113,9 @@
                                 TestAssertions.Equal(NtStatus.Success, shareRootOpenResult.Status, "Expected empty-name share-root opens to succeed for the bounded Windows-compatible slice.");
                                 TestAssertions.True((shareRootOpenResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0, "Expected empty-name share-root opens to resolve to a directory.");
 
-                                TestAssertions.Throws<ProtocolValidationException>(
-                                    () => host.HandleCreate(
+                                TestAssertions.Equal(
+                                    NtStatus.FileIsADirectory,
+                                    host.HandleCreate(
                                         sessionId,
                                         treeConnectResult.TreeId,
                                         new Smb2CreateRequest
@@ -2128,8 +2129,8 @@
                                             CreateOptions = Smb2CreateOptions.NonDirectoryFile,
                                             Name = string.Empty,
                                             CreateContexts = Array.Empty<byte>()
-                                        }),
-                                    "Expected empty-name create requests that demand non-directory opens to remain rejected.");
+                                        }).Status,
+                                    "Expected empty-name create requests that demand non-directory opens to be STATUS_FILE_IS_A_DIRECTORY ([MS-FSA] 2.1.5.1).");
 
                                 OpenCifsServerHostBuilder rejectingBuilder = new OpenCifsServerHostBuilder(new OpenCifsServerOptions
                                 {
@@ -4158,7 +4159,8 @@
                                     sessionId,
                                     treeId,
                                     CreateFileCreateRequest("delete-me.txt", Smb2CreateDisposition.Open, desiredAccess: 0x80000000U, shareAccess: 0x00000007U));
-                                TestAssertions.Equal(NtStatus.DeletePending, deletePendingOpen.Status, "Expected a new open against a delete-pending file to fail.");
+                                TestAssertions.Equal(NtStatus.Success, deletePendingOpen.Status, "Expected FILE_DELETE_ON_CLOSE to take effect only when its open closes ([MS-FSA] 2.1.5.1, 2.1.5.4).");
+                                host.HandleClose(sessionId, treeId, new Smb2CloseRequest { PersistentFileId = deletePendingOpen.Response.PersistentFileId, VolatileFileId = deletePendingOpen.Response.VolatileFileId });
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> deleteOnCloseClose = host.HandleClose(
                                     sessionId,
@@ -4523,8 +4525,8 @@
                                 OpenCifsServerOperationResult<Smb2CreateResponse> pendingChildCreate = host.HandleCreate(
                                     sessionId,
                                     treeId,
-                                    CreateFileCreateRequest("existing-empty\\child.txt", Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.DeletePending, pendingChildCreate.Status, "Expected child creates beneath a delete-pending directory to fail.");
+                                    CreateFileCreateRequest("existing-empty\\child.txt", Smb2CreateDisposition.Open));
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, pendingChildCreate.Status, "Expected FILE_DELETE_ON_CLOSE to leave the directory usable until its open closes ([MS-FSA] 2.1.5.1, 2.1.5.4).");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> deleteOnCloseDirectoryClose = host.HandleClose(
                                     sessionId,
@@ -6030,7 +6032,7 @@
                                         VolatileFileId = fullOpen.Response.VolatileFileId,
                                         InputBuffer = Array.Empty<byte>()
                                     });
-                                TestAssertions.Equal(NtStatus.BufferTooSmall, bufferTooSmallResult.Status, "Expected undersized metadata output buffers to be rejected.");
+                                TestAssertions.Equal(NtStatus.InfoLengthMismatch, bufferTooSmallResult.Status, "Expected undersized metadata output buffers to be rejected ([MS-FSA] 2.1.5.12).");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> unsupportedFileSystemInfoResult = host.HandleQueryInfo(
                                     sessionId,

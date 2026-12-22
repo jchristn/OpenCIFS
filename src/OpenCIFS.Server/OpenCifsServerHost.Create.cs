@@ -34,12 +34,18 @@ namespace OpenCIFS.Server
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            Smb2CreateRequestValidator.Validate(request);
             await ReleaseExpiredDurableOpensAsync(cancellationToken).ConfigureAwait(false);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord, out ServerTreeRecord? treeRecord) || sessionRecord == null || treeRecord == null)
             {
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
+            }
+
+            NtStatus requestStatus = OpenCifsServerRequestChecks.CheckCreate(request);
+
+            if (requestStatus != NtStatus.Success)
+            {
+                return CreateOperationResult(requestStatus, new Smb2CreateResponse());
             }
 
             if (TryMatchDfsReferral(treeRecord.ShareName, request.Name, out _, out _))
@@ -411,13 +417,17 @@ namespace OpenCIFS.Server
 
             if (deleteOnClose)
             {
-                NtStatus deletePendingStatus = await ApplyDeletePendingStateAsync(openRecord, deletePending: true, cancellationToken).ConfigureAwait(false);
+                // [MS-FSA] 2.1.5.1.2.1: the checks a delete would make are applied now; the file becomes delete-pending
+                // when this open is closed ([MS-FSA] 2.1.5.4), so other opens succeed until then.
+                NtStatus deleteStatus = await CheckCanDeleteAsync(openRecord, cancellationToken).ConfigureAwait(false);
 
-                if (deletePendingStatus != NtStatus.Success)
+                if (deleteStatus != NtStatus.Success)
                 {
                     await CloseOpenRecordAsync(sessionRecord, fileId, cancellationToken).ConfigureAwait(false);
-                    return CreateOperationResult(deletePendingStatus, new Smb2CreateResponse());
+                    return CreateOperationResult(deleteStatus, new Smb2CreateResponse());
                 }
+
+                openRecord.DeleteOnClose = true;
             }
 
             FileMetadata metadata = ToFileMetadata(information);

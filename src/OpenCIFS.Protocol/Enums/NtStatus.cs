@@ -221,6 +221,11 @@ namespace OpenCIFS.Protocol
         BadNetworkName = 0xC00000CC,
 
         /// <summary>
+        /// The impersonation level is not valid ([MS-SMB2] 3.3.5.9).
+        /// </summary>
+        BadImpersonationLevel = 0xC00000A5,
+
+        /// <summary>
         /// Too many open files. <c>STATUS_TOO_MANY_OPENED_FILES</c>.
         /// </summary>
         TooManyOpenedFiles = 0xC000011F,

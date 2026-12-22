@@ -3977,7 +3977,8 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.SessionId!.Value,
                                     treeId,
                                     client.CreateCreateRequest(treeId, "transient.txt", createDisposition: Smb2CreateDisposition.Open));
-                                TestAssertions.Equal(NtStatus.DeletePending, reopenResult.Status, "Expected loopback reopen to fail while the file is delete-pending.");
+                                TestAssertions.Equal(NtStatus.Success, reopenResult.Status, "Expected FILE_DELETE_ON_CLOSE to take effect only when its open closes ([MS-FSA] 2.1.5.1, 2.1.5.4).");
+                                server.HandleClose(client.SessionId!.Value, treeId, new Smb2CloseRequest { PersistentFileId = reopenResult.Response.PersistentFileId, VolatileFileId = reopenResult.Response.VolatileFileId });
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = server.HandleClose(
                                     client.SessionId!.Value,
@@ -4527,8 +4528,8 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> childCreateResult = server.HandleCreate(
                                     client.SessionId!.Value,
                                     treeId,
-                                    client.CreateCreateRequest(treeId, "transient-directory/child.txt", createDisposition: Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.DeletePending, childCreateResult.Status, "Expected loopback child creates beneath a delete-pending directory to fail.");
+                                    client.CreateCreateRequest(treeId, "transient-directory/child.txt", createDisposition: Smb2CreateDisposition.Open));
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, childCreateResult.Status, "Expected FILE_DELETE_ON_CLOSE to leave the directory usable until its open closes ([MS-FSA] 2.1.5.1, 2.1.5.4).");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> directoryCloseResult = server.HandleClose(
                                     client.SessionId!.Value,

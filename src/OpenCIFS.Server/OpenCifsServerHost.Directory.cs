@@ -36,7 +36,6 @@ namespace OpenCIFS.Server
                 "), pattern '" +
                 request.FileNamePattern +
                 "'.");
-            Smb2QueryDirectoryRequestValidator.Validate(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {

@@ -1,0 +1,185 @@
+namespace OpenCIFS.Server
+{
+    using System;
+    using OpenCIFS.Protocol;
+
+    /// <summary>
+    /// Field checks the server applies to CREATE, QUERY_INFO and SET_INFO requests. Unlike the protocol validators,
+    /// which a client uses to refuse to send a request, these return the status [MS-SMB2] and [MS-FSA] specify, so
+    /// a well-formed request the server does not accept is answered rather than treated as a protocol error.
+    /// </summary>
+    internal static class OpenCifsServerRequestChecks
+    {
+        private const uint DeleteAccess = 0x00010000U;
+        private const uint ValidShareAccessMask = 0x00000007U;
+
+        internal static NtStatus CheckCreate(Smb2CreateRequest request)
+        {
+            // [MS-SMB2] 3.3.5.9: an impersonation level outside the defined range.
+            if (!Enum.IsDefined(typeof(Smb2ImpersonationLevel), request.ImpersonationLevel))
+            {
+                return NtStatus.BadImpersonationLevel;
+            }
+
+            if (!Enum.IsDefined(typeof(Smb2OplockLevel), request.RequestedOplockLevel) ||
+                !Enum.IsDefined(typeof(Smb2CreateDisposition), request.CreateDisposition) ||
+                (request.ShareAccess & ~ValidShareAccessMask) != 0)
+            {
+                return NtStatus.InvalidParameter;
+            }
+
+            bool directoryFile = (request.CreateOptions & Smb2CreateOptions.DirectoryFile) != 0;
+
+            // [MS-FSA] 2.1.5.1: FILE_DIRECTORY_FILE with FILE_NON_DIRECTORY_FILE, and FILE_DIRECTORY_FILE with a
+            // disposition other than FILE_CREATE, FILE_OPEN or FILE_OPEN_IF, are STATUS_INVALID_PARAMETER.
+            if (directoryFile && (request.CreateOptions & Smb2CreateOptions.NonDirectoryFile) != 0)
+            {
+                return NtStatus.InvalidParameter;
+            }
+
+            if (directoryFile &&
+                request.CreateDisposition != Smb2CreateDisposition.Create &&
+                request.CreateDisposition != Smb2CreateDisposition.Open &&
+                request.CreateDisposition != Smb2CreateDisposition.OpenIf)
+            {
+                return NtStatus.InvalidParameter;
+            }
+
+            if (request.Name.Length == 0)
+            {
+                // An empty name opens the share root, an existing directory ([MS-FSA] 2.1.5.1.2).
+                if ((request.CreateOptions & Smb2CreateOptions.NonDirectoryFile) != 0)
+                {
+                    return NtStatus.FileIsADirectory;
+                }
+
+                // [MS-FSA] 2.1.5.1.2: the root directory cannot be created, overwritten or superseded.
+                if (request.CreateDisposition != Smb2CreateDisposition.Open && request.CreateDisposition != Smb2CreateDisposition.OpenIf)
+                {
+                    return NtStatus.AccessDenied;
+                }
+            }
+
+            // [MS-FSA] 2.1.5.1: "If CreateOptions.FILE_DELETE_ON_CLOSE && !DesiredAccess.DELETE".
+            if ((request.CreateOptions & Smb2CreateOptions.DeleteOnClose) != 0 &&
+                (request.DesiredAccess & DeleteAccess) == 0)
+            {
+                return NtStatus.InvalidParameter;
+            }
+
+            try
+            {
+                Smb2CreateRequestValidator.ValidateCreateContexts(request);
+            }
+            catch (ProtocolValidationException)
+            {
+                // [MS-SMB2] 3.3.5.9: malformed or duplicated create contexts.
+                return NtStatus.InvalidParameter;
+            }
+
+            return NtStatus.Success;
+        }
+
+        internal static NtStatus CheckInfoType(Smb2InfoType infoType)
+        {
+            switch (infoType)
+            {
+                case Smb2InfoType.File:
+                case Smb2InfoType.FileSystem:
+                    return NtStatus.Success;
+                case Smb2InfoType.Security:
+                case Smb2InfoType.Quota:
+                    // [MS-SMB2] 3.3.5.20.3, 3.3.5.20.4, 3.3.5.21.3, 3.3.5.21.4: the storage seam keeps no security
+                    // descriptors or quotas.
+                    return NtStatus.NotSupported;
+                default:
+                    // [MS-SMB2] 3.3.5.20, 3.3.5.21: an InfoType that is not valid.
+                    return NtStatus.InvalidParameter;
+            }
+        }
+
+        internal static bool IsQueryableFileInformationClass(byte informationClass)
+        {
+            // [MS-FSCC] 2.4: the classes a QUERY_INFO can name.
+            switch (informationClass)
+            {
+                case 0x04: // FileBasicInformation
+                case 0x05: // FileStandardInformation
+                case 0x06: // FileInternalInformation
+                case 0x07: // FileEaInformation
+                case 0x08: // FileAccessInformation
+                case 0x09: // FileNameInformation
+                case 0x0E: // FilePositionInformation
+                case 0x0F: // FileFullEaInformation
+                case 0x10: // FileModeInformation
+                case 0x11: // FileAlignmentInformation
+                case 0x12: // FileAllInformation
+                case 0x15: // FileAlternateNameInformation
+                case 0x16: // FileStreamInformation
+                case 0x1C: // FileCompressionInformation
+                case 0x22: // FileNetworkOpenInformation
+                case 0x23: // FileAttributeTagInformation
+                case 0x30: // FileNormalizedNameInformation
+                case 0x3B: // FileIdInformation
+                case 0x44: // FileStatInformation
+                case 0x46: // FileStatLxInformation
+                case 0x47: // FileCaseSensitiveInformation
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        internal static bool IsQueryableFileSystemInformationClass(byte informationClass)
+        {
+            // [MS-FSCC] 2.5: FileFsLabelInformation (2) can only be set.
+            switch (informationClass)
+            {
+                case 0x01:
+                case 0x03:
+                case 0x04:
+                case 0x05:
+                case 0x06:
+                case 0x07:
+                case 0x08:
+                case 0x0B:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        internal static int GetQueryFixedLength(Smb2InfoType infoType, byte informationClass, int encodedLength)
+        {
+            // [MS-FSA] 2.1.5.12, 2.1.5.13: a buffer smaller than the fixed part of the class is
+            // STATUS_INFO_LENGTH_MISMATCH; a variable-length class that does not fit whole is returned truncated with
+            // STATUS_BUFFER_OVERFLOW.
+            if (infoType == Smb2InfoType.File)
+            {
+                switch (informationClass)
+                {
+                    case 0x09:
+                    case 0x15:
+                    case 0x30:
+                        return 4;
+                    case 0x12:
+                        return 100;
+                    case 0x16:
+                        return Math.Min(encodedLength, 24);
+                    default:
+                        return encodedLength;
+                }
+            }
+
+            switch (informationClass)
+            {
+                case 0x01:
+                    return 18;
+                case 0x05:
+                    return 12;
+                default:
+                    return encodedLength;
+            }
+        }
+    }
+}

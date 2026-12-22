@@ -4768,6 +4768,8 @@ namespace OpenCIFS.Server
 
             public bool IsDirectory { get; set; }
 
+            public bool DeleteOnClose { get; set; }
+
             public bool IsNamedPipeEndpoint { get; set; }
 
             public OpenCifsServerNamedPipeEndpoint? NamedPipeEndpoint { get; set; }
