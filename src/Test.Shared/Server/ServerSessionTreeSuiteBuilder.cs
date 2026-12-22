@@ -126,9 +126,9 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             OpenCifsServerOperationResult<Smb2EchoResponse> postLogoffEchoResult = host.HandleEcho(sessionId, new Smb2EchoRequest());
                             TestAssertions.Equal(
-                                NtStatus.AccessDenied,
+                                NtStatus.UserSessionDeleted,
                                 postLogoffEchoResult.Status,
-                                "Expected the server to deny further session use after logoff even though the response stayed signable.");
+                                "Expected the server to deny further session use after logoff even though the response stayed signable ([MS-SMB2] 3.3.5.2.9).");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

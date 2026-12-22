@@ -955,15 +955,21 @@ namespace OpenCIFS.Server
 
             try
             {
-                if (!string.Equals(durableOpenRecord.DurableOwnerUserName, sessionRecord.UserName, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(durableOpenRecord.DurableOwnerUserDomain, sessionRecord.UserDomain, StringComparison.OrdinalIgnoreCase))
+                OpenCifsServerLeaseRecord? attachedLeaseRecord = durableOpenRecord.LeaseRecord;
+
+                // [MS-SMB2] 3.3.5.9.7 step 4: a leased open reconnects only from the connection's ClientGuid.
+                if (attachedLeaseRecord != null && attachedLeaseRecord.ClientGuid != _NegotiatedClientGuid)
                 {
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
+                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
                 }
 
-                if (!string.Equals(durableOpenRecord.ShareName, treeRecord.ShareName, StringComparison.OrdinalIgnoreCase) ||
-                    !ReferenceEquals(durableOpenRecord.FileSystem, treeRecord.FileSystem) ||
-                    !string.Equals(durableOpenRecord.FullPath, fullPath, GetPathComparison(durableOpenRecord.FileSystem)))
+                bool sameFile = string.Equals(durableOpenRecord.ShareName, treeRecord.ShareName, StringComparison.OrdinalIgnoreCase) &&
+                    ReferenceEquals(durableOpenRecord.FileSystem, treeRecord.FileSystem) &&
+                    string.Equals(durableOpenRecord.FullPath, fullPath, GetPathComparison(durableOpenRecord.FileSystem));
+
+                // [MS-SMB2] 3.3.5.9.7 step 5: a file name that differs from the open's is STATUS_INVALID_PARAMETER (the
+                // step names leased opens; an open without a lease is held to the same rule).
+                if (!sameFile)
                 {
                     return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
                 }
@@ -990,8 +996,7 @@ namespace OpenCIFS.Server
                     return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
                 }
 
-                OpenCifsServerLeaseRecord? attachedLeaseRecord = durableOpenRecord.LeaseRecord;
-
+                // [MS-SMB2] 3.3.5.9.7 step 6.
                 if ((attachedLeaseRecord == null) != (leaseRequestContext == null))
                 {
                     return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
@@ -999,8 +1004,7 @@ namespace OpenCIFS.Server
 
                 if (attachedLeaseRecord != null)
                 {
-                    if (attachedLeaseRecord.ClientGuid != _NegotiatedClientGuid ||
-                        leaseRequestContext == null ||
+                    if (leaseRequestContext == null ||
                         !attachedLeaseRecord.LeaseKey.AsSpan().SequenceEqual(leaseRequestContext.LeaseKey) ||
                         !LeaseStateSupportsDurableReconnect(attachedLeaseRecord.LeaseState))
                     {
@@ -1010,6 +1014,14 @@ namespace OpenCIFS.Server
                 else if (durableOpenRecord.GrantedOplockLevel != Smb2OplockLevel.Batch)
                 {
                     return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
+                }
+
+                // [MS-SMB2] 3.3.5.9.7 step 8: after the reconnect checks, a user other than Open.DurableOwner is
+                // STATUS_ACCESS_DENIED.
+                if (!string.Equals(durableOpenRecord.DurableOwnerUserName, sessionRecord.UserName, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(durableOpenRecord.DurableOwnerUserDomain, sessionRecord.UserDomain, StringComparison.OrdinalIgnoreCase))
+                {
+                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
                 }
 
                 OpenCifsServerCallerContext callerContext = CreateCallerContext(sessionRecord, treeRecord.State.TreeId, treeRecord.ShareName);

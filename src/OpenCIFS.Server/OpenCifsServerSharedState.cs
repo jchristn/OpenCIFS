@@ -247,6 +247,15 @@ namespace OpenCIFS.Server
             return (ulong)Interlocked.Increment(ref _NextFileId);
         }
 
+        /// <summary>
+        /// A SessionId unique across the connections of this instance, so a PreviousSessionId names one session of
+        /// the GlobalSessionTable ([MS-SMB2] 3.3.1.5, 3.3.5.5.3).
+        /// </summary>
+        internal ulong AllocateSessionId()
+        {
+            return (ulong)Interlocked.Increment(ref _NextSessionId);
+        }
+
         internal void RegisterHost(OpenCifsServerHost host)
         {
             ArgumentNullException.ThrowIfNull(host);
@@ -673,6 +682,8 @@ namespace OpenCIFS.Server
         private IOpenCifsFileSystem? _ImplicitFileSystem;
         private string? _ImplicitFileSystemRoot;
         private long _NextFileId;
+
+        private long _NextSessionId;
         private long _LastRenewalTicks;
         private bool _Registered;
         private readonly bool _PrivateStore;
