@@ -46,6 +46,26 @@ namespace OpenCIFS.Protocol
         AccessInformation = 0x08,
 
         /// <summary>
+        /// File position information ([MS-FSCC] 2.4.35).
+        /// </summary>
+        PositionInformation = 0x0E,
+
+        /// <summary>
+        /// File mode information ([MS-FSCC] 2.4.31).
+        /// </summary>
+        ModeInformation = 0x10,
+
+        /// <summary>
+        /// File alignment information ([MS-FSCC] 2.4.3).
+        /// </summary>
+        AlignmentInformation = 0x11,
+
+        /// <summary>
+        /// File alternate (8.3) name information ([MS-FSCC] 2.4.5).
+        /// </summary>
+        AlternateNameInformation = 0x15,
+
+        /// <summary>
         /// Name information.
         /// </summary>
         NameInformation = 0x09,

@@ -11,6 +11,10 @@ namespace OpenCIFS.Server
     {
         private const int RenameInformationFixedLength = 20;
         private const int FileBasicInformationMinimumLength = 36;
+        private const uint ModeWriteThrough = 0x00000002U;
+        private const uint ModeSequentialOnly = 0x00000004U;
+        private const uint ModeSynchronousIoAlert = 0x00000010U;
+        private const uint ModeSynchronousIoNonAlert = 0x00000020U;
         private const int FileBasicInformationEncodedLength = 40;
 
         /// <summary>
@@ -286,6 +290,30 @@ namespace OpenCIFS.Server
 
                     // [MS-FSCC] 2.4.11: DeletePending is a BOOLEAN, so any non-zero value requests the delete.
                     return await ApplyDeletePendingStateAsync(openRecord, request.Buffer[0] != 0, cancellationToken).ConfigureAwait(false);
+                case FileInformationClass.PositionInformation:
+                    // [MS-FSA] 2.1.5.15.9: the offset must not be negative.
+                    long position = BitConverter.ToInt64(request.Buffer, 0);
+
+                    if (position < 0)
+                    {
+                        return NtStatus.InvalidParameter;
+                    }
+
+                    openRecord.CurrentByteOffset = position;
+                    return NtStatus.Success;
+                case FileInformationClass.ModeInformation:
+                    // [MS-FSA] 2.1.5.15.10: only FILE_WRITE_THROUGH and FILE_SEQUENTIAL_ONLY can change; the synchronous
+                    // I/O flags must match the open.
+                    uint mode = BitConverter.ToUInt32(request.Buffer, 0);
+
+                    if ((mode & ~(ModeWriteThrough | ModeSequentialOnly | ModeSynchronousIoAlert | ModeSynchronousIoNonAlert)) != 0 ||
+                        (mode & (ModeSynchronousIoAlert | ModeSynchronousIoNonAlert)) != (openRecord.Mode & (ModeSynchronousIoAlert | ModeSynchronousIoNonAlert)))
+                    {
+                        return NtStatus.InvalidParameter;
+                    }
+
+                    openRecord.Mode = (openRecord.Mode & ~(ModeWriteThrough | ModeSequentialOnly)) | (mode & (ModeWriteThrough | ModeSequentialOnly));
+                    return NtStatus.Success;
                 case FileInformationClass.RenameInformation:
                     if (request.Buffer.Length < RenameInformationFixedLength)
                     {
@@ -316,6 +344,10 @@ namespace OpenCIFS.Server
                     return 8;
                 case FileInformationClass.DispositionInformation:
                     return 1;
+                case FileInformationClass.PositionInformation:
+                    return 8;
+                case FileInformationClass.ModeInformation:
+                    return 4;
                 default:
                     return 0;
             }
@@ -381,6 +413,24 @@ namespace OpenCIFS.Server
                     {
                         FileName = openRecord.State.Path
                     }.ToByteArray();
+                case FileInformationClass.EaInformation:
+                    // [MS-FSCC] 2.4.13: the seam keeps no extended attributes.
+                    return new byte[4];
+                case FileInformationClass.AccessInformation:
+                    // [MS-FSCC] 2.4.1.
+                    return BitConverter.GetBytes(openRecord.DesiredAccess);
+                case FileInformationClass.PositionInformation:
+                    // [MS-FSCC] 2.4.35.
+                    return BitConverter.GetBytes(openRecord.CurrentByteOffset);
+                case FileInformationClass.ModeInformation:
+                    // [MS-FSCC] 2.4.31.
+                    return BitConverter.GetBytes(openRecord.Mode);
+                case FileInformationClass.AlignmentInformation:
+                    // [MS-FSCC] 2.4.3: FILE_BYTE_ALIGNMENT.
+                    return new byte[4];
+                case FileInformationClass.AlternateNameInformation:
+                    // [MS-FSA] 2.1.5.12.3: the seam has no short names.
+                    throw new OpenCifsFileSystemException(NtStatus.ObjectNameNotFound, "The file has no short name.");
                 default:
                     return null;
             }
@@ -434,8 +484,8 @@ namespace OpenCIFS.Server
                         InternalIndexNumber = openRecord.FileId,
                         EaSize = 0,
                         AccessFlags = openRecord.DesiredAccess,
-                        CurrentByteOffset = 0,
-                        Mode = 0,
+                        CurrentByteOffset = (ulong)openRecord.CurrentByteOffset,
+                        Mode = openRecord.Mode,
                         AlignmentRequirement = 0,
                         NameInformation = new FileNameInformation
                         {

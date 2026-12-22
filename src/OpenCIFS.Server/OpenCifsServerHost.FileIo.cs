@@ -22,7 +22,6 @@ namespace OpenCIFS.Server
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            Smb2ReadRequestValidator.Validate(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -39,17 +38,25 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.NotSupported, new Smb2ReadResponse());
             }
 
-            if (!openRecord.CanReadData)
+            if (openRecord.IsDirectory)
+            {
+                // [MS-FSA] 2.1.5.2: a read of a directory stream is STATUS_INVALID_DEVICE_REQUEST.
+                return CreateOperationResult(NtStatus.InvalidDeviceRequest, new Smb2ReadResponse());
+            }
+
+            // [MS-SMB2] 3.3.5.12: FILE_EXECUTE also allows reading the data.
+            if (!openRecord.CanReadData && (openRecord.DesiredAccess & (FileExecute | GenericExecute)) == 0)
             {
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2ReadResponse());
             }
 
-            if (openRecord.IsDirectory || openRecord.Handle == null)
+            if (openRecord.Handle == null)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
             }
 
-            if (request.Length > Int32.MaxValue || request.Offset > Int64.MaxValue)
+            // [MS-SMB2] 3.3.5.12: RDMA channels are not offered, so a non-zero Channel or channel information is invalid.
+            if (request.Channel != 0 || request.ReadChannelInfo.Length != 0 || request.Length > Int32.MaxValue || request.Offset > Int64.MaxValue)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
             }
@@ -84,7 +91,8 @@ namespace OpenCIFS.Server
 
             OpenCifsServerTelemetry.RecordIoBytes(bytesRead, write: false);
 
-            if (bytesRead == 0)
+            // [MS-SMB2] 3.3.5.12: fewer bytes than MinimumCount, or none for a non-empty request, is STATUS_END_OF_FILE.
+            if ((bytesRead == 0 && request.Length != 0) || (uint)bytesRead < request.MinimumCount)
             {
                 return CreateOperationResult(NtStatus.EndOfFile, new Smb2ReadResponse());
             }
@@ -106,7 +114,10 @@ namespace OpenCIFS.Server
                 Flags = 0
             };
 
-            Smb2ReadResponseValidator.Validate(response);
+            if (response.DataBuffer.Length != 0)
+            {
+                Smb2ReadResponseValidator.Validate(response);
+            }
             return CreateOperationResult(NtStatus.Success, response);
         }
 
@@ -124,7 +135,6 @@ namespace OpenCIFS.Server
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            Smb2WriteRequestValidator.Validate(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -141,17 +151,24 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.NotSupported, new Smb2WriteResponse());
             }
 
+            if (openRecord.IsDirectory)
+            {
+                // [MS-FSA] 2.1.5.3: a write to a directory stream is STATUS_INVALID_DEVICE_REQUEST.
+                return CreateOperationResult(NtStatus.InvalidDeviceRequest, new Smb2WriteResponse());
+            }
+
             if (!openRecord.CanWriteData)
             {
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2WriteResponse());
             }
 
-            if (openRecord.IsDirectory || openRecord.Handle == null)
+            if (openRecord.Handle == null)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
             }
 
-            if (request.DataBuffer.Length > GetImplementedReadWriteSizeForCurrentDialect() || request.Offset > Int64.MaxValue)
+            // [MS-SMB2] 3.3.5.13: RDMA channels are not offered, so a non-zero Channel or channel information is invalid.
+            if (request.Channel != 0 || request.WriteChannelInfo.Length != 0 || request.DataBuffer.Length > GetImplementedReadWriteSizeForCurrentDialect() || request.Offset > Int64.MaxValue)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
             }
@@ -202,7 +219,6 @@ namespace OpenCIFS.Server
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            Smb2FlushRequestValidator.Validate(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -355,7 +371,6 @@ namespace OpenCIFS.Server
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
-            Smb2CloseRequestValidator.Validate(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {

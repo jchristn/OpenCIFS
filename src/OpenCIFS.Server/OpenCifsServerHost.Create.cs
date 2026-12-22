@@ -257,12 +257,6 @@ namespace OpenCIFS.Server
 
             bool exists = isDirectoryRequest ? existsDirectory : existsFile;
             ulong? existingFileId = exists ? existing!.FileId : null;
-            bool requiresWriteAccessForOpen = !isDirectoryRequest && (
-                request.CreateDisposition == Smb2CreateDisposition.Create ||
-                request.CreateDisposition == Smb2CreateDisposition.OpenIf ||
-                request.CreateDisposition == Smb2CreateDisposition.Overwrite ||
-                request.CreateDisposition == Smb2CreateDisposition.OverwriteIf ||
-                request.CreateDisposition == Smb2CreateDisposition.Supersede);
             bool canWrite = CanWrite(request.DesiredAccess);
             bool canRead = CanRead(request.DesiredAccess);
             bool canWriteData = CanWriteData(request.DesiredAccess);
@@ -296,10 +290,9 @@ namespace OpenCIFS.Server
                 ? Smb2OplockLevel.Lease
                 : DetermineGrantedCreateOplockLevel(request, isDirectoryRequest, fileSystem, existingFileId);
 
-            if (requiresWriteAccessForOpen && !canWrite)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
-            }
+            // [MS-FSA] 2.1.5.1.1, 2.1.5.1.2: creating, overwriting or superseding adds FILE_WRITE_DATA (or DELETE) to
+            // the access checked against the file's security, not to the access the client must request. The seam keeps
+            // no security descriptors, so those checks pass.
 
             if (!TryValidateCreateOpenSemantics(fileSystem, existingFileId, fullPath, request.DesiredAccess, request.ShareAccess, out NtStatus openStatus))
             {
@@ -396,6 +389,7 @@ namespace OpenCIFS.Server
                 RelativePath = relativePath,
                 FullPath = fullPath,
                 DesiredAccess = request.DesiredAccess,
+                Mode = (uint)request.CreateOptions & OpenModeMask,
                 ShareAccess = request.ShareAccess,
                 CanRead = canRead,
                 CanWrite = canWrite,

@@ -32,6 +32,11 @@ namespace OpenCIFS.Server
         private const uint FileReadData = 0x00000001U;
         private const uint FileWriteData = 0x00000002U;
         private const uint FileAppendData = 0x00000004U;
+        private const uint FileExecute = 0x00000020U;
+
+        // [MS-FSA] 2.1.5.1 Open.Mode: FILE_WRITE_THROUGH, FILE_SEQUENTIAL_ONLY, FILE_NO_INTERMEDIATE_BUFFERING,
+        // FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT and FILE_DELETE_ON_CLOSE.
+        private const uint OpenModeMask = 0x0000103EU;
         private const uint FileReadAttributes = 0x00000080U;
         private const uint FileWriteAttributes = 0x00000100U;
         private const uint FileShareRead = 0x00000001U;
@@ -4753,6 +4758,10 @@ namespace OpenCIFS.Server
             public string FullPath { get; set; } = string.Empty;
 
             public uint DesiredAccess { get; set; }
+
+            public uint Mode { get; set; }
+
+            public long CurrentByteOffset { get; set; }
 
             public uint ShareAccess { get; set; }
 

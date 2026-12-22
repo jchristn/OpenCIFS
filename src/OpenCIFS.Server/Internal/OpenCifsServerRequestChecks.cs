@@ -12,6 +12,10 @@ namespace OpenCIFS.Server
     {
         private const uint DeleteAccess = 0x00010000U;
         private const uint ValidShareAccessMask = 0x00000007U;
+        private const uint ReservedCreateOptionsMask = 0xFF000000U;
+        private const uint UnsupportedCreateOptionsMask = 0x00102080U;
+        private const uint InvalidFileAttributesMask = 0xFFFF8048U;
+        private const uint InvalidDesiredAccessMask = 0x0CE0FE00U;
 
         internal static NtStatus CheckCreate(Smb2CreateRequest request)
         {
@@ -28,6 +32,33 @@ namespace OpenCIFS.Server
                 return NtStatus.InvalidParameter;
             }
 
+            // [MS-SMB2] 2.2.13, 3.3.5.9: reserved CreateOptions bits are STATUS_INVALID_PARAMETER.
+            if (((uint)request.CreateOptions & ReservedCreateOptionsMask) != 0)
+            {
+                return NtStatus.InvalidParameter;
+            }
+
+            // [MS-FSA] 2.1.5.1: an empty or reserved desired access is STATUS_ACCESS_DENIED. Windows applies this before
+            // the FileAttributes check below (smbtorture smb2.create.gentest), so it does too.
+            if (request.DesiredAccess == 0 || (request.DesiredAccess & InvalidDesiredAccessMask) != 0)
+            {
+                return NtStatus.AccessDenied;
+            }
+
+            // [MS-SMB2] 2.2.13: FileAttributes bits that are not valid for a file (FILE_ATTRIBUTE_VOLUME,
+            // FILE_ATTRIBUTE_DEVICE, 0x8000 and above) are STATUS_INVALID_PARAMETER.
+            if (((uint)request.FileAttributes & InvalidFileAttributesMask) != 0)
+            {
+                return NtStatus.InvalidParameter;
+            }
+
+            // [MS-SMB2] 3.3.5.9: FILE_RESERVE_OPFILTER, FILE_OPEN_BY_FILE_ID and FILE_CREATE_TREE_CONNECTION are not
+            // supported by this server, as on Windows.
+            if (((uint)request.CreateOptions & UnsupportedCreateOptionsMask) != 0)
+            {
+                return NtStatus.NotSupported;
+            }
+
             bool directoryFile = (request.CreateOptions & Smb2CreateOptions.DirectoryFile) != 0;
 
             // [MS-FSA] 2.1.5.1: FILE_DIRECTORY_FILE with FILE_NON_DIRECTORY_FILE, and FILE_DIRECTORY_FILE with a
@@ -41,6 +72,12 @@ namespace OpenCIFS.Server
                 request.CreateDisposition != Smb2CreateDisposition.Create &&
                 request.CreateDisposition != Smb2CreateDisposition.Open &&
                 request.CreateDisposition != Smb2CreateDisposition.OpenIf)
+            {
+                return NtStatus.InvalidParameter;
+            }
+
+            // [MS-SMB2] 3.3.5.9: a name that begins with a path separator.
+            if (request.Name.Length != 0 && (request.Name[0] == '\\' || request.Name[0] == '/'))
             {
                 return NtStatus.InvalidParameter;
             }
@@ -158,14 +195,16 @@ namespace OpenCIFS.Server
             {
                 switch (informationClass)
                 {
+                    // The minimums are the structure sizes including the first name character and alignment, as
+                    // Windows reports them.
                     case 0x09:
                     case 0x15:
                     case 0x30:
-                        return 4;
+                        return Math.Min(encodedLength, 8);
                     case 0x12:
-                        return 100;
+                        return Math.Min(encodedLength, 104);
                     case 0x16:
-                        return Math.Min(encodedLength, 24);
+                        return Math.Min(encodedLength, 32);
                     default:
                         return encodedLength;
                 }
@@ -174,9 +213,9 @@ namespace OpenCIFS.Server
             switch (informationClass)
             {
                 case 0x01:
-                    return 18;
+                    return Math.Min(encodedLength, 24);
                 case 0x05:
-                    return 12;
+                    return Math.Min(encodedLength, 16);
                 default:
                     return encodedLength;
             }
