@@ -5,10 +5,46 @@ param(
     [int]$LargePayloadLength = 200000,
     [string]$ImageName = "",
     [int]$PortRangeStart = 0,
-    [int]$PortRangeLength = 100
+    [int]$PortRangeLength = 100,
+    # -Conformance runs the per-dialect conformance lanes instead of the smoke run: the in-memory sample server
+    # and the peer in containers on a private Docker network (no host port), one lane per dialect and variant
+    # (plain, sign, seal; seal only on SMB 3.x). -Dialects then takes SMB2_02, SMB2_10, SMB3_00, SMB3_02, SMB3_11
+    # (or Smb2002..Smb311, or all) and defaults to all five. Results: <OutputDirectory>/mount-lanes.json; the script
+    # exits non-zero when a lane fails. See docs/conformance.md.
+    [switch]$Conformance,
+    [string[]]$Variants = @("plain", "sign", "seal"),
+    [string]$NamePrefix = "opencifs-mount-conformance",
+    [string]$OutputDirectory = "",
+    [int]$LaneTimeoutSeconds = 180,
+    [switch]$NoBuild,
+    [switch]$KeepImages
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($Conformance) {
+    . (Join-Path $PSScriptRoot "common/OpenCifsConformanceDocker.ps1")
+    $conformanceRoot = Split-Path -Parent $PSScriptRoot
+    $conformanceDialects = if ($PSBoundParameters.ContainsKey("Dialects")) { $Dialects } else { @("all") }
+    $conformanceConfiguration = if ($PSBoundParameters.ContainsKey("Configuration")) { $Configuration } else { "Release" }
+    $conformanceFramework = if ($PSBoundParameters.ContainsKey("Framework")) { $Framework } else { "net10.0" }
+
+    if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+        $OutputDirectory = Join-Path $conformanceRoot "artifacts/mount-conformance"
+    }
+
+    $laneResults = Invoke-OpenCifsConformanceLanes -Tool mount -RepositoryRoot $conformanceRoot -Dialects $conformanceDialects -Variants $Variants `
+        -NamePrefix $NamePrefix -OutputDirectory $OutputDirectory -ClientImage "${NamePrefix}-client:1" `
+        -ClientDockerContext (Join-Path $PSScriptRoot "docker/linux-cifs-interop") -Configuration $conformanceConfiguration -Framework $conformanceFramework `
+        -LargePayloadLength $LargePayloadLength -LaneTimeoutSeconds $LaneTimeoutSeconds -NoBuild:$NoBuild -KeepImages:$KeepImages
+    $laneResults | Format-Table dialect, variant, outcome, reason -AutoSize -Wrap | Out-Host
+
+    if (@($laneResults | Where-Object { $_.outcome -eq "failed" }).Count -ne 0) {
+        exit 1
+    }
+
+    exit 0
+}
 
 # Start-Process accepts -WindowStyle only on Windows.
 $hiddenWindow = @{}
