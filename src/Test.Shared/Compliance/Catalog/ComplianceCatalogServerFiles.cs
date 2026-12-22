@@ -55,6 +55,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("STATUS.WRITE.INVALID_PARAMETER", ComplianceArea.Status, "WRITE DataOffset above 0x100 or short data: STATUS_INVALID_PARAMETER", "3.3.5.13", AllDialects),
                 Entry("STATUS.WRITE.MAX_WRITE_SIZE", ComplianceArea.Status, "WRITE Length above MaxWriteSize: STATUS_INVALID_PARAMETER", "3.3.5.13", AllDialects),
                 Entry("STATUS.WRITE.WRITE_THROUGH_WITHOUT_BUFFERING", ComplianceArea.Status, "SMB2_WRITEFLAG_WRITE_THROUGH on an open without FILE_NO_INTERMEDIATE_BUFFERING: STATUS_INVALID_PARAMETER", "3.3.5.13", AllDialects),
+                Entry("FEAT.WRITE.WRITE_THROUGH_FLUSH", ComplianceArea.Feature, "A WRITE on an open whose CreateOptions carry FILE_WRITE_THROUGH or FILE_NO_INTERMEDIATE_BUFFERING, or with SMB2_WRITEFLAG_WRITE_THROUGH or WRITE_UNBUFFERED where accepted, reaches stable storage before it completes ([MS-FSA] 2.1.5.1, 2.1.5.4)", "2.2.13, 2.2.21, 3.3.5.13", AllDialects),
                 Entry("STATUS.STRUCTURE_SIZE.WRITE", ComplianceArea.Status, "WRITE StructureSize: STATUS_INVALID_PARAMETER", "3.3.5.2.6", AllDialects),
                 Entry("FEAT.RDMA_CHANNEL", ComplianceArea.Feature, "READ and WRITE RDMA channels on TCP: STATUS_INVALID_PARAMETER", "3.3.5.12, 3.3.5.13", Smb3x, ComplianceSupport.Declined, "The server has no RDMA transport."),
 

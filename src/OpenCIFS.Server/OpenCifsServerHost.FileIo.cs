@@ -9,6 +9,8 @@ namespace OpenCIFS.Server
     public sealed partial class OpenCifsServerHost
     {
         private const uint FsctlQuerySharedVirtualDiskSupport = 0x00090300U;
+        private const uint FileWriteThrough = 0x00000002U;
+
         private const uint FileNoIntermediateBuffering = 0x00000008U;
         private const uint FsctlSvhdxSyncTunnelRequest = 0x00090304U;
         private const uint FsctlSvhdxAsyncTunnelRequest = 0x00090364U;
@@ -255,15 +257,25 @@ namespace OpenCIFS.Server
                 _NegotiatedDialect.HasValue &&
                 _NegotiatedDialect.Value != SmbDialect.Smb2002;
 
+            bool unbufferedWrite = (request.Flags & Smb2WriteFlags.WriteUnbuffered) != 0 &&
+                _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value >= SmbDialect.Smb302;
+
             if (writeThrough && !Options.AllowWriteThroughWithoutNoIntermediateBuffering)
             {
-                bool unbuffered = (request.Flags & Smb2WriteFlags.WriteUnbuffered) != 0 && _NegotiatedDialect!.Value >= SmbDialect.Smb302;
-
-                if (!unbuffered && ((uint)openRecord.CreateOptions & FileNoIntermediateBuffering) == 0)
+                if (!unbufferedWrite && ((uint)openRecord.CreateOptions & FileNoIntermediateBuffering) == 0)
                 {
                     return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
                 }
             }
+
+            // [MS-FSA] 2.1.5.1 sets Open.Mode from CreateOptions; per 2.1.5.4 a write on an open whose Open.Mode has
+            // FILE_WRITE_THROUGH also flushes the written range to disk, and an unbuffered write (Unbuffered, or
+            // Open.Mode.FILE_NO_INTERMEDIATE_BUFFERING) writes it to disk. [MS-SMB2] 3.3.5.13 asks the same for
+            // SMB2_WRITEFLAG_WRITE_THROUGH (SHOULD<368>) and SMB2_WRITEFLAG_WRITE_UNBUFFERED.
+            bool flushAfterWrite = writeThrough ||
+                unbufferedWrite ||
+                ((uint)openRecord.CreateOptions & (FileWriteThrough | FileNoIntermediateBuffering)) != 0;
 
             if (request.DataBuffer.Length == 0)
             {
@@ -291,8 +303,8 @@ namespace OpenCIFS.Server
                 {
                     await openRecord.FileSystem!.WriteAsync(openRecord.CallerContext!, openRecord.Handle, (long)request.Offset, request.DataBuffer, timestampUpdates, cancellationToken).ConfigureAwait(false);
 
-                    // [MS-SMB2] 3.3.5.13: a write-through write reaches underlying storage before completion.
-                    if (writeThrough)
+                    // The written data reaches underlying storage before completion.
+                    if (flushAfterWrite)
                     {
                         await openRecord.FileSystem.FlushAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false);
                     }

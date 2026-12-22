@@ -36,9 +36,9 @@ namespace OpenCIFS.Compliance.Tests.Shared
 
         internal ComplianceMessage TreeConnectResponse { get; }
 
-        internal static async Task<ComplianceTreeContext> OpenAsync(SmbDialect dialect, CancellationToken cancellationToken, Action<OpenCifsServerOptions>? configure = null, Action<OpenCifsServerInMemoryFileSystem>? configureFileSystem = null)
+        internal static async Task<ComplianceTreeContext> OpenAsync(SmbDialect dialect, CancellationToken cancellationToken, Action<OpenCifsServerOptions>? configure = null, Action<OpenCifsServerInMemoryFileSystem>? configureFileSystem = null, Func<IOpenCifsFileSystem, IOpenCifsFileSystem>? wrapFileSystem = null)
         {
-            ComplianceServer server = await ComplianceServer.StartAsync(configure, cancellationToken, configureFileSystem).ConfigureAwait(false);
+            ComplianceServer server = await ComplianceServer.StartAsync(configure, cancellationToken, configureFileSystem, wrapFileSystem).ConfigureAwait(false);
             ComplianceConnection? connection = null;
 
             try

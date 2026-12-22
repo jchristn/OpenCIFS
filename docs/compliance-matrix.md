@@ -8,11 +8,11 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 315 | 279 | 36 | 0 | 315 |
-| Compliance-SMB2-1 | 325 | 289 | 36 | 0 | 325 |
-| Compliance-SMB3-0 | 348 | 309 | 38 | 1 | 347 |
-| Compliance-SMB3-0-2 | 348 | 309 | 38 | 1 | 347 |
-| Compliance-SMB3-1-1 | 362 | 321 | 40 | 1 | 361 |
+| Compliance-SMB2-0-2 | 316 | 280 | 36 | 0 | 316 |
+| Compliance-SMB2-1 | 326 | 290 | 36 | 0 | 326 |
+| Compliance-SMB3-0 | 349 | 310 | 38 | 1 | 348 |
+| Compliance-SMB3-0-2 | 349 | 310 | 38 | 1 | 348 |
+| Compliance-SMB3-1-1 | 363 | 322 | 40 | 1 | 362 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
@@ -169,6 +169,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.CREATE.QFID` | SMB2_CREATE_QUERY_ON_DISK_ID | 2.2.13.2.9, 3.3.5.9.9 | x | x | x | x | x |  | Implemented |
 | `FEAT.CREATE.ALSI` | SMB2_CREATE_ALLOCATION_SIZE | 2.2.13.2.6, 3.3.5.9.3 | x | x | x | x | x |  | Implemented |
 | `FEAT.CREATE.TWRP` | SMB2_CREATE_TIMEWARP_TOKEN for an unknown snapshot | 2.2.13.2.7, 3.3.5.9.4 | x | x | x | x | x |  | Implemented |
+| `FEAT.WRITE.WRITE_THROUGH_FLUSH` | A WRITE on an open whose CreateOptions carry FILE_WRITE_THROUGH or FILE_NO_INTERMEDIATE_BUFFERING, or with SMB2_WRITEFLAG_WRITE_THROUGH or WRITE_UNBUFFERED where accepted, reaches stable storage before it completes ([MS-FSA] 2.1.5.1, 2.1.5.4) | 2.2.13, 2.2.21, 3.3.5.13 | x | x | x | x | x |  | Implemented |
 | `FEAT.RDMA_CHANNEL` | READ and WRITE RDMA channels on TCP: STATUS_INVALID_PARAMETER | 3.3.5.12, 3.3.5.13 | - | - | x | x | x |  | Declined: The server has no RDMA transport. |
 | `FEAT.LOCK.RELEASE_ON_CLOSE` | CLOSE releases byte-range locks | [MS-FSA] 2.1.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.LOCK.SEQUENCE` | Lock sequence verification for resilient, durable or multichannel opens | 3.3.5.14 | - | x | x | x | x |  | Implemented |
