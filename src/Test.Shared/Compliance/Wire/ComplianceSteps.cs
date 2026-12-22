@@ -215,6 +215,24 @@ namespace OpenCIFS.Compliance.Tests.Shared
             return outcome;
         }
 
+        /// <summary>
+        /// The first-leg SPNEGO NegTokenInit carrying an NTLM NEGOTIATE_MESSAGE, for cases that send SESSION_SETUP by hand.
+        /// </summary>
+        internal static byte[] FirstLegToken(string userDomain = ComplianceServer.UserDomain)
+        {
+            NtlmNegotiateMessage negotiateMessage = new NtlmNegotiateMessage
+            {
+                Flags = ClientNtlmFlags,
+                DomainName = userDomain,
+                Workstation = string.Empty
+            };
+            return SpnegoTokenCodec.EncodeNegTokenInit(new SpnegoNegTokenInit
+            {
+                MechanismTypes = new string[] { SpnegoMechanismOid.Ntlm },
+                MechanismToken = negotiateMessage.ToByteArray()
+            });
+        }
+
         internal static ComplianceSession BuildSession(ComplianceConnection connection, ulong sessionId, byte[] exportedSessionKey, byte[]? preauthHash, ushort sessionFlags, byte securityMode)
         {
             byte[] sessionKey = new byte[16];

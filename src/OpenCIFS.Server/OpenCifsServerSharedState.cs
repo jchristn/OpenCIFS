@@ -53,6 +53,12 @@ namespace OpenCIFS.Server
         public string InstanceId { get; }
 
         /// <summary>
+        /// The global ServerGuid of this server instance ([MS-SMB2] 3.3.1.5), returned in every NEGOTIATE response and
+        /// FSCTL_VALIDATE_NEGOTIATE_INFO response on every connection of the instance.
+        /// </summary>
+        public Guid ServerGuid { get; } = Guid.NewGuid();
+
+        /// <summary>
         /// Store that holds share modes, locks, oplocks, and leases. Never null.
         /// </summary>
         public IOpenCifsSharedStateStore Store { get; }

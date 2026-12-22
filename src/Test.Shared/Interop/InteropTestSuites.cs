@@ -641,7 +641,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                             OpenCifsServerTreeConnectResult missingShareResult = server.HandleTreeConnect(
                                 client.SessionId!.Value,
                                 client.CreateTreeConnectRequest("missing"));
-                            TestAssertions.Equal(NtStatus.ObjectNameNotFound, missingShareResult.Status, "Expected loopback tree connect to reject unknown shares.");
+                            TestAssertions.Equal(NtStatus.BadNetworkName, missingShareResult.Status, "Expected loopback tree connect to reject unknown shares.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -749,7 +749,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerTreeConnectResult legacyTreeConnectResult = server.HandleTreeConnect(
                                     sessionId,
                                     client.CreateTreeConnectRequest("legacy"));
-                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, legacyTreeConnectResult.Status, "Expected explicit share registration to suppress the implicit legacy options share.");
+                                TestAssertions.Equal(NtStatus.BadNetworkName, legacyTreeConnectResult.Status, "Expected explicit share registration to suppress the implicit legacy options share.");
                                 TestAssertions.Equal(0, client.ConnectedTreeIds.Length, "Expected the client to keep its tree table empty after the rejected connect.");
                             }
                             finally

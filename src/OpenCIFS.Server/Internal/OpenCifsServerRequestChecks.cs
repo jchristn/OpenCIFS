@@ -153,6 +153,9 @@ namespace OpenCIFS.Server
                 case 0x12: // FileAllInformation
                 case 0x15: // FileAlternateNameInformation
                 case 0x16: // FileStreamInformation
+                case 0x17: // FilePipeInformation
+                case 0x18: // FilePipeLocalInformation
+                case 0x19: // FilePipeRemoteInformation
                 case 0x1C: // FileCompressionInformation
                 case 0x22: // FileNetworkOpenInformation
                 case 0x23: // FileAttributeTagInformation

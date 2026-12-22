@@ -208,7 +208,9 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 }
 
                 bool encryptThis = request.Encrypt ?? (session != null && session.ClientToServerKey != null && (session.EncryptData || session.EncryptedTrees.Contains(treeId)));
-                bool sign = request.Sign ?? (!encryptThis && session != null && session.SigningRequired && request.Command != (ushort)Smb2Command.Negotiate && request.Command != (ushort)Smb2Command.SessionSetup);
+                // A 3.1.1 client signs TREE_CONNECT even when signing is not required ([MS-SMB2] 3.2.4.1.1, 3.3.5.7).
+                bool smb311TreeConnect = Dialect == SmbDialect.Smb311 && request.Command == (ushort)Smb2Command.TreeConnect;
+                bool sign = request.Sign ?? (!encryptThis && session != null && (session.SigningRequired || smb311TreeConnect) && request.Command != (ushort)Smb2Command.Negotiate && request.Command != (ushort)Smb2Command.SessionSetup);
 
                 if (sign)
                 {

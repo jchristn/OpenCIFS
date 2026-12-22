@@ -1,6 +1,7 @@
 ﻿namespace OpenCIFS.Server
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.Diagnostics;
     using System.IO;
@@ -717,26 +718,62 @@
             packetScope.Describe(OpenCifsServerTelemetry.PacketKindSmb1Negotiate, null, 1, wasEncrypted: false);
             packetScope.BeginStage(OpenCifsServerTelemetry.StageDispatch);
 
-            if (!smb1Request.ContainsDialect(Smb1NegotiateRequest.Smb2002DialectString))
+            // [MS-SMB2] 3.3.5.3: an SMB_COM_NEGOTIATE is processed only while Connection.NegotiateDialect is 0xFFFF;
+            // otherwise the connection is disconnected without a response.
+            if (!host.AcceptsSmb1Negotiate)
             {
-                throw new ProtocolValidationException("The bounded SMB1 multi-protocol negotiate bridge requires the SMB 2.002 dialect string.", nameof(requestPayload));
+                throw new ProtocolValidationException("An SMB_COM_NEGOTIATE was received after negotiation started ([MS-SMB2] 3.3.5.3).", nameof(requestPayload));
             }
 
-            // An SMB1 NEGOTIATE carries no SMB2 negotiate contexts, so SMB 3.1.1 (which requires them) cannot be
-            // selected through the bridge; the client negotiates 3.1.1 on its follow-up SMB2 NEGOTIATE.
-            SmbDialect[] advertisedDialects = Array.FindAll(host.GetAdvertisedDialects(), dialect => dialect != SmbDialect.Smb311);
+            SmbDialect[] advertisedDialects = host.GetAdvertisedDialects();
+            bool implementsSmb21OrLater = advertisedDialects.Length != 0 && advertisedDialects[advertisedDialects.Length - 1] >= SmbDialect.Smb21;
 
-            if (advertisedDialects.Length == 0)
+            // [MS-SMB2] 3.3.5.3.1: a server that implements SMB 2.1 or 3.x answers "SMB 2.???" with an SMB2 NEGOTIATE
+            // response whose DialectRevision is the 0x02FF wildcard; the client then sends an SMB2 NEGOTIATE. The
+            // response is built by negotiating the advertised dialects internally and is then rewritten to the
+            // wildcard form, without negotiate contexts.
+            if (implementsSmb21OrLater && smb1Request.ContainsDialect(Smb1NegotiateRequest.Smb2WildcardDialectString))
             {
-                throw new ProtocolValidationException("The bounded SMB1 multi-protocol negotiate bridge requires at least one currently implemented SMB2/3 dialect.", nameof(requestPayload));
+                byte[] wildcardResponse = await NegotiateThroughBridgeAsync(host, smb1Request, advertisedDialects, wildcard: true, cancellationToken).ConfigureAwait(false);
+                packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
+                return wildcardResponse;
             }
 
+            // [MS-SMB2] 3.3.5.3.2: "SMB 2.002" negotiates the SMB 2.0.2 dialect on this connection. Without it the
+            // server, which does not implement SMB1, disconnects without a response.
+            if (!smb1Request.ContainsDialect(Smb1NegotiateRequest.Smb2002DialectString) || Array.IndexOf(advertisedDialects, SmbDialect.Smb2002) < 0)
+            {
+                throw new ProtocolValidationException("The SMB_COM_NEGOTIATE offers no SMB2 dialect string this server implements ([MS-SMB2] 3.3.5.3.2).", nameof(requestPayload));
+            }
+
+            byte[] smb2002Response = await NegotiateThroughBridgeAsync(host, smb1Request, new SmbDialect[] { SmbDialect.Smb2002 }, wildcard: false, cancellationToken).ConfigureAwait(false);
+            packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
+            return smb2002Response;
+        }
+
+        private static async Task<byte[]> NegotiateThroughBridgeAsync(OpenCifsServerHost host, Smb1NegotiateRequest smb1Request, SmbDialect[] dialects, bool wildcard, CancellationToken cancellationToken)
+        {
             Smb2NegotiateRequest bridgedRequest = new Smb2NegotiateRequest
             {
                 SecurityMode = Smb2SecurityMode.SigningEnabled,
-                ClientGuid = new Guid("00000000-0000-0000-0000-000000000001"),
-                Dialects = advertisedDialects
+                ClientGuid = Guid.Empty,
+                Dialects = dialects
             };
+
+            if (Array.IndexOf(dialects, SmbDialect.Smb311) >= 0)
+            {
+                // SMB 3.1.1 requires a preauthentication integrity context ([MS-SMB2] 3.3.5.4): SHA-512 with a 32-byte
+                // salt. The contexts are not part of the wildcard response.
+                byte[] preauth = new byte[6 + 32];
+                BinaryPrimitives.WriteUInt16LittleEndian(preauth.AsSpan(0, 2), 1);
+                BinaryPrimitives.WriteUInt16LittleEndian(preauth.AsSpan(2, 2), 32);
+                BinaryPrimitives.WriteUInt16LittleEndian(preauth.AsSpan(4, 2), 0x0001);
+                System.Security.Cryptography.RandomNumberGenerator.Fill(preauth.AsSpan(6));
+                bridgedRequest.SetNegotiateContextEntries(new Smb2NegotiateContextEntry[]
+                {
+                    new Smb2NegotiateContextEntry { ContextType = Smb2NegotiateContextType.PreauthIntegrityCapabilities, Payload = preauth }
+                });
+            }
 
             Smb2Header syntheticHeader = new Smb2Header
             {
@@ -759,9 +796,41 @@
                     new Smb2CompoundPacketEntry(syntheticHeader, bridgedRequest.ToByteArray())
                 }),
                 cancellationToken).ConfigureAwait(false);
-            host.ResetNegotiateCompletedForSmb1Bridge();
-            packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
+
+            if (wildcard)
+            {
+                host.MarkSmb1WildcardNegotiated();
+                responsePacket = RewriteAsWildcardNegotiateResponse(responsePacket);
+            }
+
             return host.FinalizeResponsePacket(responsePacket);
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.3.1: DialectRevision 0x02FF, and Capabilities limited to SMB2_GLOBAL_CAP_DFS,
+        /// SMB2_GLOBAL_CAP_LEASING and SMB2_GLOBAL_CAP_LARGE_MTU (direct TCP sets Connection.SupportsMultiCredit).
+        /// </summary>
+        private static Smb2CompoundPacket RewriteAsWildcardNegotiateResponse(Smb2CompoundPacket responsePacket)
+        {
+            Smb2CompoundPacketEntry entry = responsePacket.Entries[0];
+
+            if (entry.Header.Status != NtStatus.Success || entry.Payload.Length < 64)
+            {
+                return responsePacket;
+            }
+
+            const uint WildcardCapabilities = 0x00000001U | 0x00000002U | 0x00000004U;
+            int securityBufferOffset = BinaryPrimitives.ReadUInt16LittleEndian(entry.Payload.AsSpan(56, 2));
+            int securityBufferLength = BinaryPrimitives.ReadUInt16LittleEndian(entry.Payload.AsSpan(58, 2));
+            int bodyLength = Math.Max(64, securityBufferOffset - 64 + securityBufferLength);
+            byte[] body = new byte[Math.Max(65, bodyLength)];
+            Buffer.BlockCopy(entry.Payload, 0, body, 0, Math.Min(entry.Payload.Length, bodyLength));
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4, 2), 0x02FF);
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(6, 2), 0);
+            uint capabilities = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(24, 4));
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(24, 4), (capabilities & WildcardCapabilities) | 0x00000004U);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(60, 4), 0);
+            return new Smb2CompoundPacket(new Smb2CompoundPacketEntry[] { new Smb2CompoundPacketEntry(entry.Header, body) });
         }
 
         private static byte[] CreateSingleResponsePacket(OpenCifsServerHost host, Smb2Header responseHeader, byte[] responsePayload)

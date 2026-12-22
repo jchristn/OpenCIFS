@@ -21,6 +21,11 @@ namespace OpenCIFS.Protocol
         Pending = 0x00000103,
 
         /// <summary>
+        /// The handle a CHANGE_NOTIFY was pending on was closed ([MS-SMB2] 3.3.5.10, [MS-ERREF] 2.3.1).
+        /// </summary>
+        NotifyCleanup = 0x0000010B,
+
+        /// <summary>
         /// More changes occurred than fit within the notify buffer.
         /// </summary>
         NotifyEnumDir = 0x0000010C,

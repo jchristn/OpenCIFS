@@ -82,6 +82,13 @@ namespace OpenCIFS.Compliance.Tests.Shared
 
         public async ValueTask DisposeAsync()
         {
+            string? dumpPath = Environment.GetEnvironmentVariable("OPENCIFS_COMPLIANCE_DIAGNOSTICS");
+
+            if (!string.IsNullOrEmpty(dumpPath))
+            {
+                System.IO.File.AppendAllText(dumpPath, "==== server on port " + Port + Environment.NewLine + Diagnostics + Environment.NewLine);
+            }
+
             _Cancellation.Cancel();
 
             try

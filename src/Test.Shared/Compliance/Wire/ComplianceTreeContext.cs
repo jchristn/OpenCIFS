@@ -128,9 +128,11 @@ namespace OpenCIFS.Compliance.Tests.Shared
         {
             ComplianceCreateResponse open = await OpenAsync(name, cancellationToken, disposition: ComplianceRequests.DispositionOverwriteIf).ConfigureAwait(false);
 
-            if (content.Length > 0)
+            // One credit's worth per WRITE, so the setup needs no multi-credit charge ([MS-SMB2] 3.1.5.2).
+            for (int offset = 0; offset < content.Length; offset += 65536)
             {
-                await WriteAsync(open, 0, content, cancellationToken).ConfigureAwait(false);
+                int length = Math.Min(65536, content.Length - offset);
+                await WriteAsync(open, (ulong)offset, content.AsSpan(offset, length).ToArray(), cancellationToken).ConfigureAwait(false);
             }
 
             ComplianceAssert.Status(NtStatus.Success, await CloseAsync(open, cancellationToken).ConfigureAwait(false), "Setup: CLOSE");
