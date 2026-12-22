@@ -82,6 +82,7 @@ namespace OpenCIFS.Server
         private readonly Dictionary<string, List<OpenCifsServerDfsReferral>> _DfsReferralsByShare = new Dictionary<string, List<OpenCifsServerDfsReferral>>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<ulong, ServerSessionRecord> _Sessions = new ConcurrentDictionary<ulong, ServerSessionRecord>();
         private readonly ConcurrentDictionary<ulong, byte[]> _RetainedResponseSigningKeys = new ConcurrentDictionary<ulong, byte[]>();
+        private readonly ConcurrentDictionary<ulong, SigningAlgorithmId> _BindingSigningAlgorithms = new ConcurrentDictionary<ulong, SigningAlgorithmId>();
         private readonly ConcurrentDictionary<ulong, byte[]> _RetainedResponseEncryptionKeys = new ConcurrentDictionary<ulong, byte[]>();
         private readonly OpenCifsServerSharedState _SharedState;
         private readonly SemaphoreSlim _AsyncResponseSignal = new SemaphoreSlim(0);
@@ -792,11 +793,15 @@ namespace OpenCIFS.Server
                     TryGetResponseSigningKey(responseEntry.Header.SessionId, out byte[]? signingKey, out bool retainedSigningKey) &&
                     signingKey != null)
                 {
+                    // A refused session binding is signed with the bound session's key and algorithm (3.3.4.1.1).
+                    IMessageSigner entrySigner = retainedSigningKey && _BindingSigningAlgorithms.TryRemove(responseEntry.Header.SessionId, out SigningAlgorithmId bindingAlgorithm)
+                        ? MessageSignerFactory.Create(bindingAlgorithm)
+                        : signer;
                     Array.Clear(packetBytes, offset + Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
-                    ReadOnlySpan<byte> serverSignNonce = signer.RequiresNonce
+                    ReadOnlySpan<byte> serverSignNonce = entrySigner.RequiresNonce
                         ? Smb2SigningNonce.BuildSmb311GmacNonce(responseEntry.Header.MessageId, isServerToClient: true)
                         : ReadOnlySpan<byte>.Empty;
-                    byte[] signature = signer.Sign(packetBytes.AsSpan(offset, entryLength), signingKey, serverSignNonce);
+                    byte[] signature = entrySigner.Sign(packetBytes.AsSpan(offset, entryLength), signingKey, serverSignNonce);
                     Buffer.BlockCopy(signature, 0, packetBytes, offset + Smb2HeaderSignatureOffset, signature.Length);
 
                     if (retainedSigningKey)
@@ -890,6 +895,26 @@ namespace OpenCIFS.Server
                     TryGetSessionSigningKey(requestHeader.SessionId, out signingKey);
                 }
 
+                // [MS-SMB2] 3.3.5.2.4: a request for binding a session looks the session up in the GlobalSessionTable, so
+                // a session of another connection is found and its key verifies the signature. The key also signs the
+                // SESSION_SETUP error response (3.3.4.1.1) that 3.3.5.5 then gives (STATUS_REQUEST_NOT_ACCEPTED for
+                // binding without multichannel, STATUS_USER_SESSION_DELETED without the binding flag). Like Samba, any
+                // SESSION_SETUP naming a session of another connection is verified this way, so the client, which
+                // signs with that session's key, can verify the error response.
+                IMessageSigner entrySigner = signer;
+
+                if ((signingKey == null || signingKey.Length == 0) &&
+                    requestHeader.Command == Smb2Command.SessionSetup &&
+                    TryGetGlobalSessionSigningKey(requestHeader.SessionId, out signingKey, out SigningAlgorithmId bindingAlgorithm) &&
+                    signingKey != null)
+                {
+                    // The key is Session.SigningKey (Session.SessionKey below SMB 3.0), used with the session's signing
+                    // algorithm.
+                    entrySigner = MessageSignerFactory.Create(bindingAlgorithm);
+                    _RetainedResponseSigningKeys[requestHeader.SessionId] = (byte[])signingKey.Clone();
+                    _BindingSigningAlgorithms[requestHeader.SessionId] = bindingAlgorithm;
+                }
+
                 // [MS-SMB2] 3.3.5.2.4: a signed request for a session that is not found fails with
                 // STATUS_USER_SESSION_DELETED; a session without a signing key fails it with STATUS_NOT_SUPPORTED.
                 if (signingKey == null || signingKey.Length == 0)
@@ -901,13 +926,19 @@ namespace OpenCIFS.Server
 
                 byte[] expectedMessage = packetBytes.Slice(offset, entryLength).ToArray();
                 Array.Clear(expectedMessage, Smb2HeaderSignatureOffset, Smb2HeaderSignatureLength);
-                ReadOnlySpan<byte> serverVerifyNonce = signer.RequiresNonce
+                ReadOnlySpan<byte> serverVerifyNonce = entrySigner.RequiresNonce
                     ? Smb2SigningNonce.BuildSmb311GmacNonce(requestHeader.MessageId, isServerToClient: false, isCancel: requestHeader.Command == Smb2Command.Cancel)
                     : ReadOnlySpan<byte>.Empty;
 
                 // [MS-SMB2] 3.3.5.2.4: a signature that does not verify fails the request with STATUS_ACCESS_DENIED.
-                if (!signer.Verify(expectedMessage, signingKey, serverVerifyNonce, requestHeader.Signature))
+                if (!entrySigner.Verify(expectedMessage, signingKey, serverVerifyNonce, requestHeader.Signature))
                 {
+                    if (!ReferenceEquals(entrySigner, signer))
+                    {
+                        _RetainedResponseSigningKeys.TryRemove(requestHeader.SessionId, out _);
+                        _BindingSigningAlgorithms.TryRemove(requestHeader.SessionId, out _);
+                    }
+
                     FailRequestEntry(requestHeader, NtStatus.AccessDenied);
                 }
 
@@ -1780,19 +1811,14 @@ namespace OpenCIFS.Server
         {
             Smb2EchoRequestValidator.Validate(request);
 
-            // [MS-SMB2] 3.3.5.17: an unsigned ECHO with SessionId 0 is answered without verifying a session once the
-            // connection has one; any other ECHO verifies its session (3.3.5.2.9).
-            if (sessionId == 0 && !_Sessions.IsEmpty)
+            // [MS-SMB2] 3.3.5.17: an unsigned ECHO with SessionId 0 does not verify a session and MUST be answered. With
+            // an empty Connection.SessionTable (for example after LOGOFF) the server SHOULD disconnect; like Samba and
+            // Windows before Windows 8 (<406>) this server keeps the connection and answers it.
+            if (sessionId == 0)
             {
                 Smb2EchoResponse anonymousResponse = new Smb2EchoResponse();
                 Smb2EchoResponseValidator.Validate(anonymousResponse);
                 return CreateOperationResult(NtStatus.Success, anonymousResponse);
-            }
-
-            // [MS-SMB2] 3.3.5.17: with no session on the connection the request is refused (the SHOULD is to disconnect).
-            if (sessionId == 0)
-            {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2EchoResponse());
             }
 
             // [MS-SMB2] 3.3.5.2.9: a SessionId that is not found fails with STATUS_USER_SESSION_DELETED.
@@ -2960,6 +2986,24 @@ namespace OpenCIFS.Server
             }
 
             signingKey = null;
+            return false;
+        }
+
+        private bool TryGetGlobalSessionSigningKey(ulong sessionId, out byte[]? signingKey, out SigningAlgorithmId algorithm)
+        {
+            IReadOnlyList<OpenCifsServerHost> hosts = _SharedState.Hosts;
+
+            for (int index = 0; index < hosts.Count; index++)
+            {
+                if (!ReferenceEquals(hosts[index], this) && hosts[index].TryGetSessionSigningKey(sessionId, out signingKey))
+                {
+                    algorithm = hosts[index].GetNegotiatedSigningAlgorithm();
+                    return true;
+                }
+            }
+
+            signingKey = null;
+            algorithm = SigningAlgorithmId.HmacSha256;
             return false;
         }
 

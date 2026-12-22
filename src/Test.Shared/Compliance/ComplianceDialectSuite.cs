@@ -24,6 +24,8 @@ namespace OpenCIFS.Compliance.Tests.Shared
             cases.AddRange(ComplianceInfoCases.Create(dialect));
             cases.AddRange(ComplianceMessageCases.Create(dialect));
             cases.AddRange(ComplianceCancelMatchingCases.Create(dialect));
+            cases.AddRange(ComplianceSessionFixCases.Create(dialect));
+            cases.AddRange(ComplianceDotDirectoryNameCases.Create(dialect));
             cases.AddRange(ComplianceCachingCases.Create(dialect));
             cases.AddRange(ComplianceSecurityCases.Create(dialect));
             cases.AddRange(ComplianceDialectSpecificCases.Create(dialect));
