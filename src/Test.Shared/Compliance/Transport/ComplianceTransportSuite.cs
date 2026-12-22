@@ -58,7 +58,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ComplianceAssert.Status(NtStatus.Success, await connection.ReceiveResponseAsync(thirdId, token).ConfigureAwait(false), "Second of two coalesced frames");
                     }),
                 ComplianceCase.Create(SuiteId, "DirectTcp.NonZeroTypeDisconnects", "Transport: a frame whose first byte is not zero (a NetBIOS session request, 0x81) is answered by disconnecting ([MS-SMB2] 2.1)",
-                    ComplianceCase.Ids("TRANSPORT.DIRECT_TCP.ZERO_BYTE"),
+                    ComplianceCase.Ids("TRANSPORT.DIRECT_TCP.ZERO_BYTE", "TRANSPORT.NETBIOS"),
                     async token =>
                     {
                         await using ComplianceServer server = await ComplianceServer.StartAsync(null, token).ConfigureAwait(false);

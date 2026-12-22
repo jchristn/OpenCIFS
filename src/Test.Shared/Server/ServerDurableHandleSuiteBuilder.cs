@@ -350,7 +350,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         "shared.txt",
                                         Guid.NewGuid(),
                                         flags: Smb2DurableHandleFlags.Persistent));
-                                TestAssertions.Equal(NtStatus.InvalidParameter, createResult.Status, "Expected the bounded SMB 3.0.2 slice to reject persistent durable-handle v2 hints.");
+                                TestAssertions.Equal(NtStatus.Success, createResult.Status, "SMB2_DHANDLE_FLAG_PERSISTENT without a continuously available share gives a durable, not persistent, open ([MS-SMB2] 3.3.5.9.10).");
                             }
                             finally
                             {

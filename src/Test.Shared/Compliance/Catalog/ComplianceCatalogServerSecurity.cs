@@ -28,6 +28,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("FEAT.PREAUTH_INTEGRITY", ComplianceArea.Feature, "Preauthentication integrity hash and the signed final SESSION_SETUP", "3.3.5.5.3, 3.2.5.3.1", Smb311Only),
                 Entry("FEAT.COMPRESSION", ComplianceArea.Feature, "SMB2_COMPRESSION_CAPABILITIES and compressed messages", "2.2.42, 3.3.5.2.1.2", Smb311Only, ComplianceSupport.Declined, "The context is not answered, so Connection.CompressionIds is empty."),
                 Entry("FEAT.RDMA_TRANSFORM", ComplianceArea.Feature, "SMB2_RDMA_TRANSFORM_CAPABILITIES", "2.2.3.1.6, 3.3.5.4", Smb311Only, ComplianceSupport.Declined, "No RDMA transport."),
+                Entry("FEAT.NEGOTIATE.NETNAME", ComplianceArea.Feature, "SMB2_NETNAME_NEGOTIATE_CONTEXT_ID is accepted and not answered", "2.2.3.1.4, 3.3.5.4", Smb311Only),
                 Entry("FEAT.SIGNING.CONTEXT_AES_GMAC", ComplianceArea.Feature, "AES-GMAC signing through SMB2_SIGNING_CAPABILITIES", "2.2.3.1.7, 3.3.5.4", Smb311Only)
             };
         }

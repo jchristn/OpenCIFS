@@ -182,13 +182,12 @@ namespace OpenCIFS.Server.Tests.Shared
                                 ClientGuid = Guid.NewGuid(),
                                 Dialects = new[] { SmbDialect.Smb2002 }
                             });
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => legacyHost.ValidateAndAcceptRequestHeader(
-                                    CreateRequestHeader(Smb2Command.Read, messageId: 0, creditCharge: 2, sessionId: 7, treeId: 42),
-                                    Smb2Command.Read,
-                                    expectedSessionId: 7,
-                                    expectedTreeId: 42),
-                                "Expected the server to reject multi-credit large-I/O headers before SMB 2.1 negotiation.");
+                            // [MS-SMB2] 2.2.1.2: in the SMB 2.0.2 dialect CreditCharge is reserved and the receiver ignores it.
+                            legacyHost.ValidateAndAcceptRequestHeader(
+                                CreateRequestHeader(Smb2Command.Read, messageId: 0, creditCharge: 2, sessionId: 7, treeId: 42),
+                                Smb2Command.Read,
+                                expectedSessionId: 7,
+                                expectedTreeId: 42);
 
                             OpenCifsServerHost underchargedHost = CreateServerHost();
                             underchargedHost.HandleNegotiate(new Smb2NegotiateRequest
@@ -209,15 +208,16 @@ namespace OpenCIFS.Server.Tests.Shared
                                 WriteChannelInfo = Array.Empty<byte>()
                             };
                             Smb2WriteRequestValidator.Validate(underchargedWriteRequest);
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => underchargedHost.HandleCompoundRequestPacket(
-                                    new Smb2CompoundPacket(new[]
-                                    {
-                                        new Smb2CompoundPacketEntry(
-                                            CreateRequestHeader(Smb2Command.Write, messageId: 0, creditCharge: 1, sessionId: 7, treeId: 42),
-                                            underchargedWriteRequest.ToByteArray())
-                                    })),
-                                "Expected the server packet surface to reject large SMB2 write requests whose CreditCharge is smaller than the payload length requires.");
+                            // [MS-SMB2] 3.3.5.2.5: a CreditCharge too small for the payload fails the request with
+                            // STATUS_INVALID_PARAMETER.
+                            Smb2CompoundPacket underchargedResponse = underchargedHost.HandleCompoundRequestPacket(
+                                new Smb2CompoundPacket(new[]
+                                {
+                                    new Smb2CompoundPacketEntry(
+                                        CreateRequestHeader(Smb2Command.Write, messageId: 0, creditCharge: 1, sessionId: 7, treeId: 42),
+                                        underchargedWriteRequest.ToByteArray())
+                                }));
+                            TestAssertions.Equal(NtStatus.InvalidParameter, underchargedResponse.Entries[0].Header.Status, "Expected the server packet surface to fail large SMB2 write requests whose CreditCharge is smaller than the payload length requires.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

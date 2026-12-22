@@ -956,9 +956,10 @@
                                 TestAssertions.Equal(NtStatus.Success, responsePacket.Entries[0].Header.Status, "Expected the bridged response status to be success.");
                                 TestAssertions.Equal(0UL, responsePacket.Entries[0].Header.MessageId, "Expected the bridged SMB2 negotiate response to remain bound to sequence number zero.");
 
-                                Smb2NegotiateResponse response = Smb2NegotiateResponse.ReadFrom(responsePacket.Entries[0].Payload);
-                                TestAssertions.Equal(SmbDialect.Smb21, response.Dialect, "Expected the bridged SMB1 negotiate request to resolve to the highest implemented SMB 2.x dialect.");
-                                TestAssertions.True((response.SecurityMode & Smb2SecurityMode.SigningEnabled) != 0, "Expected the bridged SMB2 negotiate response to keep signing enabled.");
+                                // [MS-SMB2] 3.3.5.3.1: "SMB 2.???" is answered with the 0x02FF wildcard dialect revision.
+                                byte[] responseBody = responsePacket.Entries[0].Payload;
+                                TestAssertions.Equal((ushort)0x02FF, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(responseBody.AsSpan(4, 2)), "Expected the bridged SMB1 negotiate request to be answered with DialectRevision 0x02FF.");
+                                TestAssertions.True((System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(responseBody.AsSpan(2, 2)) & (ushort)Smb2SecurityMode.SigningEnabled) != 0, "Expected the bridged SMB2 negotiate response to keep signing enabled.");
                             }
                             finally
                             {
@@ -1006,9 +1007,9 @@
                                 await WriteDirectTcpFrameAsync(stream, request.ToByteArray(), token).ConfigureAwait(false);
                                 byte[] responsePayload = await ReadDirectTcpFramePayloadAsync(stream, token).ConfigureAwait(false);
                                 Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responsePayload);
-                                Smb2NegotiateResponse response = Smb2NegotiateResponse.ReadFrom(responsePacket.Entries[0].Payload);
-
-                                TestAssertions.Equal(SmbDialect.Smb302, response.Dialect, "Expected the opt-in bridged SMB1 negotiate request to resolve to SMB 3.0.2.");
+                                // [MS-SMB2] 3.3.5.3.1: the SMB1 negotiate selects no dialect; the client's SMB2 NEGOTIATE does.
+                                byte[] responseBody = responsePacket.Entries[0].Payload;
+                                TestAssertions.Equal((ushort)0x02FF, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(responseBody.AsSpan(4, 2)), "Expected the bridged SMB1 negotiate request to be answered with DialectRevision 0x02FF.");
                             }
                             finally
                             {
@@ -2339,13 +2340,12 @@
                                 ClientGuid = Guid.NewGuid(),
                                 Dialects = new[] { SmbDialect.Smb2002 }
                             });
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => legacyHost.ValidateAndAcceptRequestHeader(
-                                    CreateRequestHeader(Smb2Command.Read, messageId: 0, creditCharge: 2, sessionId: 7, treeId: 42),
-                                    Smb2Command.Read,
-                                    expectedSessionId: 7,
-                                    expectedTreeId: 42),
-                                "Expected the server to reject multi-credit large-I/O headers before SMB 2.1 negotiation.");
+                            // [MS-SMB2] 2.2.1.2: in the SMB 2.0.2 dialect CreditCharge is reserved and the receiver ignores it.
+                            legacyHost.ValidateAndAcceptRequestHeader(
+                                CreateRequestHeader(Smb2Command.Read, messageId: 0, creditCharge: 2, sessionId: 7, treeId: 42),
+                                Smb2Command.Read,
+                                expectedSessionId: 7,
+                                expectedTreeId: 42);
 
                             OpenCifsServerHost underchargedHost = CreateServerHost();
                             underchargedHost.HandleNegotiate(new Smb2NegotiateRequest
@@ -2366,15 +2366,16 @@
                                 WriteChannelInfo = Array.Empty<byte>()
                             };
                             Smb2WriteRequestValidator.Validate(underchargedWriteRequest);
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => underchargedHost.HandleCompoundRequestPacket(
-                                    new Smb2CompoundPacket(new[]
-                                    {
-                                        new Smb2CompoundPacketEntry(
-                                            CreateRequestHeader(Smb2Command.Write, messageId: 0, creditCharge: 1, sessionId: 7, treeId: 42),
-                                            underchargedWriteRequest.ToByteArray())
-                                    })),
-                                "Expected the server packet surface to reject large SMB2 write requests whose CreditCharge is smaller than the payload length requires.");
+                            // [MS-SMB2] 3.3.5.2.5: a CreditCharge too small for the payload fails the request with
+                            // STATUS_INVALID_PARAMETER.
+                            Smb2CompoundPacket underchargedResponse = underchargedHost.HandleCompoundRequestPacket(
+                                new Smb2CompoundPacket(new[]
+                                {
+                                    new Smb2CompoundPacketEntry(
+                                        CreateRequestHeader(Smb2Command.Write, messageId: 0, creditCharge: 1, sessionId: 7, treeId: 42),
+                                        underchargedWriteRequest.ToByteArray())
+                                }));
+                            TestAssertions.Equal(NtStatus.InvalidParameter, underchargedResponse.Entries[0].Header.Status, "Expected the server packet surface to fail large SMB2 write requests whose CreditCharge is smaller than the payload length requires.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -3372,9 +3373,13 @@
                                         }.ToByteArray())
                                 });
 
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => host.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(missingTreePacket.ToByteArray())),
-                                "Expected related compounded packets that begin with commands outside the supported synchronous compound surface to be rejected.");
+                            // [MS-SMB2] 3.3.5.2.7.2: ECHO may start a related chain; the READ that follows has no TreeId or FileId
+                            // from it and fails with STATUS_INVALID_PARAMETER or STATUS_INVALID_HANDLE.
+                            Smb2CompoundPacket missingTreeResponse = host.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(missingTreePacket.ToByteArray()));
+                            TestAssertions.Equal(NtStatus.Success, missingTreeResponse.Entries[0].Header.Status, "The ECHO that starts the related chain succeeds.");
+                            TestAssertions.True(
+                                missingTreeResponse.Entries[1].Header.Status == NtStatus.InvalidParameter || missingTreeResponse.Entries[1].Header.Status == NtStatus.InvalidHandle,
+                                "Expected related compounded packets that begin with commands outside the supported synchronous compound surface to fail the related READ. Got " + missingTreeResponse.Entries[1].Header.Status + ".");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -7670,7 +7675,7 @@
                                         "shared.txt",
                                         Guid.NewGuid(),
                                         flags: Smb2DurableHandleFlags.Persistent));
-                                TestAssertions.Equal(NtStatus.InvalidParameter, createResult.Status, "Expected the bounded SMB 3.0.2 slice to reject persistent durable-handle v2 hints.");
+                                TestAssertions.Equal(NtStatus.Success, createResult.Status, "SMB2_DHANDLE_FLAG_PERSISTENT without a continuously available share gives a durable, not persistent, open ([MS-SMB2] 3.3.5.9.10).");
                             }
                             finally
                             {
@@ -8096,27 +8101,29 @@
                                 TestAssertions.Equal(negotiateResponse.ServerGuid, validateResponse.ServerGuid, "Expected validate-negotiate responses to return the negotiated server GUID.");
                                 TestAssertions.Equal(negotiateResponse.Dialect, validateResponse.Dialect, "Expected validate-negotiate responses to return the negotiated dialect.");
 
-                                OpenCifsServerOperationResult<Smb2IoctlResponse> reorderedValidateResult = host.HandleIoctl(
-                                    sessionId,
-                                    treeId,
-                                    new Smb2IoctlRequest
-                                    {
-                                        CtlCode = (uint)FsctlCode.ValidateNegotiateInfo,
-                                        PersistentFileId = UInt64.MaxValue,
-                                        VolatileFileId = UInt64.MaxValue,
-                                        MaxInputResponse = 0,
-                                        MaxOutputResponse = 256,
-                                        Flags = Smb2IoctlFlags.IsFsctl,
-                                        InputBuffer = new ValidateNegotiateInfoRequest
+                                // [MS-SMB2] 3.3.5.15.12: a server that implements SMB 3.1.1 terminates the connection when the Dialects
+                                // array differs from Connection.ClientDialects, order included.
+                                TestAssertions.Throws<ProtocolValidationException>(
+                                    () => host.HandleIoctl(
+                                        sessionId,
+                                        treeId,
+                                        new Smb2IoctlRequest
                                         {
-                                            Capabilities = negotiateRequest.Capabilities,
-                                            ClientGuid = negotiateRequest.ClientGuid,
-                                            SecurityMode = negotiateRequest.SecurityMode,
-                                            Dialects = new[] { SmbDialect.Smb21, SmbDialect.Smb2002 }
-                                        }.ToByteArray()
-                                    });
-                                // [MS-SMB2] 3.3.5.15.12 compares the greatest common dialect, not the order of the offered list.
-                                TestAssertions.Equal(NtStatus.Success, reorderedValidateResult.Status, "Expected validate-negotiate FSCTL requests with reordered offered dialects to validate, because the greatest common dialect is unchanged.");
+                                            CtlCode = (uint)FsctlCode.ValidateNegotiateInfo,
+                                            PersistentFileId = UInt64.MaxValue,
+                                            VolatileFileId = UInt64.MaxValue,
+                                            MaxInputResponse = 0,
+                                            MaxOutputResponse = 256,
+                                            Flags = Smb2IoctlFlags.IsFsctl,
+                                            InputBuffer = new ValidateNegotiateInfoRequest
+                                            {
+                                                Capabilities = negotiateRequest.Capabilities,
+                                                ClientGuid = negotiateRequest.ClientGuid,
+                                                SecurityMode = negotiateRequest.SecurityMode,
+                                                Dialects = new[] { SmbDialect.Smb21, SmbDialect.Smb2002 }
+                                            }.ToByteArray()
+                                        }),
+                                    "Expected validate-negotiate FSCTL requests with reordered offered dialects to terminate the connection.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> openResult = host.HandleCreate(
                                     sessionId,
@@ -9613,6 +9620,13 @@
             TestAssertions.Equal(1, responsePacket.Entries.Count, "Expected a single negotiate response entry.");
             TestAssertions.Equal(Smb2Command.Negotiate, responsePacket.Entries[0].Header.Command, "Expected a negotiate response command.");
             TestAssertions.Equal(NtStatus.Success, responsePacket.Entries[0].Header.Status, "Expected the negotiate response status to be success.");
+
+            // [MS-SMB2] 3.3.5.3.1: an SMB_COM_NEGOTIATE offering "SMB 2.???" is answered with DialectRevision 0x02FF.
+            if (requestPayload.Length >= 4 && requestPayload[0] == 0xFF && requestPayload[1] == 0x53 && requestPayload[2] == 0x4D && requestPayload[3] == 0x42)
+            {
+                TestAssertions.Equal((ushort)0x02FF, BitConverter.ToUInt16(responsePacket.Entries[0].Payload, 4), "Expected the SMB1 multi-protocol negotiate to be answered with the 0x02FF wildcard.");
+                return;
+            }
 
             byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimResponsePayload(
                 Smb2Command.Negotiate,

@@ -22,8 +22,8 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 SuiteEntry("TRANSPORT.SMB1.AFTER_NEGOTIATE", ComplianceArea.Transport, "SMB_COM_NEGOTIATE after negotiation disconnects", "3.3.5.3", ComplianceTestSuites.TransportSuiteId),
                 SuiteEntry("TRANSPORT.SMB1.WILDCARD_STATE", ComplianceArea.Transport, "A non-NEGOTIATE request after 0x02FF disconnects", "3.3.5.2.2", ComplianceTestSuites.TransportSuiteId),
                 SuiteEntry("TRANSPORT.NETBIOS", ComplianceArea.Transport, "NetBIOS over TCP session service (port 139)", "2.1", ComplianceTestSuites.TransportSuiteId, ComplianceSupport.Declined, "The server listens for direct TCP only; a NetBIOS session request on that port disconnects."),
-                SuiteEntry("TRANSPORT.QUIC", ComplianceArea.Transport, "SMB over QUIC", "2.1", ComplianceTestSuites.TransportSuiteId, ComplianceSupport.Declined, "No QUIC transport."),
-                SuiteEntry("TRANSPORT.RDMA", ComplianceArea.Transport, "SMB2 over RDMA (SMB Direct)", "2.1, [MS-SMBD]", ComplianceTestSuites.TransportSuiteId, ComplianceSupport.Declined, "No RDMA transport.")
+                SuiteEntry("TRANSPORT.QUIC", ComplianceArea.Transport, "SMB over QUIC", "2.1", ComplianceTestSuites.TransportSuiteId, ComplianceSupport.NotImplemented, "No QUIC listener, so nothing reaches the server to check."),
+                SuiteEntry("TRANSPORT.RDMA", ComplianceArea.Transport, "SMB2 over RDMA (SMB Direct)", "2.1, [MS-SMBD]", ComplianceTestSuites.TransportSuiteId, ComplianceSupport.NotImplemented, "No SMB Direct listener, so nothing reaches the server to check.")
             };
         }
     }

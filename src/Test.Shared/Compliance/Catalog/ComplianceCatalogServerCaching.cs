@@ -33,10 +33,8 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("FEAT.DURABLE.V2_NOT_BELOW_30", ComplianceArea.Feature, "SMB2_CREATE_DURABLE_HANDLE_REQUEST_V2 below 3.0 is not granted", "2.2.13.2.11, 3.3.5.9.10", Smb2x),
                 Entry("STATUS.CREATE.DURABLE_CONFLICT", ComplianceArea.Status, "DH2Q with DHnQ: STATUS_INVALID_PARAMETER", "3.3.5.9.10", Smb3x),
                 Entry("FEAT.PERSISTENT", ComplianceArea.Feature, "SMB2_DHANDLE_FLAG_PERSISTENT", "3.3.5.9.10", Smb3x, ComplianceSupport.Declined, "No continuously available shares: the flag is never granted."),
-                Entry("FEAT.LEASE.DIRECTORY", ComplianceArea.Feature, "Directory leases", "3.3.5.9.11", Smb3x, ComplianceSupport.Declined, "SMB2_GLOBAL_CAP_DIRECTORY_LEASING is not advertised."),
                 Entry("FEAT.CREATE.APP_INSTANCE", ComplianceArea.Feature, "SMB2_CREATE_APP_INSTANCE_ID and VERSION", "3.3.5.9.13", Smb3x, ComplianceSupport.NotImplemented, "The contexts are ignored."),
-                Entry("FEAT.CREATE.SVHDX", ComplianceArea.Feature, "SVHDX_OPEN_DEVICE_CONTEXT", "3.3.5.9.14", Smb3x, ComplianceSupport.NotImplemented, "IsSharedVHDSupported is FALSE; the context is ignored."),
-                Entry("FEAT.LEASE.RESILIENT", ComplianceArea.Feature, "Resilient handles", "3.3.5.15.9", Smb21AndLater, ComplianceSupport.Declined, "FSCTL_LMR_REQUEST_RESILIENCY is STATUS_NOT_SUPPORTED.")
+                Entry("FEAT.CREATE.SVHDX", ComplianceArea.Feature, "SVHDX_OPEN_DEVICE_CONTEXT", "3.3.5.9.14", Smb3x, ComplianceSupport.NotImplemented, "IsSharedVHDSupported is FALSE; the context is ignored.")
             };
         }
     }

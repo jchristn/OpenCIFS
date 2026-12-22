@@ -1,6 +1,7 @@
 namespace OpenCIFS.Server
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.Diagnostics;
@@ -3315,6 +3316,15 @@ namespace OpenCIFS.Server
             if (!_Smb2NegotiateCompleted && CurrentRequest.AllowAsync)
             {
                 throw new ProtocolValidationException("An SMB2 request other than NEGOTIATE was received before negotiation completed ([MS-SMB2] 3.3.5.2.2).", nameof(requestEntry));
+            }
+
+            // [MS-SMB2] 3.3.5.2.5 comes before the session and tree checks of 3.3.5.2.9 and 3.3.5.2.11: a READ or
+            // WRITE whose CreditCharge does not cover its length fails with STATUS_INVALID_PARAMETER.
+            if ((requestHeader.Command == Smb2Command.Read || requestHeader.Command == Smb2Command.Write) &&
+                requestEntry.Payload.Length >= 8 &&
+                !IsCreditChargeSufficient(requestHeader, BinaryPrimitives.ReadUInt32LittleEndian(requestEntry.Payload.AsSpan(4, 4))))
+            {
+                return CreateVerificationFailureEntry(requestHeader, NtStatus.InvalidParameter);
             }
 
             if (TryFailSessionOrTreeVerification(requestHeader, out Smb2CompoundPacketEntry? verificationFailure) && verificationFailure != null)
