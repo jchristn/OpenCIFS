@@ -614,11 +614,8 @@ namespace OpenCIFS.Protocol
 
             ushort lockCount = reader.ReadUInt16();
 
-            if (lockCount == 0)
-            {
-                throw new ProtocolEncodingException("The SMB2 lock request must contain at least one lock element.");
-            }
-
+            // LockCount 0 is a well-formed request that the server fails with STATUS_INVALID_PARAMETER
+            // ([MS-SMB2] 3.3.5.14), not a framing error.
             int actualLength = checked(fixedBodyLength + (lockCount * Smb2LockElement.StructureLength));
 
             if (actualLength > payload.Length)

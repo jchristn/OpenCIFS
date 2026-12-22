@@ -4696,7 +4696,8 @@
                                     createDisposition: Smb2CreateDisposition.Open,
                                     cancellationToken: token,
                                     requestedOplockLevel: Smb2OplockLevel.Exclusive).ConfigureAwait(false);
-                                TestAssertions.Equal(Smb2OplockLevel.None, secondOpen.OplockLevel, "Expected a direct-TCP exclusive oplock request to be denied while the file already has an open.");
+                                // [MS-SMB2] 3.3.5.9: an exclusive oplock that is not granted falls back to level II.
+                                TestAssertions.Equal(Smb2OplockLevel.LevelII, secondOpen.OplockLevel, "Expected a direct-TCP exclusive oplock request to fall back to level II while the file already has an open.");
 
                                 await secondClient.CloseAsync(secondOpen, cancellationToken: token).ConfigureAwait(false);
                                 await firstClient.CloseAsync(firstOpen, cancellationToken: token).ConfigureAwait(false);

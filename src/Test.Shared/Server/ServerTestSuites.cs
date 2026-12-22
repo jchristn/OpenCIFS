@@ -2315,7 +2315,7 @@
                                         overchargedWriteRequest.ToByteArray())
                                 }));
                             TestAssertions.Equal(1, overchargedWriteResponse.Entries.Count, "Expected the bounded overcharged large write packet to return a single SMB2 response entry.");
-                            TestAssertions.Equal(NtStatus.AccessDenied, overchargedWriteResponse.Entries[0].Header.Status, "Expected the bounded overcharged large write packet to reach the write handler after credit validation.");
+                            TestAssertions.Equal(NtStatus.UserSessionDeleted, overchargedWriteResponse.Entries[0].Header.Status, "Expected the bounded overcharged large write packet to reach the write handler after credit validation.");
                             TestAssertions.Equal(8, host.AvailableCredits, "Expected the bounded overcharged large write response to restore the consumed server credits.");
 
                             host.ValidateAndAcceptRequestHeader(
@@ -3779,13 +3779,13 @@
                                     sessionId + 1,
                                     treeId,
                                     CreateFileCreateRequest("other.txt", Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidCreateSessionResult.Status, "Expected create requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidCreateSessionResult.Status, "Expected create requests with an unknown session identifier to be rejected.");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> invalidCreateTreeResult = host.HandleCreate(
                                     sessionId,
                                     treeId + 1,
                                     CreateFileCreateRequest("other.txt", Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidCreateTreeResult.Status, "Expected create requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidCreateTreeResult.Status, "Expected create requests with an unknown tree identifier to be rejected.");
 
                                 Smb2ReadRequest readRequest = new Smb2ReadRequest
                                 {
@@ -3798,8 +3798,8 @@
                                     RemainingBytes = 0,
                                     ReadChannelInfo = Array.Empty<byte>()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleRead(sessionId + 1, treeId, readRequest).Status, "Expected read requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleRead(sessionId, treeId + 1, readRequest).Status, "Expected read requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleRead(sessionId + 1, treeId, readRequest).Status, "Expected read requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleRead(sessionId, treeId + 1, readRequest).Status, "Expected read requests with an unknown tree identifier to be rejected.");
 
                                 Smb2WriteRequest writeRequest = new Smb2WriteRequest
                                 {
@@ -3812,16 +3812,16 @@
                                     DataBuffer = Encoding.UTF8.GetBytes("x"),
                                     WriteChannelInfo = Array.Empty<byte>()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleWrite(sessionId + 1, treeId, writeRequest).Status, "Expected write requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleWrite(sessionId, treeId + 1, writeRequest).Status, "Expected write requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleWrite(sessionId + 1, treeId, writeRequest).Status, "Expected write requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleWrite(sessionId, treeId + 1, writeRequest).Status, "Expected write requests with an unknown tree identifier to be rejected.");
 
                                 Smb2FlushRequest flushRequest = new Smb2FlushRequest
                                 {
                                     PersistentFileId = createResult.Response.PersistentFileId,
                                     VolatileFileId = createResult.Response.VolatileFileId
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleFlush(sessionId + 1, treeId, flushRequest).Status, "Expected flush requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleFlush(sessionId, treeId + 1, flushRequest).Status, "Expected flush requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleFlush(sessionId + 1, treeId, flushRequest).Status, "Expected flush requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleFlush(sessionId, treeId + 1, flushRequest).Status, "Expected flush requests with an unknown tree identifier to be rejected.");
 
                                 Smb2LockRequest lockRequest = new Smb2LockRequest
                                 {
@@ -3837,16 +3837,16 @@
                                         }
                                     }
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleLock(sessionId + 1, treeId, lockRequest).Status, "Expected lock requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleLock(sessionId, treeId + 1, lockRequest).Status, "Expected lock requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleLock(sessionId + 1, treeId, lockRequest).Status, "Expected lock requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleLock(sessionId, treeId + 1, lockRequest).Status, "Expected lock requests with an unknown tree identifier to be rejected.");
 
                                 Smb2CloseRequest closeRequest = new Smb2CloseRequest
                                 {
                                     PersistentFileId = createResult.Response.PersistentFileId,
                                     VolatileFileId = createResult.Response.VolatileFileId
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleClose(sessionId + 1, treeId, closeRequest).Status, "Expected close requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleClose(sessionId, treeId + 1, closeRequest).Status, "Expected close requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleClose(sessionId + 1, treeId, closeRequest).Status, "Expected close requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleClose(sessionId, treeId + 1, closeRequest).Status, "Expected close requests with an unknown tree identifier to be rejected.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> validCloseResult = host.HandleClose(sessionId, treeId, closeRequest);
                                 TestAssertions.Equal(NtStatus.Success, validCloseResult.Status, "Expected the valid file-I/O test open to close cleanly.");
@@ -6394,8 +6394,8 @@
                                     VolatileFileId = fileOpen.Response.VolatileFileId,
                                     InputBuffer = Array.Empty<byte>()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleQueryInfo(sessionId + 1, treeId, queryInfoRequest).Status, "Expected query-info requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleQueryInfo(sessionId, treeId + 1, queryInfoRequest).Status, "Expected query-info requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleQueryInfo(sessionId + 1, treeId, queryInfoRequest).Status, "Expected query-info requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleQueryInfo(sessionId, treeId + 1, queryInfoRequest).Status, "Expected query-info requests with an unknown tree identifier to be rejected.");
 
                                 Smb2SetInfoRequest setInfoRequest = new Smb2SetInfoRequest
                                 {
@@ -6408,8 +6408,8 @@
                                         FileAttributes = OpenCIFS.Protocol.FileAttributes.Hidden
                                     }.ToByteArray()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleSetInfo(sessionId + 1, treeId, setInfoRequest).Status, "Expected set-info requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleSetInfo(sessionId, treeId + 1, setInfoRequest).Status, "Expected set-info requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleSetInfo(sessionId + 1, treeId, setInfoRequest).Status, "Expected set-info requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleSetInfo(sessionId, treeId + 1, setInfoRequest).Status, "Expected set-info requests with an unknown tree identifier to be rejected.");
 
                                 Smb2QueryDirectoryRequest queryDirectoryRequest = new Smb2QueryDirectoryRequest
                                 {
@@ -6420,8 +6420,8 @@
                                     OutputBufferLength = 512,
                                     FileNamePattern = "*"
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleQueryDirectory(sessionId + 1, treeId, queryDirectoryRequest).Status, "Expected query-directory requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleQueryDirectory(sessionId, treeId + 1, queryDirectoryRequest).Status, "Expected query-directory requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleQueryDirectory(sessionId + 1, treeId, queryDirectoryRequest).Status, "Expected query-directory requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleQueryDirectory(sessionId, treeId + 1, queryDirectoryRequest).Status, "Expected query-directory requests with an unknown tree identifier to be rejected.");
 
                                 Smb2IoctlRequest ioctlRequest = new Smb2IoctlRequest
                                 {
@@ -6433,8 +6433,8 @@
                                     Flags = Smb2IoctlFlags.IsFsctl,
                                     InputBuffer = Array.Empty<byte>()
                                 };
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleIoctl(sessionId + 1, treeId, ioctlRequest).Status, "Expected IOCTL requests with an unknown session identifier to be rejected.");
-                                TestAssertions.Equal(NtStatus.AccessDenied, host.HandleIoctl(sessionId, treeId + 1, ioctlRequest).Status, "Expected IOCTL requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, host.HandleIoctl(sessionId + 1, treeId, ioctlRequest).Status, "Expected IOCTL requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, host.HandleIoctl(sessionId, treeId + 1, ioctlRequest).Status, "Expected IOCTL requests with an unknown tree identifier to be rejected.");
 
                                 Smb2Header invalidNotifyHeader = CreateRequestHeader(Smb2Command.ChangeNotify, messageId: 0, sessionId: sessionId + 1, treeId: treeId);
                                 Smb2ChangeNotifyRequest notifyRequest = new Smb2ChangeNotifyRequest
@@ -6446,11 +6446,11 @@
                                     CompletionFilter = FileNotifyChangeFilter.FileName
                                 };
                                 OpenCifsServerAsyncResponse invalidNotifySessionResponse = host.HandleChangeNotify(invalidNotifyHeader, notifyRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidNotifySessionResponse.Header.Status, "Expected change-notify requests with an unknown session identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.UserSessionDeleted, invalidNotifySessionResponse.Header.Status, "Expected change-notify requests with an unknown session identifier to be rejected.");
 
                                 Smb2Header invalidNotifyTreeHeader = CreateRequestHeader(Smb2Command.ChangeNotify, messageId: 1, sessionId: sessionId, treeId: treeId + 1);
                                 OpenCifsServerAsyncResponse invalidNotifyTreeResponse = host.HandleChangeNotify(invalidNotifyTreeHeader, notifyRequest);
-                                TestAssertions.Equal(NtStatus.AccessDenied, invalidNotifyTreeResponse.Header.Status, "Expected change-notify requests with an unknown tree identifier to be rejected.");
+                                TestAssertions.Equal(NtStatus.NetworkNameDeleted, invalidNotifyTreeResponse.Header.Status, "Expected change-notify requests with an unknown tree identifier to be rejected.");
 
                                 TestAssertions.Equal(NtStatus.Success, host.HandleClose(
                                     sessionId,

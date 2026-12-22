@@ -41,7 +41,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord, out ServerTreeRecord? treeRecord) || sessionRecord == null || treeRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2CreateResponse());
             }
 
             NtStatus requestStatus = OpenCifsServerRequestChecks.CheckCreate(request);
@@ -312,7 +312,14 @@ namespace OpenCIFS.Server
                 _NegotiatedDialect.Value >= SmbDialect.Smb21;
             StringComparison pathComparison = GetPathComparison(fileSystem);
 
-            if (leaseRequested &&
+            bool leaseContextPresent = request.RequestedOplockLevel == Smb2OplockLevel.Lease &&
+                leaseRequestContext != null &&
+                _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value >= SmbDialect.Smb21;
+
+            // The lease-key check comes before the decision not to lease directories, so a directory open that names
+            // another file's lease key fails too.
+            if (leaseContextPresent &&
                 _SharedState.TryGetLeaseRecord(_NegotiatedClientGuid, leaseRequestContext!.LeaseKey, out OpenCifsServerLeaseRecord? existingLeaseRecord) &&
                 existingLeaseRecord != null &&
                 !string.Equals(existingLeaseRecord.FullPath, fullPath, pathComparison))

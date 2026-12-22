@@ -68,7 +68,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                     new TestCaseDescriptor(
                         suiteId: SuiteId,
                         caseId: "SmbtortureMatchesExpectedFailures",
-                        displayName: "smbtorture smb2.create, read, rename, dir, getinfo, setinfo and delete-on-close-perms fail exactly as eng/smbtorture/expected-failures.txt says",
+                        displayName: "smbtorture smb2.create, read, rename, dir, getinfo, setinfo, delete-on-close-perms, lock, oplock and lease fail exactly as eng/smbtorture/expected-failures.txt says",
                         executeAsync: RunHarnessAsync,
                         skipReason: dockerSkipReason)
                 });

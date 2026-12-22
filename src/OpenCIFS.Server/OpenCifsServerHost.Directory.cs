@@ -61,7 +61,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryDirectoryResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2QueryDirectoryResponse());
             }
 
             if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)

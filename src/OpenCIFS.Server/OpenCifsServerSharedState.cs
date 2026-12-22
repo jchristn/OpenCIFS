@@ -503,8 +503,29 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// Whether an operation of <paramref name="requester" /> leaves the caching of <paramref name="holder" /> alone
+        /// ([MS-FSA] 2.1.4.12): opens that share the requester's lease (TargetOplockKey) are never broken, and the
+        /// requester's own exclusive or batch oplock is not either; a level II oplock breaks to none whoever holds it,
+        /// the requester included.
+        /// </summary>
+        internal static bool IsExemptFromBreak(OpenCifsSharedOpen holder, OpenCifsSharedOpen? requester)
+        {
+            if (requester == null)
+            {
+                return false;
+            }
+
+            if (string.Equals(holder.OpenId, requester.OpenId, StringComparison.Ordinal))
+            {
+                return holder.OplockLevel != Smb2OplockLevel.LevelII;
+            }
+
+            return holder.SharesLeaseWith(requester);
+        }
+
+        /// <summary>
         /// Send breaks to the opens of <paramref name="state" /> whose caching intersects the mask chosen for them,
-        /// except <paramref name="requester" /> and opens sharing its lease, and wait for them.
+        /// except those <see cref="IsExemptFromBreak" /> exempts, and wait for them.
         /// </summary>
         /// <returns><c>true</c> when at least one break was sent.</returns>
         internal async Task<bool> BreakHoldersAsync(OpenCifsSharedFileState state, OpenCifsSharedOpen? requester, Func<OpenCifsSharedOpen, Smb2LeaseState> maskSelector, CancellationToken cancellationToken)
@@ -516,7 +537,7 @@ namespace OpenCIFS.Server
             {
                 OpenCifsSharedOpen holder = state.Opens[index];
 
-                if (requester != null && (string.Equals(holder.OpenId, requester.OpenId, StringComparison.Ordinal) || holder.SharesLeaseWith(requester)))
+                if (IsExemptFromBreak(holder, requester))
                 {
                     continue;
                 }

@@ -242,11 +242,14 @@
                         }
 
                         // Packets are decoded and recorded one after another in arrival order (a CANCEL must find the
-                        // request it follows), then dispatched concurrently.
+                        // request it follows), then dispatched concurrently. A packet runs on this loop until its first
+                        // wait that does not complete at once (storage I/O, a lock, a break acknowledgment), so work a
+                        // request does without waiting, such as sending the breaks it causes, happens before the next
+                        // packet of the connection is read, as a client that sent it first expects.
                         TaskCompletionSource<bool> decoded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                         Task decodeTurn = previousDecode.Task;
                         previousDecode = decoded;
-                        context.Track(Task.Run(() => ProcessPacketAsync(context, requestPayload, decodeTurn, decoded)));
+                        context.Track(ProcessPacketAsync(context, requestPayload, decodeTurn, decoded));
                     }
                 }
                 catch (IOException)

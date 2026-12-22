@@ -152,6 +152,15 @@ namespace OpenCIFS.Server
             bool leaseOrNone = holder.OplockLevel == Smb2OplockLevel.Lease;
             uint attributeAccess = FileReadAttributes | FileWriteAttributes | SynchronizeAccess;
 
+            // [MS-FSA] 2.1.5.1.2: overwriting or superseding adds FILE_WRITE_DATA (or DELETE) to the access the open
+            // requests, so it is never an attribute-only open.
+            if (disposition == Smb2CreateDisposition.Supersede ||
+                disposition == Smb2CreateDisposition.Overwrite ||
+                disposition == Smb2CreateDisposition.OverwriteIf)
+            {
+                return Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching;
+            }
+
             if (leaseOrNone && (desiredAccess & ~(attributeAccess | ReadControlAccess)) == 0)
             {
                 return Smb2LeaseState.None;
@@ -294,7 +303,9 @@ namespace OpenCIFS.Server
                 DecideCreateGrant(openRecord, state, requester, requestedOplockLevel, requestedLeaseState);
                 OpenCifsSharedOpen entry = BuildSharedOpen(openRecord, isDetached: false);
 
-                if (await _SharedState.Store.TryReplaceFileStateAsync(state, state.WithOpen(entry), cancellationToken).ConfigureAwait(false))
+                OpenCifsSharedFileState replacement = WithLeaseSiblings(state.WithOpen(entry), entry);
+
+                if (await _SharedState.Store.TryReplaceFileStateAsync(state, replacement, cancellationToken).ConfigureAwait(false))
                 {
                     openRecord.FileKey = key;
                     return NtStatus.Success;
@@ -303,32 +314,92 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Grant rules: an exclusive or batch oplock only when no other open of the file exists, never level II (the
-        /// object store does not grant it, [MS-SMB2] 3.3.5.9); a lease state as requested unless another open with a
-        /// different lease key exists, in which case none.
+        /// Give every other open of the same lease the lease state of <paramref name="entry" />, since a lease is one
+        /// caching state shared by all of its opens ([MS-SMB2] 3.3.1.4).
+        /// </summary>
+        private static OpenCifsSharedFileState WithLeaseSiblings(OpenCifsSharedFileState state, OpenCifsSharedOpen entry)
+        {
+            if (entry.OplockLevel != Smb2OplockLevel.Lease)
+            {
+                return state;
+            }
+
+            OpenCifsSharedFileState result = state;
+
+            for (int index = 0; index < state.Opens.Count; index++)
+            {
+                OpenCifsSharedOpen sibling = state.Opens[index];
+
+                if (!string.Equals(sibling.OpenId, entry.OpenId, StringComparison.Ordinal) &&
+                    sibling.SharesLeaseWith(entry) &&
+                    sibling.LeaseState != entry.LeaseState)
+                {
+                    result = result.WithOpen(sibling.WithCaching(Smb2OplockLevel.Lease, entry.LeaseState, isBreaking: false));
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Grant rules of [MS-FSA] 2.1.5.18 and [MS-SMB2] 3.3.5.9, applied after the conflicting caching was broken.
+        /// <list type="bullet">
+        /// <item>An exclusive or batch oplock, or a lease with write caching, needs the file to have no other open;
+        /// opens sharing the lease, and attribute-only opens (which [MS-FSA] 2.1.4.12 never breaks) that hold no
+        /// caching, do not count.</item>
+        /// <item>A shared grant (level II, or a lease without write caching) is refused while another open holds write
+        /// caching, or handle caching through an oplock, or while the file has byte-range locks; a level II oplock is
+        /// also refused while another open holds handle caching, and a lease with handle caching while another open
+        /// holds a level II oplock.</item>
+        /// <item>An oplock that is not granted falls back to level II, and a new lease drops write caching and then
+        /// handle caching until it can be granted ([MS-SMB2] 3.3.5.9 "Oplock Acquisition").</item>
+        /// <item>A lease that already has opens is promoted only to a superset of its state and only when that whole
+        /// state can be granted; otherwise it keeps its state ([MS-SMB2] 3.3.5.9.8).</item>
+        /// </list>
         /// </summary>
         private void DecideCreateGrant(ServerOpenRecord openRecord, OpenCifsSharedFileState state, OpenCifsSharedOpen requester, Smb2OplockLevel requestedOplockLevel, Smb2LeaseState requestedLeaseState)
         {
+            bool requesterIsLease = openRecord.LeaseRecord != null;
             bool hasOtherOpens = false;
-            bool hasOtherLeaseOwners = false;
+            bool otherBlocksShared = false;
+            bool otherHoldsLevelTwo = false;
+            bool otherHoldsHandle = false;
 
             for (int index = 0; index < state.Opens.Count; index++)
             {
                 OpenCifsSharedOpen other = state.Opens[index];
 
-                if (string.Equals(other.OpenId, openRecord.SharedOpenId, StringComparison.Ordinal))
+                if (string.Equals(other.OpenId, openRecord.SharedOpenId, StringComparison.Ordinal) || other.SharesLeaseWith(requester))
                 {
                     continue;
                 }
 
-                hasOtherOpens = true;
+                Smb2LeaseState otherCaching = other.EffectiveCaching;
 
-                if (!other.SharesLeaseWith(requester))
+                if ((otherCaching & Smb2LeaseState.WriteCaching) != 0 ||
+                    (other.OplockLevel != Smb2OplockLevel.Lease && (otherCaching & Smb2LeaseState.HandleCaching) != 0))
                 {
-                    hasOtherLeaseOwners = true;
+                    otherBlocksShared = true;
+                }
+
+                if (other.OplockLevel == Smb2OplockLevel.LevelII)
+                {
+                    otherHoldsLevelTwo = true;
+                }
+
+                if ((otherCaching & Smb2LeaseState.HandleCaching) != 0)
+                {
+                    otherHoldsHandle = true;
+                }
+
+                // An attribute-only open does not prevent an exclusive grant unless it holds caching itself.
+                if (!IsAttributeOnlyOpen(other.DesiredAccess, requesterIsLease) || otherCaching != Smb2LeaseState.None)
+                {
+                    hasOtherOpens = true;
                 }
             }
 
+            bool hasLocks = state.Locks.Count != 0;
             OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
 
             if (leaseRecord != null)
@@ -337,10 +408,38 @@ namespace OpenCIFS.Server
                 {
                     if (!leaseRecord.IsBreaking)
                     {
-                        Smb2LeaseState normalizedRequestedState = NormalizeLeaseState(requestedLeaseState);
-                        Smb2LeaseState granted = hasOtherLeaseOwners
-                            ? Smb2LeaseState.None
-                            : (normalizedRequestedState == Smb2LeaseState.None && leaseRecord.OpenCount > 1 ? leaseRecord.LeaseState : normalizedRequestedState);
+                        Smb2LeaseState existing = leaseRecord.OpenCount > 1 ? NormalizeLeaseState(leaseRecord.LeaseState) : Smb2LeaseState.None;
+                        Smb2LeaseState wanted = NormalizeLeaseState(requestedLeaseState);
+                        Smb2LeaseState granted;
+
+                        if ((wanted & existing) != existing || wanted == existing)
+                        {
+                            granted = existing;
+                        }
+                        else if (existing != Smb2LeaseState.None)
+                        {
+                            granted = CanGrantLease(wanted, hasOtherOpens, otherBlocksShared, otherHoldsLevelTwo, hasLocks) ? wanted : existing;
+                        }
+                        else
+                        {
+                            granted = wanted;
+
+                            if (!CanGrantLease(granted, hasOtherOpens, otherBlocksShared, otherHoldsLevelTwo, hasLocks))
+                            {
+                                granted &= ~Smb2LeaseState.WriteCaching;
+                            }
+
+                            if (!CanGrantLease(granted, hasOtherOpens, otherBlocksShared, otherHoldsLevelTwo, hasLocks))
+                            {
+                                granted &= ~Smb2LeaseState.HandleCaching;
+                            }
+
+                            if (!CanGrantLease(granted, hasOtherOpens, otherBlocksShared, otherHoldsLevelTwo, hasLocks))
+                            {
+                                granted = Smb2LeaseState.None;
+                            }
+                        }
+
                         leaseRecord.LeaseState = granted;
                         leaseRecord.PendingBreakLeaseState = granted;
                     }
@@ -357,11 +456,21 @@ namespace OpenCIFS.Server
 
             Smb2OplockLevel grantedOplockLevel = Smb2OplockLevel.None;
 
-            if (!openRecord.IsDirectory &&
-                !hasOtherOpens &&
-                (requestedOplockLevel == Smb2OplockLevel.Batch || requestedOplockLevel == Smb2OplockLevel.Exclusive))
+            if (!openRecord.IsDirectory)
             {
-                grantedOplockLevel = requestedOplockLevel;
+                if ((requestedOplockLevel == Smb2OplockLevel.Batch || requestedOplockLevel == Smb2OplockLevel.Exclusive) && !hasOtherOpens)
+                {
+                    grantedOplockLevel = requestedOplockLevel;
+                }
+                else if ((requestedOplockLevel == Smb2OplockLevel.Batch ||
+                          requestedOplockLevel == Smb2OplockLevel.Exclusive ||
+                          requestedOplockLevel == Smb2OplockLevel.LevelII) &&
+                         !otherBlocksShared &&
+                         !otherHoldsHandle &&
+                         !hasLocks)
+                {
+                    grantedOplockLevel = Smb2OplockLevel.LevelII;
+                }
             }
 
             lock (openRecord.CachingSync)
@@ -369,6 +478,37 @@ namespace OpenCIFS.Server
                 openRecord.GrantedOplockLevel = grantedOplockLevel;
                 openRecord.PendingOplockBreakLevel = grantedOplockLevel;
             }
+        }
+
+        private static bool CanGrantLease(Smb2LeaseState state, bool hasOtherOpens, bool otherBlocksShared, bool otherHoldsLevelTwo, bool hasLocks)
+        {
+            // [MS-FSA] 2.1.5.18: R, RW, RH and RWH are the only states a file lease can hold.
+            if ((state & Smb2LeaseState.ReadCaching) == 0)
+            {
+                return false;
+            }
+
+            if ((state & Smb2LeaseState.WriteCaching) != 0)
+            {
+                return !hasOtherOpens;
+            }
+
+            if (otherBlocksShared || hasLocks)
+            {
+                return false;
+            }
+
+            return (state & Smb2LeaseState.HandleCaching) == 0 || !otherHoldsLevelTwo;
+        }
+
+        /// <summary>
+        /// Whether an open's access leaves caching alone ([MS-FSA] 2.1.4.12, case OPEN): attribute and synchronize
+        /// access only, and for leases also READ_CONTROL.
+        /// </summary>
+        private static bool IsAttributeOnlyOpen(uint desiredAccess, bool forLease)
+        {
+            uint allowed = FileReadAttributes | FileWriteAttributes | SynchronizeAccess | (forLease ? ReadControlAccess : 0U);
+            return (desiredAccess & ~allowed) == 0;
         }
 
         /// <summary>
@@ -385,7 +525,7 @@ namespace OpenCIFS.Server
             {
                 OpenCifsSharedOpen holder = state.Opens[index];
 
-                if (requester != null && (string.Equals(holder.OpenId, requester.OpenId, StringComparison.Ordinal) || holder.SharesLeaseWith(requester)))
+                if (OpenCifsServerSharedState.IsExemptFromBreak(holder, requester))
                 {
                     continue;
                 }
@@ -1088,9 +1228,11 @@ namespace OpenCIFS.Server
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                // Closing the open ends its waits; otherwise SMB2 CANCEL did, and the canceled lock completes with
-                // STATUS_CANCELLED ([MS-FSA] 2.1.5.20).
-                return openRecord.IsClosed ? NtStatus.FileClosed : NtStatus.Cancelled;
+                // Closing the open (CLOSE, TREE_DISCONNECT, LOGOFF) ends its waits. [MS-FSA] 2.1.5.5 does not name the
+                // status of a lock still waiting then; Windows completes it with STATUS_RANGE_NOT_LOCKED, which
+                // smbtorture smb2.lock.cancel checks. Otherwise SMB2 CANCEL ended the wait, and the canceled lock
+                // completes with STATUS_CANCELLED ([MS-FSA] 2.1.5.20).
+                return openRecord.IsClosed ? NtStatus.RangeNotLocked : NtStatus.Cancelled;
             }
             finally
             {

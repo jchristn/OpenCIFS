@@ -47,7 +47,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2ReadResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2ReadResponse());
             }
 
             if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
@@ -86,6 +86,15 @@ namespace OpenCIFS.Server
             if (request.Length > GetImplementedReadWriteSizeForCurrentDialect())
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
+            }
+
+            // [MS-FSA] 2.1.5.3: a read of zero bytes returns no data before the oplock and byte-range lock checks;
+            // [MS-SMB2] 3.3.5.12 then applies MinimumCount.
+            if (request.Length == 0)
+            {
+                return request.MinimumCount != 0
+                    ? CreateOperationResult(NtStatus.EndOfFile, new Smb2ReadResponse())
+                    : CreateOperationResult(NtStatus.Success, new Smb2ReadResponse { DataBuffer = Array.Empty<byte>(), DataRemaining = 0, Flags = 0 });
             }
 
             // [MS-FSA] 2.1.5.3: a read breaks other opens' write caching ([MS-FSA] 2.1.4.12) and fails on a conflicting
@@ -186,7 +195,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2WriteResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2WriteResponse());
             }
 
             if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
@@ -223,9 +232,12 @@ namespace OpenCIFS.Server
 
             // [MS-FSA] 2.1.5.4: a write breaks other opens' read and write caching ([MS-FSA] 2.1.4.12) and fails on a
             // conflicting byte-range lock ([MS-FSA] 2.1.4.10).
-            OpenCifsSharedFileState? writeState = await BreakForOperationAsync(openRecord, Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
+            // A write of zero bytes succeeds before those checks.
+            OpenCifsSharedFileState? writeState = request.DataBuffer.Length == 0
+                ? null
+                : await BreakForOperationAsync(openRecord, Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
 
-            if (HasIoLockConflict(writeState, openRecord, request.Offset, (ulong)request.DataBuffer.Length, isWrite: true))
+            if (writeState != null && HasIoLockConflict(writeState, openRecord, request.Offset, (ulong)request.DataBuffer.Length, isWrite: true))
             {
                 return CreateOperationResult(NtStatus.FileLockConflict, new Smb2WriteResponse());
             }
@@ -296,7 +308,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2FlushResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2FlushResponse());
             }
 
             if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
@@ -354,7 +366,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return Task.FromResult(CreateOperationResult(NtStatus.AccessDenied, defaultResponse));
+                return Task.FromResult(CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), defaultResponse));
             }
 
             if (request.Flags != Smb2IoctlFlags.IsFsctl)
@@ -450,7 +462,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2CloseResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2CloseResponse());
             }
 
             if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
@@ -483,9 +495,11 @@ namespace OpenCIFS.Server
             }
 
             await CloseOpenRecordAsync(sessionRecord, request.VolatileFileId, cancellationToken).ConfigureAwait(false);
+            // [MS-SMB2] 3.3.5.10: the response sets only SMB2_CLOSE_FLAG_POSTQUERY_ATTRIB; other request bits are
+            // ignored.
             Smb2CloseResponse response = new Smb2CloseResponse
             {
-                Flags = request.Flags,
+                Flags = request.Flags & Smb2CloseFlags.PostQueryAttributes,
                 CreationTime = metadata.CreationTime,
                 LastAccessTime = metadata.LastAccessTime,
                 LastWriteTime = metadata.LastWriteTime,
@@ -814,6 +828,13 @@ namespace OpenCIFS.Server
             if (!sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord))
             {
                 return;
+            }
+
+            if (openRecord.DeleteOnClose && !openRecord.IsClosed)
+            {
+                // Closing a delete-on-close open makes the file delete-pending ([MS-FSA] 2.1.5.4), which breaks the
+                // handle caching of the other opens as setting FileDispositionInformation does ([MS-FSA] 2.1.4.12).
+                await BreakForOperationAsync(openRecord, Smb2LeaseState.HandleCaching, CancellationToken.None).ConfigureAwait(false);
             }
 
             // A request still running on the handle finishes before the handle goes away.

@@ -30,6 +30,9 @@ namespace OpenCIFS.Server
     /// </remarks>
     public sealed partial class OpenCifsServerHost
     {
+        // [MS-SMB2] 3.3.1.10: Open.LockSequenceArray has 64 entries, indexed 1 to 64.
+        private const int MaximumLockSequenceIndex = 64;
+
         private const int Smb2HeaderSignatureOffset = 48;
         private const int Smb2HeaderSignatureLength = 16;
         private const uint GenericRead = 0x80000000U;
@@ -1149,7 +1152,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(requestHeader.SessionId, requestHeader.TreeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateChangeNotifyErrorResponse(requestHeader, NtStatus.AccessDenied, requestHeader.SessionId, requestHeader.TreeId);
+                return CreateChangeNotifyErrorResponse(requestHeader, GetTreeLookupFailureStatus(requestHeader.SessionId, requestHeader.TreeId), requestHeader.SessionId, requestHeader.TreeId);
             }
 
             if (!TryGetOpen(sessionRecord, requestHeader.TreeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
@@ -1654,7 +1657,9 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 echo request.
+        /// Handle an SMB2 echo request ([MS-SMB2] 3.3.5.17). An echo with session identifier 0 succeeds once the
+        /// connection has a session; any other echo needs an authenticated session and otherwise fails with
+        /// <see cref="NtStatus.AccessDenied" />.
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
         /// <param name="request">Echo request body.</param>
@@ -1662,6 +1667,15 @@ namespace OpenCIFS.Server
         public OpenCifsServerOperationResult<Smb2EchoResponse> HandleEcho(ulong sessionId, Smb2EchoRequest request)
         {
             Smb2EchoRequestValidator.Validate(request);
+
+            // [MS-SMB2] 3.3.5.17: an unsigned ECHO with SessionId 0 is answered without verifying a session once the
+            // connection has one; any other ECHO verifies its session (3.3.5.2.9).
+            if (sessionId == 0 && !_Sessions.IsEmpty)
+            {
+                Smb2EchoResponse anonymousResponse = new Smb2EchoResponse();
+                Smb2EchoResponseValidator.Validate(anonymousResponse);
+                return CreateOperationResult(NtStatus.Success, anonymousResponse);
+            }
 
             if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
             {
@@ -1688,7 +1702,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2OplockBreakResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2OplockBreakResponse());
             }
 
             if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
@@ -1771,7 +1785,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2LeaseBreakResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2LeaseBreakResponse());
             }
 
             if (request.LeaseKey == null || request.LeaseKey.Length != 16 ||
@@ -1834,7 +1848,7 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2LockResponse());
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2LockResponse());
             }
 
             if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
@@ -1851,6 +1865,33 @@ namespace OpenCIFS.Server
             if (openRecord.IsDirectory || openRecord.FileKey == null || request.Locks.Length == 0)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2LockResponse());
+            }
+
+            // [MS-SMB2] 3.3.5.14: lock sequence verification. LockSequenceNumber is the low 4 bits of LockSequence and
+            // LockSequenceIndex the other 28; index 0 and indexes past the array are not tracked.
+            int lockSequenceIndex = (int)Math.Min(request.LockSequence >> 4, (uint)(MaximumLockSequenceIndex + 1));
+            byte lockSequenceNumber = (byte)(request.LockSequence & 0xF);
+            bool tracksLockSequence = _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value != SmbDialect.Smb2002 &&
+                openRecord.State.IsDurable &&
+                lockSequenceIndex >= 1 &&
+                lockSequenceIndex <= MaximumLockSequenceIndex;
+
+            if (tracksLockSequence)
+            {
+                lock (openRecord.CachingSync)
+                {
+                    if (openRecord.LockSequenceValid[lockSequenceIndex])
+                    {
+                        if (openRecord.LockSequenceNumbers[lockSequenceIndex] == lockSequenceNumber)
+                        {
+                            // A replay of a request the server already processed succeeds without processing.
+                            return CreateOperationResult(NtStatus.Success, new Smb2LockResponse());
+                        }
+
+                        openRecord.LockSequenceValid[lockSequenceIndex] = false;
+                    }
+                }
             }
 
             NtStatus lockStatus;
@@ -1876,6 +1917,16 @@ namespace OpenCIFS.Server
             if (lockStatus != NtStatus.Success)
             {
                 return CreateOperationResult(lockStatus, new Smb2LockResponse());
+            }
+
+            // [MS-SMB2] 3.3.5.14.1, 3.3.5.14.2: record the processed sequence number.
+            if (tracksLockSequence)
+            {
+                lock (openRecord.CachingSync)
+                {
+                    openRecord.LockSequenceNumbers[lockSequenceIndex] = lockSequenceNumber;
+                    openRecord.LockSequenceValid[lockSequenceIndex] = true;
+                }
             }
 
             Smb2LockResponse response = new Smb2LockResponse();
@@ -3940,6 +3991,27 @@ namespace OpenCIFS.Server
             }
         }
 
+        /// <summary>
+        /// Status for a request whose session or tree lookup failed: STATUS_USER_SESSION_DELETED when the session is
+        /// not in the session table ([MS-SMB2] 3.3.5.2.9), STATUS_NETWORK_NAME_DELETED when the tree is not in the
+        /// session's tree table ([MS-SMB2] 3.3.5.2.11), and STATUS_ACCESS_DENIED while the session is still being set up
+        /// (the implementation-specific error 3.3.5.2.9 allows).
+        /// </summary>
+        private NtStatus GetTreeLookupFailureStatus(ulong sessionId, uint treeId)
+        {
+            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord))
+            {
+                return NtStatus.UserSessionDeleted;
+            }
+
+            if (!sessionRecord.State.IsAuthenticated)
+            {
+                return NtStatus.AccessDenied;
+            }
+
+            return sessionRecord.Trees.ContainsKey(treeId) ? NtStatus.AccessDenied : NtStatus.NetworkNameDeleted;
+        }
+
         private bool TryGetAuthenticatedTree(ulong sessionId, uint treeId, out ServerSessionRecord? sessionRecord)
         {
             return TryGetAuthenticatedTree(sessionId, treeId, out sessionRecord, out _);
@@ -5392,6 +5464,10 @@ namespace OpenCIFS.Server
             /// Cancellation sources of blocking LOCK requests waiting on this open; canceled when the open closes.
             /// </summary>
             public List<CancellationTokenSource> PendingLockWaits { get; } = new List<CancellationTokenSource>();
+
+            public bool[] LockSequenceValid { get; } = new bool[MaximumLockSequenceIndex + 1];
+
+            public byte[] LockSequenceNumbers { get; } = new byte[MaximumLockSequenceIndex + 1];
 
             public bool SuppressAccessTimeUpdates { get; set; }
 
