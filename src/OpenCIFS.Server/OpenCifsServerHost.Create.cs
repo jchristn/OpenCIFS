@@ -44,7 +44,9 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2CreateResponse());
             }
 
-            NtStatus requestStatus = OpenCifsServerRequestChecks.CheckCreate(request);
+            // [MS-SMB2] 3.3.5.9.7, 3.3.5.9.12: a durable reconnect reclaims an existing open, so its DesiredAccess (zero
+            // from smbtorture and Windows clients) is not checked against [MS-FSA] 2.1.5.1.
+            NtStatus requestStatus = OpenCifsServerRequestChecks.CheckCreate(request, HasDurableReconnectContext(request.CreateContexts));
 
             if (requestStatus != NtStatus.Success)
             {
@@ -1353,5 +1355,32 @@ namespace OpenCIFS.Server
                 (request.CreateOptions & Smb2CreateOptions.NonDirectoryFile) == 0 &&
                 (request.CreateDisposition == Smb2CreateDisposition.Open || request.CreateDisposition == Smb2CreateDisposition.OpenIf);
         }
-    }
+    
+        private static bool HasDurableReconnectContext(byte[] createContexts)
+        {
+            if (createContexts == null || createContexts.Length == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                Smb2CreateContext[] contexts = Smb2CreateContextCodec.Decode(createContexts);
+
+                for (int index = 0; index < contexts.Length; index++)
+                {
+                    if (Smb2DurableHandleReconnectContext.IsMatch(contexts[index]) || Smb2DurableHandleReconnectV2Context.IsMatch(contexts[index]))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (ProtocolEncodingException)
+            {
+                return false;
+            }
+
+            return false;
+        }
+}
 }

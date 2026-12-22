@@ -5,14 +5,9 @@ namespace OpenCIFS.Protocol
     /// </summary>
     public static class Smb2ChangeNotifyRequestValidator
     {
-        private const FileNotifyChangeFilter SupportedCompletionFilters =
-            FileNotifyChangeFilter.FileName |
-            FileNotifyChangeFilter.DirName |
-            FileNotifyChangeFilter.Attributes |
-            FileNotifyChangeFilter.Size |
-            FileNotifyChangeFilter.LastWrite |
-            FileNotifyChangeFilter.LastAccess |
-            FileNotifyChangeFilter.Creation;
+        // [MS-SMB2] 2.2.35: CompletionFilter is any combination of FILE_NOTIFY_CHANGE_FILE_NAME (0x1) through
+        // FILE_NOTIFY_CHANGE_STREAM_WRITE (0x800). Bits the server cannot report are accepted and never fire.
+        private const FileNotifyChangeFilter SupportedCompletionFilters = (FileNotifyChangeFilter)0x00000FFF;
 
         /// <summary>
         /// Validate a CHANGE_NOTIFY request.

@@ -17,7 +17,7 @@ namespace OpenCIFS.Server
         private const uint InvalidFileAttributesMask = 0xFFFF8048U;
         private const uint InvalidDesiredAccessMask = 0x0CE0FE00U;
 
-        internal static NtStatus CheckCreate(Smb2CreateRequest request)
+        internal static NtStatus CheckCreate(Smb2CreateRequest request, bool isDurableReconnect = false)
         {
             // [MS-SMB2] 3.3.5.9: an impersonation level outside the defined range.
             if (!Enum.IsDefined(typeof(Smb2ImpersonationLevel), request.ImpersonationLevel))
@@ -40,7 +40,7 @@ namespace OpenCIFS.Server
 
             // [MS-FSA] 2.1.5.1: an empty or reserved desired access is STATUS_ACCESS_DENIED. Windows applies this before
             // the FileAttributes check below (smbtorture smb2.create.gentest), so it does too.
-            if (request.DesiredAccess == 0 || (request.DesiredAccess & InvalidDesiredAccessMask) != 0)
+            if ((request.DesiredAccess == 0 && !isDurableReconnect) || (request.DesiredAccess & InvalidDesiredAccessMask) != 0)
             {
                 return NtStatus.AccessDenied;
             }

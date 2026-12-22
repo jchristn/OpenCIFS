@@ -87,6 +87,12 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
             }
 
+            // [MS-FSA] 2.1.5.3: ByteOffset + ByteCount above MAXLONGLONG fails with STATUS_INVALID_PARAMETER.
+            if (request.Offset + request.Length > (ulong)Int64.MaxValue)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
+            }
+
             if (request.Length > GetImplementedReadWriteSizeForCurrentDialect())
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
@@ -622,9 +628,11 @@ namespace OpenCIFS.Server
                 }
             }
 
+            // [MS-SMB2] 3.3.5.8, 3.3.4.17 and [MS-FSA] 2.1.5.5: closing the opens of the tree completes their pending CHANGE_NOTIFY
+            // requests with STATUS_NOTIFY_CLEANUP.
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken).ConfigureAwait(false);
+                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken, closedByClient: true).ConfigureAwait(false);
             }
 
             treeRecord.State.Disconnect();
