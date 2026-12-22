@@ -206,6 +206,20 @@ namespace OpenCIFS.Server
                 return true;
             }
 
+            // [MS-SMB2] 3.3.5.2.9: on an SMB 3.x session with Session.EncryptData, a request that did not arrive in a
+            // TRANSFORM_HEADER fails with STATUS_ACCESS_DENIED (on 3.0 and 3.0.2 because RejectUnencryptedAccess is TRUE
+            // whenever the server sets EncryptData).
+            if (CurrentRequest.AllowAsync &&
+                !CurrentRequest.Encrypted &&
+                sessionRecord.EncryptData &&
+                sessionRecord.State.IsAuthenticated &&
+                _NegotiatedDialect.HasValue &&
+                _NegotiatedDialect.Value >= SmbDialect.Smb30)
+            {
+                failedEntry = CreateVerificationFailureEntry(requestHeader, NtStatus.AccessDenied);
+                return true;
+            }
+
             bool verifyTree = command != Smb2Command.Logoff &&
                 command != Smb2Command.TreeConnect &&
                 command != Smb2Command.Echo &&
