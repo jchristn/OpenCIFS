@@ -1140,7 +1140,10 @@ namespace OpenCIFS.Server
             {
                 OpenCifsServerDurableOpenRecord durableOpenRecord = expired[index];
                 UnregisterLocalOpen(durableOpenRecord.SharedOpenId);
-                bool deleteNow = await RemoveSharedOpenAsync(durableOpenRecord.SharedOpenId, durableOpenRecord.FileKey, deleteOnClose: false).ConfigureAwait(false);
+
+                // [MS-SMB2] 3.3.2.2, 3.3.6.2: when the durable open scavenger timer expires the open is closed, so a
+                // delete-on-close open deletes the file ([MS-FSA] 2.1.5.5).
+                bool deleteNow = await RemoveSharedOpenAsync(durableOpenRecord.SharedOpenId, durableOpenRecord.FileKey, durableOpenRecord.DeleteOnClose).ConfigureAwait(false);
 
                 if (durableOpenRecord.Handle == null || durableOpenRecord.CallerContext == null)
                 {

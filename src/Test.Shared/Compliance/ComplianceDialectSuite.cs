@@ -28,6 +28,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             cases.AddRange(ComplianceDotDirectoryNameCases.Create(dialect));
             cases.AddRange(ComplianceLeaseBreakWaitCases.Create(dialect));
             cases.AddRange(ComplianceDurableDeleteOnCloseCases.Create(dialect));
+            cases.AddRange(ComplianceDurableExpiryCases.Create(dialect));
             cases.AddRange(ComplianceCachingCases.Create(dialect));
             cases.AddRange(ComplianceSecurityCases.Create(dialect));
             cases.AddRange(ComplianceDialectSpecificCases.Create(dialect));
