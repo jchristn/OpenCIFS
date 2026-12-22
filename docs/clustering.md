@@ -153,6 +153,37 @@ breaking is `STATUS_INVALID_DEVICE_STATE`, one with an invalid level is `STATUS_
 acknowledgment for an unknown lease key is `STATUS_OBJECT_NAME_NOT_FOUND`, one for a lease that is not breaking is
 `STATUS_UNSUCCESSFUL`, and one that asks for more than the server offered is `STATUS_REQUEST_NOT_ACCEPTED`.
 
+## Leases and lease epochs
+
+Lease state lives in the instance that granted it, one record per ClientGuid and lease key ([MS-SMB2] 3.3.1.4), and
+the store carries each open's lease key and caching state so other instances know what to break. The record is
+removed with the lease's last open.
+
+- **V1 and V2.** On SMB 2.1 only `SMB2_CREATE_REQUEST_LEASE` (32 bytes) is used; a 52-byte
+  `SMB2_CREATE_REQUEST_LEASE_V2` is ignored. On SMB 3.0, 3.0.2 and 3.1.1 both are handled. The response has the
+  request's version: V1 for a V1 request ([MS-SMB2] 3.3.5.9.8) and V2 for a V2 request ([MS-SMB2] 3.3.5.9.11). An
+  "RqLs" context of any other size fails a lease request with `STATUS_INVALID_PARAMETER` ([MS-SMB2] 3.3.5.9).
+- **Version, epoch and parent key.** A new lease takes Version 2, the request's Epoch, and the request's
+  ParentLeaseKey (only when `SMB2_LEASE_FLAG_PARENT_LEASE_KEY_SET` is set) from a V2 request, and Version 1 from a V1
+  request. Later requests for the same key do not change them.
+- **Epoch increments.** Every change of a version 2 lease's state adds one to its epoch: the grant of the new lease,
+  a promotion (by a V1 or V2 request), and each break ([MS-SMB2] 3.3.4.7). A request that leaves the state as it is
+  (same state, or not a superset) does not. V2 responses carry the epoch after the request.
+- **Breaks.** `NewEpoch` in a lease break notification is the lease's epoch plus one for a version 2 lease on SMB 3.x
+  and zero otherwise ([MS-SMB2] 2.2.23.2). A break caused through another instance is routed through the store to the
+  instance that holds the lease, which increments its own record's epoch and sends the notification. The notification
+  goes out on the oldest connection of that instance with the lease's ClientGuid and an authenticated session.
+- **Lease keys.** A lease key already used for another file fails the CREATE with `STATUS_INVALID_PARAMETER`, unless
+  an open of the lease was created with `FILE_DELETE_ON_CLOSE` (`Lease.FileDeleteOnClose`).
+- **Directories.** The server does not advertise `SMB2_GLOBAL_CAP_DIRECTORY_LEASING`, and its object store does not
+  lease directories. [MS-SMB2] 3.3.5.9.8 and 3.3.5.9.11 then fall back to requesting a batch oplock, which [MS-FSA]
+  2.1.5.17 refuses for a directory, so a V1 or V2 lease request on a directory succeeds with OplockLevel
+  `SMB2_OPLOCK_LEVEL_NONE` and no lease response context (what smbtorture `smb2.lease.request` checks when the
+  capability is absent). A lease key already used for a file still fails a directory request with
+  `STATUS_INVALID_PARAMETER`.
+- **Limitation.** One client (ClientGuid) connected to two instances has two independent lease records for the
+  same key, one on each instance, each with its own state and epoch.
+
 ## Telemetry
 
 - `opencifs.server.lock.waiting`: requests waiting for the request gate of their open.
