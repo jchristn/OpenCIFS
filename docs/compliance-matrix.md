@@ -8,11 +8,11 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 311 | 273 | 36 | 2 | 309 |
-| Compliance-SMB2-1 | 320 | 282 | 36 | 2 | 318 |
-| Compliance-SMB3-0 | 340 | 299 | 38 | 3 | 337 |
-| Compliance-SMB3-0-2 | 340 | 299 | 38 | 3 | 337 |
-| Compliance-SMB3-1-1 | 354 | 311 | 40 | 3 | 351 |
+| Compliance-SMB2-0-2 | 315 | 277 | 36 | 2 | 313 |
+| Compliance-SMB2-1 | 325 | 287 | 36 | 2 | 323 |
+| Compliance-SMB3-0 | 348 | 307 | 38 | 3 | 345 |
+| Compliance-SMB3-0-2 | 348 | 307 | 38 | 3 | 345 |
+| Compliance-SMB3-1-1 | 362 | 319 | 40 | 3 | 359 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
@@ -456,6 +456,14 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `CLIENT.RESPONSE.ZERO_CREDITS` | Responses that grant 0 credits are accepted and the client keeps using the credits it holds | 3.2.5.1.4 | x | x | x | x | x |  | Implemented |
 | `CLIENT.RESPONSE.ERROR_BODY` | An error response with the StructureSize 9 ERROR body returns its status to the application and leaves the session usable | 2.2.2, 3.2.5.1 | x | x | x | x | x |  | Implemented |
 | `CLIENT.RESPONSE.SESSION_EXPIRED` | STATUS_NETWORK_SESSION_EXPIRED makes the client reauthenticate the session and retry | 3.2.5.1.6 | n/i | n/i | n/i | n/i | n/i |  | Not implemented: OpenCIFS.Client has no session reauthentication; the request fails with the status. |
+| `CLIENT.DISPATCH.BREAK_DEFERRED` | An OPLOCK_BREAK notification that arrives while a request is in flight, or while an abandoned response is drained, is kept for the break waiter and never taken for a response | 3.2.5.1.2, 3.2.5.19 | x | x | x | x | x |  | Implemented |
+| `CLIENT.DISPATCH.BREAK_ROUTING` | Pending oplock and lease break notifications each reach the waiter for their kind, whichever arrived first | 3.2.5.19.1, 3.2.5.19.2 | - | x | x | x | x |  | Implemented |
+| `CLIENT.DISPATCH.DISCARD_UNMATCHED` | A MessageId 0xFFFFFFFFFFFFFFFF message that is not an OPLOCK_BREAK, and a response to no outstanding request, are discarded | 3.2.5.1.2 | x | x | x | x | x |  | Implemented |
+| `CLIENT.DISPATCH.COMPOUND_PENDING` | A compound member answered with an interim STATUS_PENDING stays pending until its final asynchronous response | 3.2.5.1.5 | x | x | x | x | x |  | Implemented |
+| `CLIENT.LEASE.EPOCH_CREATE` | File.LeaseEpoch takes the Epoch of SMB2_CREATE_RESPONSE_LEASE_V2 when it advances; the same or an older epoch changes nothing | 3.2.4.3.8, 3.2.5.7.5 | - | - | x | x | x |  | Implemented |
+| `CLIENT.LEASE.EPOCH_BREAK` | A Lease Break Notification is applied when NewEpoch advances File.LeaseEpoch and ignored (not acknowledged) when stale; a skipped epoch with the same state means purge | 2.2.23.2, 3.2.5.19.2 | - | - | x | x | x |  | Implemented |
+| `CLIENT.LEASE.EPOCH_RECONNECT` | Reestablishing a leased durable open sends LeaseState = File.LeaseState and Epoch = File.LeaseEpoch | 2.2.13.2.10, 3.2.4.4 | - | - | x | x | x |  | Implemented |
+| `CLIENT.LOGOFF.BOUNDED` | DisposeAsync and DisconnectAsync end the session in bounded time (DisconnectTimeoutMs, cancellation) when TREE_DISCONNECT or LOGOFF is not answered or the server is gone | 3.2.4.22, 3.2.4.23, 3.2.6.1 | x | x | x | x | x |  | Implemented |
 | `CLIENT.E2E.SIGNING_REQUIRED` | Against a signing-required server: negotiate the pinned dialect, session, tree, file I/O, info, directory, rename, delete, lock, compounds, notify, echo | 3.2.4, 3.2.5 | x | x | x | x | x |  | Implemented |
 | `CLIENT.E2E.ENCRYPTION_REQUIRED` | Against an encryption-required server: the same workload on an encrypted session with the negotiated cipher | 3.2.4.1.8, 3.2.5.3.1 | - | - | x | x | x |  | Implemented |
 | `CLIENT.E2E.SAMBA` | The signed workload against Samba smbd pinned to the dialect | 3.2.4, 3.2.5 | x | x | x | x | x |  | Implemented |

@@ -93,6 +93,18 @@ namespace OpenCIFS.Client
         }
 
         /// <summary>
+        /// Set the upper bound on the graceful TREE_DISCONNECT and LOGOFF exchange when the client is disposed or
+        /// disconnected (see <see cref="OpenCifsClientOptions.DisconnectTimeoutMs"/>).
+        /// </summary>
+        /// <param name="disconnectTimeoutMs">Disconnect timeout in milliseconds. Default <c>5000</c>, clamped to 100 through 300000.</param>
+        /// <returns>The current builder.</returns>
+        public OpenCifsClientBuilder WithDisconnectTimeoutMs(int disconnectTimeoutMs)
+        {
+            _DisconnectTimeoutMs = Math.Clamp(disconnectTimeoutMs, 100, 300000);
+            return this;
+        }
+
+        /// <summary>
         /// Set the optional DFS site name for bounded DFS referral requests.
         /// </summary>
         /// <param name="dfsSiteName">DFS site name, or an empty string to omit it.</param>
@@ -129,7 +141,8 @@ namespace OpenCIFS.Client
                 _PreferEncryption,
                 _ConnectTimeoutMs,
                 _DfsSiteName,
-                _DfsReferralCacheCapacity);
+                _DfsReferralCacheCapacity,
+                _DisconnectTimeoutMs);
         }
 
         /// <summary>
@@ -150,5 +163,6 @@ namespace OpenCIFS.Client
         private int _ConnectTimeoutMs = 30000;
         private string _DfsSiteName = string.Empty;
         private int _DfsReferralCacheCapacity = 128;
+        private int _DisconnectTimeoutMs = 5000;
     }
 }

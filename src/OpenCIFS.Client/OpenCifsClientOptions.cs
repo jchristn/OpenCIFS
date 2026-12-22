@@ -90,6 +90,28 @@ namespace OpenCIFS.Client
         }
 
         /// <summary>
+        /// Upper bound in milliseconds on the graceful end of a session ([MS-SMB2] 3.2.4.22 TREE_DISCONNECT and 3.2.4.23
+        /// LOGOFF) during <c>DisposeAsync</c>, <c>Dispose</c> and <c>DisconnectAsync</c>, including the wait for an
+        /// operation still running on the connection. When the server does not answer in time (it is gone, the session
+        /// expired, or a response is lost) the client stops waiting, closes the transport and completes; as the Request
+        /// Expiration Timer of [MS-SMB2] 3.2.6.1 allows, the unanswered request is treated as failed.
+        /// Default value: <c>5000</c>.
+        /// Minimum value: <c>100</c>.
+        /// Maximum value: <c>300000</c>.
+        /// </summary>
+        public int DisconnectTimeoutMs
+        {
+            get
+            {
+                return _DisconnectTimeoutMs;
+            }
+            set
+            {
+                _DisconnectTimeoutMs = Math.Clamp(value, 100, 300000);
+            }
+        }
+
+        /// <summary>
         /// Optional DFS site name to include in bounded DFS_GET_REFERRALS_EX requests.
         /// Default value: an empty string.
         /// </summary>
@@ -128,6 +150,7 @@ namespace OpenCIFS.Client
         private string _ServerName = "127.0.0.1";
         private int _ServerPort = 445;
         private int _ConnectTimeoutMs = 30000;
+        private int _DisconnectTimeoutMs = 5000;
         private int _DfsReferralCacheCapacity = 128;
     }
 }
