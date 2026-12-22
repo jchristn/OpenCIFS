@@ -136,7 +136,8 @@ function Get-DialectMetadata {
                 Label = "SMB 3.1.1"
                 RequireEncryptionForSmb3 = $true
                 SmbClientProtectionArgument = "--client-protection=encrypt"
-                SmbClientMaxProtocolArgument = "--option=client max protocol=SMB3_11"
+                # Quoted for the bash command line the argument is pasted into: unquoted, smbclient sees "--option=client".
+                SmbClientMaxProtocolArgument = '"--option=client max protocol=SMB3_11"'
             }
         }
         default {

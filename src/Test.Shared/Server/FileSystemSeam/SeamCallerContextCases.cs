@@ -26,7 +26,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 new TestCaseDescriptor(
                     suiteId: SeamSuite.SuiteId,
                     caseId: "CallerContextCarriesIdentityAndEncryptionOnSmb311",
-                    displayName: "Over SMB 3.1.1 with encryption required the file system sees the session identity and encrypted, unsigned requests",
+                    displayName: "Over SMB 3.1.1 with encryption required the file system sees the session identity and encrypted, unsigned requests; FileNormalizedNameInformation answers",
                     executeAsync: token => RunAsync(
                         options => { },
                         SmbDialect.Smb311,
@@ -78,6 +78,17 @@ namespace OpenCIFS.Server.Tests.Shared
                 OpenCifsClientTreeHandle tree = await client.TreeConnectAsync(ShareName, token).ConfigureAwait(false);
                 OpenCifsClientOpenHandle file = await client.OpenAsync(tree, "context.txt", desiredAccess: 0xC0000000U, createDisposition: Smb2CreateDisposition.OverwriteIf, cancellationToken: token).ConfigureAwait(false);
                 await client.WriteAsync(file, Encoding.UTF8.GetBytes("caller"), 0, token).ConfigureAwait(false);
+
+                if (dialect == SmbDialect.Smb311)
+                {
+                    // [MS-SMB2] 3.3.5.20.1, [MS-FSA] 2.1.5.12.29: FileNormalizedNameInformation on SMB 3.1.1 is the
+                    // share-relative path, empty for the share root.
+                    TestAssertions.Equal("context.txt", FileNameInformation.ReadFrom(await client.QueryInfoAsync(file, FileInformationClass.NormalizedNameInformation, cancellationToken: token).ConfigureAwait(false)).FileName, "The normalized name of a file is its share-relative path.");
+                    OpenCifsClientOpenHandle root = await client.OpenAsync(tree, string.Empty, desiredAccess: 0x00100080U, createDisposition: Smb2CreateDisposition.Open, createOptions: Smb2CreateOptions.DirectoryFile, cancellationToken: token).ConfigureAwait(false);
+                    TestAssertions.Equal(string.Empty, FileNameInformation.ReadFrom(await client.QueryInfoAsync(root, FileInformationClass.NormalizedNameInformation, cancellationToken: token).ConfigureAwait(false)).FileName, "The normalized name of the share root is empty.");
+                    await client.CloseAsync(root, cancellationToken: token).ConfigureAwait(false);
+                }
+
                 await client.CloseAsync(file, cancellationToken: token).ConfigureAwait(false);
                 await client.TreeDisconnectAsync(tree, token).ConfigureAwait(false);
             }

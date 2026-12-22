@@ -118,7 +118,8 @@ Where the specifications leave room, the server does the following.
 - **Information classes without a backing feature.** FileAlternateNameInformation is `STATUS_OBJECT_NAME_NOT_FOUND`
   (no short names). FileStreamInformation lists `::$DATA` for a data file and nothing for a directory.
   FileCompressionInformation reports COMPRESSION_FORMAT_NONE. FileNormalizedNameInformation is `STATUS_NOT_SUPPORTED`
-  unless SMB 3.1.1 was negotiated ([MS-SMB2] 3.3.5.20.1). FileFsControlInformation and FileFsObjectIdInformation are
+  unless SMB 3.1.1 was negotiated ([MS-SMB2] 3.3.5.20.1); otherwise it is the share-relative path (empty for the share
+  root), with each component in the case the file was opened with, because the seam reports no stored-case names. FileFsControlInformation and FileFsObjectIdInformation are
   `STATUS_INFO_LENGTH_MISMATCH` below their size and `STATUS_INVALID_PARAMETER` otherwise ([MS-FSA] 2.1.5.13.6,
   2.1.5.13.8). The QUERY_INFO minimum sizes of variable-length classes are the Windows structure sizes (for example
   24 for FileFsVolumeInformation, 104 for FileAllInformation).

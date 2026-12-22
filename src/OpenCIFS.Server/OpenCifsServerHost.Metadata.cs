@@ -442,11 +442,11 @@ namespace OpenCIFS.Server
                         FileName = openRecord.State.Path
                     }.ToByteArray();
                 case FileInformationClass.NormalizedNameInformation:
-                    // [MS-FSA] 2.1.5.12.29: without short names the normalized name is the share-relative path, which
-                    // is empty for the share root.
+                    // [MS-FSA] 2.1.5.12.29: the share-relative path, empty for the share root. The seam reports no
+                    // stored-case names, so each component keeps the case the file was opened with.
                     return new FileNameInformation
                     {
-                        FileName = openRecord.State.Path
+                        FileName = openRecord.RelativePath
                     }.ToByteArray();
                 case FileInformationClass.EaInformation:
                     // [MS-FSCC] 2.4.13: the seam keeps no extended attributes.

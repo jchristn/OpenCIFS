@@ -27,6 +27,7 @@ smb2.getinfo.getinfo_access  # every level passes except RAW_FILEINFO_ALT_NAME_I
 
 # Named streams: the in-memory file system does not support them (FILE_NAMED_STREAMS is not reported).
 smb2.getinfo.complex  # creates testsmb2_file.dat:streamtwo
+smb2.getinfo.normalized  # the share root and plain names pass on SMB 3.1.1; the test then creates named streams (dir3nam:sTrEaM3) and expects stored-case names for opens made in other case
 
 # Quotas: FileFsControlInformation is optional and STATUS_INVALID_PARAMETER without quota support ([MS-FSA] 2.1.5.13.6).
 smb2.getinfo.fsinfo  # expects RAW_QFS_QUOTA_INFORMATION to succeed
