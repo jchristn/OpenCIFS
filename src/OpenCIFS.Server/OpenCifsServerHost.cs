@@ -2494,8 +2494,10 @@ namespace OpenCIFS.Server
                     RetainResponseEncryptionKey(sessionId, reauthenticationTarget);
                 }
 
+                // The opens are closed as in 3.3.4.17, so a pending CHANGE_NOTIFY completes with
+                // STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.10), as at LOGOFF.
                 _Sessions.TryRemove(sessionId, out _);
-                CleanupSessionRecord(reauthenticationTarget);
+                CleanupSessionRecord(reauthenticationTarget, closeOpens: true);
                 return CreateSessionSetupResult(status, sessionId, new Smb2SessionSetupResponse());
             }
 

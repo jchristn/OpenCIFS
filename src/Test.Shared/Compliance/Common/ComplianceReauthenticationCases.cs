@@ -127,6 +127,33 @@ namespace OpenCIFS.Compliance.Tests.Shared
                     await other.CloseAsync(ComplianceCreateResponse.Parse(reopen.Body), token).ConfigureAwait(false);
                 }));
 
+            cases.Add(ComplianceCase.Create(dialect, "Reauth.FailureCompletesPendingNotifyWithCleanup", "A failed reauthentication closes the session's opens as in 3.3.4.17, so a CHANGE_NOTIFY pending on one completes with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.5.3, 3.3.5.10)",
+                ComplianceCase.Ids("FEAT.SESSION.REAUTH", "STATUS.CHANGE_NOTIFY.NOTIFY_CLEANUP"),
+                async token =>
+                {
+                    await using ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token, options => options.RequireSigning = true).ConfigureAwait(false);
+                    ComplianceCreateResponse folder = await tree.OpenDirectoryAsync("reauth-watch", token).ConfigureAwait(false);
+                    ulong notifyId = await tree.Connection.SendAsync(tree.Request(Smb2Command.ChangeNotify, ComplianceRequests.ChangeNotify(folder.PersistentFileId, folder.VolatileFileId, 0, 4096, 0x00000001U)), token).ConfigureAwait(false);
+                    ComplianceAssert.Status(NtStatus.Pending, await tree.Connection.ReceiveResponseAsync(notifyId, token, returnInterim: true).ConfigureAwait(false), "Interim response");
+                    ComplianceMessage first = await SendFirstLegAsync(tree, rawNtlm: false, token).ConfigureAwait(false);
+                    ComplianceAssert.Status(NtStatus.MoreProcessingRequired, first, "First reauthentication leg");
+                    List<ComplianceMessage> others = new List<ComplianceMessage>();
+                    ComplianceMessage final = await SendAuthenticateLegAsync(tree, first, ComplianceServer.UserName, WrongPassword, rawNtlm: false, token, others).ConfigureAwait(false);
+                    ComplianceAssert.Status(NtStatus.LogonFailure, final, "[MS-SMB2] 3.3.5.5.3: the authentication error is returned");
+                    ComplianceMessage? cleanup = null;
+
+                    for (int index = 0; index < others.Count; index++)
+                    {
+                        if (others[index].Header.MessageId == notifyId)
+                        {
+                            cleanup = others[index];
+                        }
+                    }
+
+                    cleanup ??= await tree.Connection.ReceiveResponseAsync(notifyId, token).ConfigureAwait(false);
+                    ComplianceAssert.Status(NtStatus.NotifyCleanup, cleanup, "CHANGE_NOTIFY pending when the reauthentication fails");
+                }));
+
             cases.Add(ComplianceCase.Create(dialect, "Reauth.OtherUserKeepsSecurityContext", "A reauthentication with another user's valid credentials succeeds and the session keeps the security context it had: Session.SecurityContext is not NULL, so \"no changes are necessary\" and Session.UserName is unchanged ([MS-SMB2] 3.3.5.5.2, 3.3.5.5.3 step 3)",
                 ComplianceCase.Ids("FEAT.SESSION.REAUTH"),
                 async token =>
@@ -230,7 +257,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             return await SendLegAsync(tree, securityBuffer, token).ConfigureAwait(false);
         }
 
-        private static async Task<ComplianceMessage> SendAuthenticateLegAsync(ComplianceTreeContext tree, ComplianceMessage challengeResponse, string userName, string password, bool rawNtlm, CancellationToken token)
+        private static async Task<ComplianceMessage> SendAuthenticateLegAsync(ComplianceTreeContext tree, ComplianceMessage challengeResponse, string userName, string password, bool rawNtlm, CancellationToken token, List<ComplianceMessage>? others = null)
         {
             byte[] challengeBuffer = ComplianceSessionSetupResponse.Parse(challengeResponse.Body).SecurityBuffer;
             byte[] challengeBytes = rawNtlm ? challengeBuffer : SpnegoTokenCodec.DecodeNegTokenResp(challengeBuffer).ResponseToken!;
@@ -258,10 +285,10 @@ namespace OpenCIFS.Compliance.Tests.Shared
             byte[] securityBuffer = rawNtlm
                 ? authenticateBytes
                 : SpnegoTokenCodec.EncodeNegTokenResp(new SpnegoNegTokenResp { ResponseToken = authenticateBytes });
-            return await SendLegAsync(tree, securityBuffer, token).ConfigureAwait(false);
+            return await SendLegAsync(tree, securityBuffer, token, others).ConfigureAwait(false);
         }
 
-        private static async Task<ComplianceMessage> SendLegAsync(ComplianceTreeContext tree, byte[] securityBuffer, CancellationToken token)
+        private static async Task<ComplianceMessage> SendLegAsync(ComplianceTreeContext tree, byte[] securityBuffer, CancellationToken token, List<ComplianceMessage>? others = null)
         {
             ComplianceSession session = tree.Session;
             byte securityMode = session.SigningRequired ? (byte)(ComplianceSteps.SigningEnabled | ComplianceSteps.SigningRequired) : (byte)ComplianceSteps.SigningEnabled;
@@ -271,7 +298,8 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Sign = session.SigningRequired && !session.EncryptData,
                 Encrypt = session.EncryptData
             };
-            return await tree.Connection.ExchangeAsync(request, token).ConfigureAwait(false);
+            ulong messageId = await tree.Connection.SendAsync(request, token).ConfigureAwait(false);
+            return await tree.Connection.ReceiveResponseAsync(messageId, token, others: others).ConfigureAwait(false);
         }
     }
 }

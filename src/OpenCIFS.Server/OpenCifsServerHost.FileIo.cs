@@ -952,14 +952,14 @@ namespace OpenCIFS.Server
         /// Session cleanup for the synchronous authentication paths: the session's opens are dropped at once and closed
         /// through their file systems, and removed from the shared-state store, in the background.
         /// </summary>
-        private void CleanupSessionRecord(ServerSessionRecord sessionRecord)
+        private void CleanupSessionRecord(ServerSessionRecord sessionRecord, bool closeOpens = false)
         {
             List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
             List<Task> closes = new List<Task>(volatileFileIds.Count);
 
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                closes.Add(CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], CancellationToken.None));
+                closes.Add(CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], CancellationToken.None, closedByClient: closeOpens));
             }
 
             foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
