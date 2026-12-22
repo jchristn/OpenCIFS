@@ -80,6 +80,7 @@ namespace OpenCIFS.Server
         private SigningAlgorithmId _NegotiatedSigningAlgorithm = SigningAlgorithmId.HmacSha256;
         private string? _ReceivedClientNetname;
         private byte[]? _CurrentSessionSetupRequestMessage;
+        private bool _Smb2NegotiateCompleted;
         private ulong _NextMessageIdToGrant = 1;
         private ulong _NextSessionId = 1;
         private uint _NextTreeId = 1;
@@ -438,6 +439,13 @@ namespace OpenCIFS.Server
                     _PrefetchedCredentials[GetCredentialLookupKey(request.UserName, request.UserDomain, request.Workstation)] = lookups[index];
                 }
             }
+        }
+
+        internal void ResetNegotiateCompletedForSmb1Bridge()
+        {
+            // The SMB1 multi-protocol bridge answers with an SMB2 NEGOTIATE response, after which a client that saw the
+            // "SMB 2.???" wildcard sends its own SMB2 NEGOTIATE ([MS-SMB2] 3.3.5.3.1).
+            _Smb2NegotiateCompleted = false;
         }
 
         internal void ClearPrefetchedCredentials()
@@ -1502,8 +1510,15 @@ namespace OpenCIFS.Server
             return NtStatus.Success;
         }
 
-        private Smb2CompoundPacketEntry HandleNegotiateEntry(Smb2Header requestHeader, byte[] rawPayload, byte[] trimmedPayload)
+        private Smb2CompoundPacketEntry HandleNegotiateEntry(Smb2Header requestHeader, byte[] rawPayload)
         {
+            // [MS-SMB2] 3.3.5.4: a NEGOTIATE on a connection that already completed SMB2 negotiation disconnects the
+            // connection without a reply.
+            if (_Smb2NegotiateCompleted)
+            {
+                throw new ProtocolValidationException("A second SMB2 NEGOTIATE was received on a negotiated connection; the connection is terminated ([MS-SMB2] 3.3.5.4).", nameof(requestHeader));
+            }
+
             ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Negotiate);
             Smb2NegotiateRequest negotiateRequest;
             NtStatus status;
@@ -1511,6 +1526,8 @@ namespace OpenCIFS.Server
 
             try
             {
+                // [MS-SMB2] 3.3.5.4: a malformed request, including DialectCount 0, fails with STATUS_INVALID_PARAMETER.
+                byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(Smb2Command.Negotiate, rawPayload);
                 negotiateRequest = Smb2NegotiateRequest.ReadFrom(trimmedPayload);
                 status = TryHandleNegotiate(negotiateRequest, out negotiateResponse, out string _);
             }
@@ -1528,6 +1545,7 @@ namespace OpenCIFS.Server
             }
 
             OpenCifsServerTelemetry.RecordNegotiation(_NegotiatedDialect);
+            _Smb2NegotiateCompleted = true;
             Smb2Header negotiateResponseHeader = CreateResponseHeader(requestHeader, NtStatus.Success);
             byte[] negotiateResponseBody = negotiateResponse.ToByteArray();
 
@@ -5102,12 +5120,16 @@ namespace OpenCIFS.Server
         private Smb2CompoundPacketEntry HandleCompoundRequestEntryCore(Smb2CompoundPacketEntry requestEntry)
         {
             Smb2Header requestHeader = requestEntry.Header;
+
+            if (requestHeader.Command == Smb2Command.Negotiate)
+            {
+                return HandleNegotiateEntry(requestHeader, requestEntry.Payload);
+            }
+
             byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(requestHeader.Command, requestEntry.Payload);
 
             switch (requestHeader.Command)
             {
-                case Smb2Command.Negotiate:
-                    return HandleNegotiateEntry(requestHeader, requestEntry.Payload, trimmedPayload);
                 case Smb2Command.SessionSetup:
                     Smb2SessionSetupRequest sessionSetupRequest = Smb2SessionSetupRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.SessionSetup, expectedSessionId: requestHeader.SessionId);

@@ -5,6 +5,7 @@ namespace OpenCIFS.Security
     /// <summary>
     /// Computes AES-GMAC authentication values.
     /// </summary>
+    /// <remarks>Uses the platform <see cref="AesGcm" /> when available and a portable implementation otherwise.</remarks>
     public static class AesGmac
     {
         private const int SignatureLength = 16;
@@ -20,8 +21,16 @@ namespace OpenCIFS.Security
         {
             byte[] tag = new byte[SignatureLength];
 
-            using AesGcm algorithm = new AesGcm(key.ToArray(), SignatureLength);
-            algorithm.Encrypt(nonce, ReadOnlySpan<byte>.Empty, Span<byte>.Empty, tag, authenticatedData);
+            if (AesGcm.IsSupported)
+            {
+                using AesGcm algorithm = new AesGcm(key.ToArray(), SignatureLength);
+                algorithm.Encrypt(nonce, ReadOnlySpan<byte>.Empty, Span<byte>.Empty, tag, authenticatedData);
+            }
+            else
+            {
+                ManagedAesGcm.Encrypt(key, nonce, ReadOnlySpan<byte>.Empty, Span<byte>.Empty, tag, authenticatedData);
+            }
+
             return tag;
         }
 

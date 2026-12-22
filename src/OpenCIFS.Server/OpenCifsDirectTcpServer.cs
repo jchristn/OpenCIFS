@@ -545,6 +545,7 @@
             {
                 new Smb2CompoundPacketEntry(syntheticHeader, bridgedRequest.ToByteArray())
             }));
+            host.ResetNegotiateCompletedForSmb1Bridge();
             packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
             return host.FinalizeResponsePacket(responsePacket);
         }
