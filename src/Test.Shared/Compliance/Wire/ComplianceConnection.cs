@@ -109,7 +109,14 @@ namespace OpenCIFS.Compliance.Tests.Shared
         /// </summary>
         internal void UseAbortiveClose()
         {
-            _Client.LingerState = new LingerOption(true, 0);
+            try
+            {
+                _Client.LingerState = new LingerOption(true, 0);
+            }
+            catch (SocketException)
+            {
+                // The peer already reset the connection (EINVAL on macOS); there is nothing left to linger.
+            }
         }
 
         internal void AddSession(ComplianceSession session)
@@ -517,6 +524,9 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 await _Stream.DisposeAsync().ConfigureAwait(false);
             }
             catch (IOException)
+            {
+            }
+            catch (SocketException)
             {
             }
 
