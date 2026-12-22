@@ -20,8 +20,8 @@ param(
     # Empty keeps the original run: no protocol pinning, the default test list, eng/smbtorture/expected-failures.txt.
     [string[]]$Dialect = @(),
     # Wall-clock bound for one smbtorture suite, then for one subtest when a suite is resumed after a hang.
-    [int]$SuiteTimeoutSeconds = 1200,
-    [int]$SubtestTimeoutSeconds = 300,
+    [int]$SuiteTimeoutSeconds = 600,
+    [int]$SubtestTimeoutSeconds = 120,
     [switch]$KeepImages
 )
 
