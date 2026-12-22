@@ -17,8 +17,16 @@ namespace OpenCIFS.Server
         private const uint InvalidFileAttributesMask = 0xFFFF8048U;
         private const uint InvalidDesiredAccessMask = 0x0CE0FE00U;
 
-        internal static NtStatus CheckCreate(Smb2CreateRequest request)
+        internal static NtStatus CheckCreate(Smb2CreateRequest request, bool isDurableReconnect = false)
         {
+            // [MS-SMB2] 3.3.5.9.7, 3.3.5.9.12: a durable reconnect does no "Path Name Validation" or "Open Execution",
+            // so the request fields those phases check (ImpersonationLevel, DesiredAccess, CreateOptions and the
+            // rest) are not checked; the reconnect checks decide the result.
+            if (isDurableReconnect)
+            {
+                return NtStatus.Success;
+            }
+
             // [MS-SMB2] 3.3.5.9: an impersonation level outside the defined range.
             if (!Enum.IsDefined(typeof(Smb2ImpersonationLevel), request.ImpersonationLevel))
             {
@@ -153,6 +161,9 @@ namespace OpenCIFS.Server
                 case 0x12: // FileAllInformation
                 case 0x15: // FileAlternateNameInformation
                 case 0x16: // FileStreamInformation
+                case 0x17: // FilePipeInformation
+                case 0x18: // FilePipeLocalInformation
+                case 0x19: // FilePipeRemoteInformation
                 case 0x1C: // FileCompressionInformation
                 case 0x22: // FileNetworkOpenInformation
                 case 0x23: // FileAttributeTagInformation

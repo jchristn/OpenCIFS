@@ -66,6 +66,7 @@ namespace OpenCIFS.Client
                 case NtStatus.ObjectNameNotFound:
                 case NtStatus.ObjectPathNotFound:
                 case NtStatus.PathNotCovered:
+                case NtStatus.BadNetworkName:
                     return OpenCifsErrorCategory.NotFound;
 
                 case NtStatus.AccessDenied:

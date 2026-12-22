@@ -53,6 +53,12 @@ namespace OpenCIFS.Server
         public string InstanceId { get; }
 
         /// <summary>
+        /// The global ServerGuid of this server instance ([MS-SMB2] 3.3.1.5), returned in every NEGOTIATE response and
+        /// FSCTL_VALIDATE_NEGOTIATE_INFO response on every connection of the instance.
+        /// </summary>
+        public Guid ServerGuid { get; } = Guid.NewGuid();
+
+        /// <summary>
         /// Store that holds share modes, locks, oplocks, and leases. Never null.
         /// </summary>
         public IOpenCifsSharedStateStore Store { get; }
@@ -239,6 +245,15 @@ namespace OpenCIFS.Server
         internal ulong AllocateFileId()
         {
             return (ulong)Interlocked.Increment(ref _NextFileId);
+        }
+
+        /// <summary>
+        /// A SessionId unique across the connections of this instance, so a PreviousSessionId names one session of
+        /// the GlobalSessionTable ([MS-SMB2] 3.3.1.5, 3.3.5.5.3).
+        /// </summary>
+        internal ulong AllocateSessionId()
+        {
+            return (ulong)Interlocked.Increment(ref _NextSessionId);
         }
 
         internal void RegisterHost(OpenCifsServerHost host)
@@ -667,6 +682,8 @@ namespace OpenCIFS.Server
         private IOpenCifsFileSystem? _ImplicitFileSystem;
         private string? _ImplicitFileSystemRoot;
         private long _NextFileId;
+
+        private long _NextSessionId;
         private long _LastRenewalTicks;
         private bool _Registered;
         private readonly bool _PrivateStore;

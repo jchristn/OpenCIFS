@@ -53,9 +53,13 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         }.ToByteArray())
                                 });
 
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => server.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(missingTreePacket.ToByteArray())),
-                                "Expected loopback related compounded packets that begin with commands outside the supported synchronous compound surface to be rejected.");
+                            // [MS-SMB2] 3.3.5.2.7.2: ECHO may start a related chain; the READ that follows has no TreeId or FileId
+                            // from it and fails with STATUS_INVALID_PARAMETER or STATUS_INVALID_HANDLE.
+                            Smb2CompoundPacket missingTreeResponse = server.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(missingTreePacket.ToByteArray()));
+                            TestAssertions.Equal(NtStatus.Success, missingTreeResponse.Entries[0].Header.Status, "The ECHO that starts the related chain succeeds.");
+                            TestAssertions.True(
+                                missingTreeResponse.Entries[1].Header.Status == NtStatus.InvalidParameter || missingTreeResponse.Entries[1].Header.Status == NtStatus.InvalidHandle,
+                                "Expected loopback related compounded packets that begin with commands outside the supported synchronous compound surface to fail the related READ. Got " + missingTreeResponse.Entries[1].Header.Status + ".");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

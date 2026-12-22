@@ -67,7 +67,9 @@ namespace OpenCIFS.Protocol
 
             if (outputBufferLength == 0)
             {
-                if (reader.RemainingBytes != 0)
+                // [MS-SMB2] 2.2.38: StructureSize 9 counts a one-byte Buffer, so an empty response may carry that single
+                // pad byte (Samba sends it, and so does a 9-byte ERROR body read in its place); more is malformed.
+                if (reader.RemainingBytes > 1)
                 {
                     throw new ProtocolEncodingException("The SMB2 query-info response contains trailing bytes without an output buffer length.");
                 }

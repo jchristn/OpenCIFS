@@ -5,15 +5,6 @@ namespace OpenCIFS.Protocol
     /// </summary>
     public static class Smb2ChangeNotifyRequestValidator
     {
-        private const FileNotifyChangeFilter SupportedCompletionFilters =
-            FileNotifyChangeFilter.FileName |
-            FileNotifyChangeFilter.DirName |
-            FileNotifyChangeFilter.Attributes |
-            FileNotifyChangeFilter.Size |
-            FileNotifyChangeFilter.LastWrite |
-            FileNotifyChangeFilter.LastAccess |
-            FileNotifyChangeFilter.Creation;
-
         /// <summary>
         /// Validate a CHANGE_NOTIFY request.
         /// </summary>
@@ -35,10 +26,8 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolValidationException("The SMB2 CHANGE_NOTIFY request must identify a directory handle.", nameof(request));
             }
 
-            if ((request.CompletionFilter & ~SupportedCompletionFilters) != 0)
-            {
-                throw new ProtocolValidationException("The SMB2 CHANGE_NOTIFY request contains completion-filter bits that are not supported in the current slice.", nameof(request));
-            }
+            // [MS-SMB2] 3.3.5.19: CompletionFilter bits outside FILE_NOTIFY_CHANGE_FILE_NAME through
+            // FILE_NOTIFY_CHANGE_STREAM_WRITE are ignored; the request is processed with the valid ones.
         }
     }
 }

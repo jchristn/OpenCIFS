@@ -79,7 +79,9 @@ namespace OpenCIFS.Protocol
 
             if (securityBufferLength == 0)
             {
-                if (reader.RemainingBytes != 0)
+                // [MS-SMB2] 2.2.6: StructureSize 9 counts a one-byte Buffer, so a response without a security token
+                // may carry that single pad byte (Samba sends it); anything longer is malformed.
+                if (reader.RemainingBytes > 1)
                 {
                     throw new ProtocolEncodingException("The SMB2 session-setup response contains trailing bytes without a security buffer length.");
                 }

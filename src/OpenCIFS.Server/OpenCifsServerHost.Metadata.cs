@@ -25,6 +25,10 @@ namespace OpenCIFS.Server
         private const uint ModeSynchronousIoAlert = 0x00000010U;
         private const uint ModeSynchronousIoNonAlert = 0x00000020U;
         private const int FileBasicInformationEncodedLength = 40;
+        private const FileInformationClass FileValidDataLengthInformationClass = (FileInformationClass)0x27;
+
+        // [MS-SMB2] 2.2.37.1: the fixed part of SMB2_QUERY_QUOTA_INFO.
+        private const int SmbQueryQuotaInfoLength = 16;
 
         /// <summary>
         /// Handle an SMB2 query-info request ([MS-SMB2] 3.3.5.20).
@@ -73,9 +77,21 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.FileClosed, new Smb2QueryInfoResponse());
             }
 
+            if (CurrentRequest.AllowAsync && request.OutputBufferLength > ImplementedMaxTransactSize)
+            {
+                // [MS-SMB2] 3.3.5.20: an OutputBufferLength above Connection.MaxTransactSize.
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2QueryInfoResponse());
+            }
+
             if (openRecord.IsNamedPipeEndpoint || openRecord.Handle == null)
             {
                 return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
+            }
+
+            if (request.InfoType == Smb2InfoType.Quota && request.InputBuffer.Length < SmbQueryQuotaInfoLength)
+            {
+                // [MS-SMB2] 3.3.5.20: a quota request whose input is not an SMB2_QUERY_QUOTA_INFO (2.2.37.1).
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2QueryInfoResponse());
             }
 
             NtStatus infoTypeStatus = OpenCifsServerRequestChecks.CheckInfoType(request.InfoType);
@@ -105,9 +121,9 @@ namespace OpenCIFS.Server
                 switch (request.InfoType)
                 {
                     case Smb2InfoType.File:
-                        if (request.FileInfoClass == FileInformationClass.NormalizedNameInformation && _NegotiatedDialect != SmbDialect.Smb311)
+                        if (request.FileInfoClass == FileInformationClass.NormalizedNameInformation && (_NegotiatedDialect == SmbDialect.Smb2002 || _NegotiatedDialect == SmbDialect.Smb21 || _NegotiatedDialect == SmbDialect.Smb302))
                         {
-                            // [MS-SMB2] 3.3.5.20.1: FileNormalizedNameInformation exists only on SMB 3.1.1 connections.
+                            // [MS-SMB2] 3.3.5.20.1: FileNormalizedNameInformation fails on 2.0.2, 2.1 and 3.0.2 connections.
                             return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
                         }
 
@@ -225,6 +241,12 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.FileClosed, new Smb2SetInfoResponse());
             }
 
+            if (CurrentRequest.AllowAsync && request.Buffer.Length == 0)
+            {
+                // [MS-SMB2] 3.3.5.21: BufferLength zero.
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2SetInfoResponse());
+            }
+
             if (openRecord.IsNamedPipeEndpoint || openRecord.Handle == null)
             {
                 return CreateOperationResult(NtStatus.NotSupported, new Smb2SetInfoResponse());
@@ -281,9 +303,13 @@ namespace OpenCIFS.Server
                 return infoTypeStatus;
             }
 
+            if (request.InfoType == Smb2InfoType.FileSystem)
+            {
+                return GetFileSystemSetInfoStatus(openRecord, (byte)request.FileInfoClass);
+            }
+
             if (request.InfoType != Smb2InfoType.File)
             {
-                // [MS-SMB2] 3.3.5.21.2: the storage seam has no settable file system information.
                 return NtStatus.NotSupported;
             }
 
@@ -400,10 +426,36 @@ namespace OpenCIFS.Server
                     }
 
                     return await ApplyRenameInformationAsync(openRecord, FileRenameInformationType2.ReadFrom(request.Buffer), cancellationToken).ConfigureAwait(false);
+                case FileValidDataLengthInformationClass:
+                    // [MS-SMB2] 3.3.5.21.1: the access check comes before the store is asked; the store keeps no valid
+                    // data length.
+                    return CanWriteData(openRecord.DesiredAccess) ? NtStatus.NotSupported : NtStatus.AccessDenied;
                 default:
                     // [MS-SMB2] 3.3.5.21.1: classes [MS-FSCC] 2.4 documents as settable are STATUS_NOT_SUPPORTED when the
                     // store does not implement them; every other class is STATUS_INVALID_INFO_CLASS.
                     return IsSettableFileInformationClass(request.FileInfoClass) ? NtStatus.NotSupported : NtStatus.InvalidInfoClass;
+            }
+        }
+
+        /// <summary>
+        /// SET_INFO SMB2_0_INFO_FILESYSTEM ([MS-SMB2] 3.3.5.21.2): FileFsControlInformation and
+        /// FileFsObjectIdInformation need FILE_WRITE_DATA and are optional in the store ([MS-FSA] 2.1.5.16.6,
+        /// 2.1.5.16.8: STATUS_INVALID_PARAMETER); the LOCAL classes are STATUS_NOT_SUPPORTED; every other class is
+        /// STATUS_INVALID_INFO_CLASS.
+        /// </summary>
+        private static NtStatus GetFileSystemSetInfoStatus(ServerOpenRecord openRecord, byte informationClass)
+        {
+            switch (informationClass)
+            {
+                case FileFsControlInformationClass:
+                case FileFsObjectIdInformationClass:
+                    return CanWriteData(openRecord.DesiredAccess) ? NtStatus.InvalidParameter : NtStatus.AccessDenied;
+                case 0x02: // FileFsLabelInformation
+                case 0x09: // FileFsDriverPathInformation
+                case 0x0A: // FileFsVolumeFlagsInformation
+                    return NtStatus.NotSupported;
+                default:
+                    return NtStatus.InvalidInfoClass;
             }
         }
 
@@ -868,6 +920,11 @@ namespace OpenCIFS.Server
                 // [MS-FSA] 2.1.5.15.3: setting delete-pending breaks other opens' handle caching ([MS-FSA] 2.1.4.12).
                 await BreakForOperationAsync(openRecord, Smb2LeaseState.HandleCaching, cancellationToken).ConfigureAwait(false);
                 await SetSharedDeletePendingAsync(openRecord, deletePending: true, cancellationToken).ConfigureAwait(false);
+
+                if (openRecord.IsDirectory)
+                {
+                    CompleteChangeNotifyForDeletePendingDirectory(openRecord.FullPath);
+                }
             }
 
             return status;

@@ -51,7 +51,9 @@ namespace OpenCIFS.Protocol
                 byte[] fileNameBytes = Encoding.Unicode.GetBytes(entry.FileName);
                 int rawLength = checked(FixedBodyLength + fileNameBytes.Length);
                 bool hasNext = index < entries.Count - 1;
-                int paddedLength = hasNext ? Align4(rawLength) : rawLength;
+                // [MS-FSCC] 2.7.1: the FileName array MUST be padded to the next 4-byte boundary counted from the
+                // beginning of the structure, the last entry included; NextEntryOffset is a multiple of 4.
+                int paddedLength = Align4(rawLength);
 
                 writer.WriteUInt32(hasNext ? (uint)paddedLength : 0U);
                 writer.WriteUInt32((uint)entry.Action);
@@ -116,7 +118,13 @@ namespace OpenCIFS.Protocol
 
                 if (nextEntryOffset == 0)
                 {
-                    if (offset + FixedBodyLength + fileNameLengthValue != buffer.Length)
+                    // [MS-FSCC] 2.7.1: the terminal entry is padded to a 4-byte boundary, so up to three zero bytes
+                    // may follow its FileName; an unpadded terminal entry is also accepted.
+                    int terminalEnd = offset + FixedBodyLength + fileNameLengthValue;
+                    int trailing = buffer.Length - terminalEnd;
+                    bool paddingOnly = trailing >= 0 && terminalEnd + trailing <= offset + Align4(FixedBodyLength + fileNameLengthValue) && IsZero(buffer.Span.Slice(terminalEnd));
+
+                    if (trailing != 0 && !paddingOnly)
                     {
                         throw new ProtocolEncodingException("The FILE_NOTIFY_INFORMATION buffer contains trailing bytes after the terminal entry.");
                     }
@@ -138,6 +146,19 @@ namespace OpenCIFS.Protocol
             }
 
             return entries.ToArray();
+        }
+
+        private static bool IsZero(ReadOnlySpan<byte> value)
+        {
+            for (int index = 0; index < value.Length; index++)
+            {
+                if (value[index] != 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private static int Align4(int value)

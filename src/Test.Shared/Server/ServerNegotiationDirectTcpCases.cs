@@ -1,6 +1,7 @@
 namespace OpenCIFS.Server.Tests.Shared
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.Formats.Asn1;
     using System.IO;
@@ -71,9 +72,10 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(NtStatus.Success, responsePacket.Entries[0].Header.Status, "Expected the bridged response status to be success.");
                                 TestAssertions.Equal(0UL, responsePacket.Entries[0].Header.MessageId, "Expected the bridged SMB2 negotiate response to remain bound to sequence number zero.");
 
-                                Smb2NegotiateResponse response = Smb2NegotiateResponse.ReadFrom(responsePacket.Entries[0].Payload);
-                                TestAssertions.Equal(SmbDialect.Smb21, response.Dialect, "Expected the bridged SMB1 negotiate request to resolve to the highest implemented SMB 2.x dialect.");
-                                TestAssertions.True((response.SecurityMode & Smb2SecurityMode.SigningEnabled) != 0, "Expected the bridged SMB2 negotiate response to keep signing enabled.");
+                                // [MS-SMB2] 3.3.5.3.1: "SMB 2.???" is answered with the 0x02FF wildcard dialect revision.
+                                byte[] responseBody = responsePacket.Entries[0].Payload;
+                                TestAssertions.Equal((ushort)0x02FF, BinaryPrimitives.ReadUInt16LittleEndian(responseBody.AsSpan(4, 2)), "Expected the bridged SMB1 negotiate request to be answered with DialectRevision 0x02FF.");
+                                TestAssertions.True((BinaryPrimitives.ReadUInt16LittleEndian(responseBody.AsSpan(2, 2)) & (ushort)Smb2SecurityMode.SigningEnabled) != 0, "Expected the bridged SMB2 negotiate response to keep signing enabled.");
                             }
                             finally
                             {
@@ -123,9 +125,10 @@ namespace OpenCIFS.Server.Tests.Shared
                                 await WriteDirectTcpFrameAsync(stream, request.ToByteArray(), token).ConfigureAwait(false);
                                 byte[] responsePayload = await ReadDirectTcpFramePayloadAsync(stream, token).ConfigureAwait(false);
                                 Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responsePayload);
-                                Smb2NegotiateResponse response = Smb2NegotiateResponse.ReadFrom(responsePacket.Entries[0].Payload);
+                                byte[] responseBody = responsePacket.Entries[0].Payload;
 
-                                TestAssertions.Equal(SmbDialect.Smb302, response.Dialect, "Expected the opt-in bridged SMB1 negotiate request to resolve to SMB 3.0.2.");
+                                // [MS-SMB2] 3.3.5.3.1: the SMB1 negotiate selects no dialect; the client's SMB2 NEGOTIATE does.
+                                TestAssertions.Equal((ushort)0x02FF, BinaryPrimitives.ReadUInt16LittleEndian(responseBody.AsSpan(4, 2)), "Expected the bridged SMB1 negotiate request to be answered with DialectRevision 0x02FF.");
                             }
                             finally
                             {

@@ -641,7 +641,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                             OpenCifsServerTreeConnectResult missingShareResult = server.HandleTreeConnect(
                                 client.SessionId!.Value,
                                 client.CreateTreeConnectRequest("missing"));
-                            TestAssertions.Equal(NtStatus.ObjectNameNotFound, missingShareResult.Status, "Expected loopback tree connect to reject unknown shares.");
+                            TestAssertions.Equal(NtStatus.BadNetworkName, missingShareResult.Status, "Expected loopback tree connect to reject unknown shares.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -749,7 +749,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerTreeConnectResult legacyTreeConnectResult = server.HandleTreeConnect(
                                     sessionId,
                                     client.CreateTreeConnectRequest("legacy"));
-                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, legacyTreeConnectResult.Status, "Expected explicit share registration to suppress the implicit legacy options share.");
+                                TestAssertions.Equal(NtStatus.BadNetworkName, legacyTreeConnectResult.Status, "Expected explicit share registration to suppress the implicit legacy options share.");
                                 TestAssertions.Equal(0, client.ConnectedTreeIds.Length, "Expected the client to keep its tree table empty after the rejected connect.");
                             }
                             finally
@@ -3556,9 +3556,13 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         }.ToByteArray())
                                 });
 
-                            TestAssertions.Throws<ProtocolValidationException>(
-                                () => server.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(missingTreePacket.ToByteArray())),
-                                "Expected loopback related compounded packets that begin with commands outside the supported synchronous compound surface to be rejected.");
+                            // [MS-SMB2] 3.3.5.2.7.2: ECHO may start a related chain; the READ that follows has no TreeId or FileId
+                            // from it and fails with STATUS_INVALID_PARAMETER or STATUS_INVALID_HANDLE.
+                            Smb2CompoundPacket missingTreeResponse = server.HandleCompoundRequestPacket(Smb2CompoundPacket.ReadFrom(missingTreePacket.ToByteArray()));
+                            TestAssertions.Equal(NtStatus.Success, missingTreeResponse.Entries[0].Header.Status, "The ECHO that starts the related chain succeeds.");
+                            TestAssertions.True(
+                                missingTreeResponse.Entries[1].Header.Status == NtStatus.InvalidParameter || missingTreeResponse.Entries[1].Header.Status == NtStatus.InvalidHandle,
+                                "Expected loopback related compounded packets that begin with commands outside the supported synchronous compound surface to fail the related READ. Got " + missingTreeResponse.Entries[1].Header.Status + ".");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

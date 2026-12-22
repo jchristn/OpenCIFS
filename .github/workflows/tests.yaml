@@ -1,10 +1,11 @@
 name: Tests
 
 # Runs the full OpenCIFS suite on every push to every branch and on every pull request.
-# Everything here runs on GitHub-hosted runners with no secrets, no self-hosted labels,
-# and no external SMB peers. The external interop harnesses (eng/run-integration-gates.ps1,
-# Samba, Windows, DFS, Linux kernel CIFS) stay out of this workflow until they exist as
-# Touchstone cases that skip with a reason when their peer is absent; see TESTING_GAPS.md TG-003.
+# Everything here runs on GitHub-hosted runners with no secrets and no self-hosted labels.
+# The conformance job runs the Docker peers (smbclient, the Linux kernel CIFS client,
+# smbtorture) per dialect against the sample server in containers; see docs/conformance.md.
+# The other external interop harnesses (eng/run-integration-gates.ps1, Windows, DFS) stay
+# out of this workflow; see TESTING_GAPS.md TG-003.
 
 on:
   push:
@@ -96,4 +97,56 @@ jobs:
         with:
           name: test-results-aot-${{ matrix.os }}
           path: results-aot.json
+          if-no-files-found: warn
+
+  # External conformance in Docker (docs/conformance.md): the in-memory sample server against smbclient and the
+  # Linux kernel CIFS client per dialect (plain, signing required, encryption required on SMB 3.x), and smbtorture
+  # pinned to each dialect against eng/smbtorture/expected-failures-<dialect>.txt. Everything runs in containers on
+  # a private Docker network on the hosted runner; no host port, no secret.
+  conformance:
+    name: Docker conformance (${{ matrix.lane }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: smbclient
+            command: pwsh -NoProfile -File eng/run-samba-interop.ps1 -Conformance -NamePrefix ocifs-comp-dock-smbc
+          - lane: mount.cifs
+            command: pwsh -NoProfile -File eng/run-linux-cifs-interop.ps1 -Conformance -NamePrefix ocifs-comp-dock-mnt
+          - lane: smbtorture SMB2_02
+            command: pwsh -NoProfile -File eng/run-smbtorture.ps1 -Dialect SMB2_02 -NamePrefix ocifs-comp-dock-torture
+          - lane: smbtorture SMB2_10
+            command: pwsh -NoProfile -File eng/run-smbtorture.ps1 -Dialect SMB2_10 -NamePrefix ocifs-comp-dock-torture
+          - lane: smbtorture SMB3_00
+            command: pwsh -NoProfile -File eng/run-smbtorture.ps1 -Dialect SMB3_00 -NamePrefix ocifs-comp-dock-torture
+          - lane: smbtorture SMB3_02
+            command: pwsh -NoProfile -File eng/run-smbtorture.ps1 -Dialect SMB3_02 -NamePrefix ocifs-comp-dock-torture
+          - lane: smbtorture SMB3_11
+            command: pwsh -NoProfile -File eng/run-smbtorture.ps1 -Dialect SMB3_11 -NamePrefix ocifs-comp-dock-torture
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Kernel and Docker
+        run: |
+          uname -a
+          docker version
+
+      - name: Run ${{ matrix.lane }}
+        run: ${{ matrix.command }} -OutputDirectory artifacts/conformance
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-${{ strategy.job-index }}
+          path: artifacts/conformance
           if-no-files-found: warn

@@ -8,6 +8,10 @@ namespace OpenCIFS.Server
 
     public sealed partial class OpenCifsServerHost
     {
+        private const uint FsctlQuerySharedVirtualDiskSupport = 0x00090300U;
+        private const uint FsctlSvhdxSyncTunnelRequest = 0x00090304U;
+        private const uint FsctlSvhdxAsyncTunnelRequest = 0x00090364U;
+
         /// <summary>
         /// Handle an SMB2 read request ([MS-SMB2] 3.3.5.12).
         /// </summary>
@@ -79,6 +83,12 @@ namespace OpenCIFS.Server
 
             // [MS-SMB2] 3.3.5.12: RDMA channels are not offered, so a non-zero Channel or channel information is invalid.
             if (request.Channel != 0 || request.ReadChannelInfo.Length != 0 || request.Length > Int32.MaxValue || request.Offset > Int64.MaxValue)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
+            }
+
+            // [MS-FSA] 2.1.5.3: ByteOffset + ByteCount above MAXLONGLONG fails with STATUS_INVALID_PARAMETER.
+            if (request.Offset + request.Length > (ulong)Int64.MaxValue)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
             }
@@ -230,6 +240,19 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
             }
 
+            // [MS-FSA] 2.1.5.4: ByteOffset + ByteCount above MAXLONGLONG fails with STATUS_INVALID_PARAMETER; a write of
+            // zero bytes then succeeds with BytesWritten 0 without touching the stream.
+            if (request.Offset + (ulong)request.DataBuffer.Length > (ulong)Int64.MaxValue)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
+            }
+
+            if (request.DataBuffer.Length == 0)
+            {
+                Smb2WriteResponse emptyWriteResponse = new Smb2WriteResponse { Count = 0 };
+                return CreateOperationResult(NtStatus.Success, emptyWriteResponse);
+            }
+
             // [MS-FSA] 2.1.5.4: a write breaks other opens' read and write caching ([MS-FSA] 2.1.4.12) and fails on a
             // conflicting byte-range lock ([MS-FSA] 2.1.4.10).
             // A write of zero bytes succeeds before those checks.
@@ -321,7 +344,20 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.NotSupported, new Smb2FlushResponse());
             }
 
-            if (openRecord.IsDirectory || openRecord.Handle == null)
+            // [MS-SMB2] 3.3.5.11: a file open without FILE_WRITE_DATA or FILE_APPEND_DATA, or a directory open without
+            // FILE_ADD_FILE or FILE_ADD_SUBDIRECTORY (the same bits), fails with STATUS_ACCESS_DENIED.
+            if (!CanWriteData(openRecord.DesiredAccess))
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2FlushResponse());
+            }
+
+            // A directory has no cached data to flush.
+            if (openRecord.IsDirectory)
+            {
+                return CreateOperationResult(NtStatus.Success, new Smb2FlushResponse());
+            }
+
+            if (openRecord.Handle == null)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2FlushResponse());
             }
@@ -433,6 +469,7 @@ namespace OpenCIFS.Server
             switch ((FsctlCode)request.CtlCode)
             {
                 case FsctlCode.DfsGetReferrals:
+                case FsctlCode.DfsGetReferralsEx:
                     return Task.FromResult(HandleDfsGetReferralsIoctl(request));
                 case FsctlCode.ValidateNegotiateInfo:
                     return Task.FromResult(HandleValidateNegotiateInfoIoctl(request));
@@ -440,7 +477,13 @@ namespace OpenCIFS.Server
                     return Task.FromResult(HandleEnumerateSnapshotsIoctl(request, openRecord!));
                 case FsctlCode.PipeTransceive:
                     return Task.FromResult(HandlePipeTransceiveIoctl(sessionRecord, treeId, request, openRecord));
+                case (FsctlCode)FsctlQuerySharedVirtualDiskSupport:
+                case (FsctlCode)FsctlSvhdxSyncTunnelRequest:
+                case (FsctlCode)FsctlSvhdxAsyncTunnelRequest:
+                    // [MS-SMB2] 3.3.5.15: IsSharedVHDSupported is FALSE.
+                    return Task.FromResult(CreateOperationResult(NtStatus.InvalidDeviceRequest, defaultResponse));
                 default:
+                    // [MS-SMB2] 3.3.5.15: an FSCTL the server does not allow is STATUS_NOT_SUPPORTED.
                     return Task.FromResult(CreateOperationResult(NtStatus.NotSupported, defaultResponse));
             }
         }
@@ -494,7 +537,7 @@ namespace OpenCIFS.Server
                 openRecord.Gate.Release();
             }
 
-            await CloseOpenRecordAsync(sessionRecord, request.VolatileFileId, cancellationToken).ConfigureAwait(false);
+            await CloseOpenRecordAsync(sessionRecord, request.VolatileFileId, cancellationToken, closedByClient: true).ConfigureAwait(false);
             // [MS-SMB2] 3.3.5.10: the response sets only SMB2_CLOSE_FLAG_POSTQUERY_ATTRIB; other request bits are
             // ignored.
             Smb2CloseResponse response = new Smb2CloseResponse
@@ -528,11 +571,13 @@ namespace OpenCIFS.Server
             cancellationToken.ThrowIfCancellationRequested();
             Smb2LogoffRequestValidator.Validate(request);
 
-            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
+            // [MS-SMB2] 3.3.5.2.9: LOGOFF of a session that is not found fails with STATUS_USER_SESSION_DELETED; a
+            // session whose authentication is still in progress is logged off like any other.
+            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord))
             {
                 return new OpenCifsServerOperationResult<Smb2LogoffResponse>
                 {
-                    Status = NtStatus.AccessDenied,
+                    Status = NtStatus.UserSessionDeleted,
                     Response = new Smb2LogoffResponse()
                 };
             }
@@ -576,11 +621,12 @@ namespace OpenCIFS.Server
                 };
             }
 
+            // [MS-SMB2] 3.3.5.2.11: a TreeId that is not found fails with STATUS_NETWORK_NAME_DELETED.
             if (!sessionRecord.Trees.TryGetValue(treeId, out ServerTreeRecord? treeRecord) || treeRecord == null)
             {
                 return new OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>
                 {
-                    Status = NtStatus.ObjectNameNotFound,
+                    Status = NtStatus.NetworkNameDeleted,
                     Response = new Smb2TreeDisconnectResponse()
                 };
             }
@@ -595,9 +641,11 @@ namespace OpenCIFS.Server
                 }
             }
 
+            // [MS-SMB2] 3.3.5.8, 3.3.4.17 and [MS-FSA] 2.1.5.5: closing the opens of the tree completes their pending CHANGE_NOTIFY
+            // requests with STATUS_NOTIFY_CLEANUP.
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken).ConfigureAwait(false);
+                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken, closedByClient: true).ConfigureAwait(false);
             }
 
             treeRecord.State.Disconnect();
@@ -660,12 +708,98 @@ namespace OpenCIFS.Server
             }
 
             _PendingChangeNotifySubscriptions.Clear();
+            _ChangeNotifyWatches.Clear();
 
             while (_ReadyAsyncResponses.TryDequeue(out _))
             {
             }
 
             await ReleaseExpiredDurableOpensAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.5.3 step 13: after a SESSION_SETUP with a PreviousSessionId succeeds, the old session is
+        /// removed from the GlobalSessionTable and its connection's SessionTable when the same user established it
+        /// ([MS-SMB2] 3.3.7.1); a session of another user is left alone.
+        /// </summary>
+        private async Task RemovePreviousSessionAsync(ulong previousSessionId, ulong newSessionId, CancellationToken cancellationToken)
+        {
+            if (!_Sessions.TryGetValue(newSessionId, out ServerSessionRecord? newSessionRecord) ||
+                newSessionRecord == null ||
+                !newSessionRecord.State.IsAuthenticated ||
+                newSessionRecord.IsGuest ||
+                newSessionRecord.IsAnonymous)
+            {
+                return;
+            }
+
+            IReadOnlyList<OpenCifsServerHost> hosts = _SharedState.Hosts;
+
+            for (int index = 0; index < hosts.Count; index++)
+            {
+                if (await hosts[index].TryReleasePreviousSessionAsync(previousSessionId, newSessionRecord.UserName, newSessionRecord.UserDomain, cancellationToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Remove a session of this connection that a SESSION_SETUP on any connection named as its PreviousSessionId
+        /// ([MS-SMB2] 3.3.5.5.3 step 13, 3.3.7.1): durable opens are detached for a reconnect, the other opens are
+        /// closed (pending CHANGE_NOTIFY requests complete with STATUS_NOTIFY_CLEANUP), and requests on the
+        /// SessionId then fail with STATUS_USER_SESSION_DELETED.
+        /// </summary>
+        /// <returns>Whether this connection held the session.</returns>
+        internal async Task<bool> TryReleasePreviousSessionAsync(ulong previousSessionId, string userName, string userDomain, CancellationToken cancellationToken)
+        {
+            if (!_Sessions.TryGetValue(previousSessionId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
+            {
+                return false;
+            }
+
+            if (!sessionRecord.State.IsAuthenticated ||
+                sessionRecord.IsGuest ||
+                sessionRecord.IsAnonymous ||
+                !string.Equals(sessionRecord.UserName, userName, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(sessionRecord.UserDomain, userDomain, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (!_Sessions.TryRemove(previousSessionId, out _))
+            {
+                return true;
+            }
+
+            RetainResponseSigningKey(previousSessionId, sessionRecord);
+            RetainResponseEncryptionKey(previousSessionId, sessionRecord);
+            List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
+
+            for (int index = 0; index < volatileFileIds.Count; index++)
+            {
+                ulong volatileFileId = volatileFileIds[index];
+
+                if (sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord) &&
+                    openRecord != null &&
+                    CanDetachDurableOpen(openRecord))
+                {
+                    QueueCancelledChangeNotifyResponsesForOpen(volatileFileId, closedByClient: true);
+                    await DetachDurableOpenRecordAsync(sessionRecord, volatileFileId, openRecord).ConfigureAwait(false);
+                    continue;
+                }
+
+                await CloseOpenRecordAsync(sessionRecord, volatileFileId, cancellationToken, closedByClient: true).ConfigureAwait(false);
+            }
+
+            foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
+            {
+                treeRecord.State.Dispose();
+            }
+
+            sessionRecord.Trees.Clear();
+            sessionRecord.State.Dispose();
+            return true;
         }
 
         private async Task DetachDurableOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, ServerOpenRecord openRecord)
@@ -720,6 +854,7 @@ namespace OpenCIFS.Server
                     SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates,
+                    CurrentByteOffset = openRecord.CurrentByteOffset,
                     SharedOpenId = openRecord.SharedOpenId,
                     FileKey = openRecord.FileKey
                 };
@@ -755,9 +890,11 @@ namespace OpenCIFS.Server
         {
             List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
 
+            // [MS-SMB2] 3.3.5.6: LOGOFF closes every open of the session, and a close completes the CHANGE_NOTIFY
+            // requests pending on it with STATUS_NOTIFY_CLEANUP ([MS-SMB2] 3.3.5.10).
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken).ConfigureAwait(false);
+                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken, closedByClient: true).ConfigureAwait(false);
             }
 
             foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
@@ -823,7 +960,7 @@ namespace OpenCIFS.Server
             }
         }
 
-        private async Task CloseOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, CancellationToken cancellationToken)
+        private async Task CloseOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, CancellationToken cancellationToken, bool closedByClient = false)
         {
             if (!sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord))
             {
@@ -856,7 +993,7 @@ namespace OpenCIFS.Server
                 }
 
                 OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
-                QueueCancelledChangeNotifyResponsesForOpen(volatileFileId);
+                QueueCancelledChangeNotifyResponsesForOpen(volatileFileId, closedByClient);
                 openRecord.State.Dispose();
 
                 if (leaseRecord != null)
@@ -873,6 +1010,11 @@ namespace OpenCIFS.Server
                 }
 
                 bool deleteNow = await RemoveSharedOpenAsync(openRecord.SharedOpenId, openRecord.FileKey, openRecord.DeleteOnClose).ConfigureAwait(false);
+
+                if (openRecord.DeleteOnClose && openRecord.IsDirectory)
+                {
+                    CompleteChangeNotifyForDeletePendingDirectory(openRecord.FullPath);
+                }
 
                 if (openRecord.FileSystem == null || openRecord.Handle == null)
                 {

@@ -92,14 +92,40 @@ namespace OpenCIFS.Server
                 };
             }
 
+            // [MS-SMB2] 3.3.5.7: on SMB 3.1.1 a TREE_CONNECT from a session that is neither anonymous nor guest, and
+            // that is not signed or not encrypted, disconnects the connection (for packets read from a connection).
+            if (CurrentRequest.AllowAsync &&
+                _NegotiatedDialect == SmbDialect.Smb311 &&
+                !sessionRecord.IsAnonymous &&
+                !sessionRecord.IsGuest &&
+                !CurrentRequest.Signed &&
+                !CurrentRequest.Encrypted)
+            {
+                throw TerminateConnection("An SMB 3.1.1 TREE_CONNECT from an authenticated session was neither signed nor encrypted ([MS-SMB2] 3.3.5.7).");
+            }
+
+            // [MS-SMB2] 2.2.9, 3.3.5.7: the path is \\server\share; any other form fails with
+            // STATUS_INVALID_PARAMETER.
+            if (!IsUncSharePath(request.Path))
+            {
+                WriteDiagnostic("Tree connect path '" + request.Path + "' is not in \\\\server\\share form.");
+                return new OpenCifsServerTreeConnectResult
+                {
+                    Status = NtStatus.InvalidParameter,
+                    TreeId = 0,
+                    Response = new Smb2TreeConnectResponse()
+                };
+            }
+
             string shareName = ExtractShareName(request.Path);
 
+            // [MS-SMB2] 3.3.5.7: a share that is not found fails with STATUS_BAD_NETWORK_NAME.
             if (!TryGetEffectiveShare(shareName, out RegisteredShareRecord? shareRecord) || shareRecord == null)
             {
                 WriteDiagnostic("Tree connect could not resolve share '" + shareName + "'.");
                 return new OpenCifsServerTreeConnectResult
                 {
-                    Status = NtStatus.ObjectNameNotFound,
+                    Status = NtStatus.BadNetworkName,
                     TreeId = 0,
                     Response = new Smb2TreeConnectResponse()
                 };
@@ -229,6 +255,17 @@ namespace OpenCIFS.Server
                 CurrentRequest.Encrypted,
                 identity?.AuthenticationMechanism,
                 identity);
+        }
+
+        private static bool IsUncSharePath(string path)
+        {
+            if (path == null || !path.StartsWith("\\\\", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            string[] parts = path.Substring(2).Split('\\');
+            return parts.Length >= 2 && parts[0].Length != 0 && parts[1].Length != 0;
         }
 
         private static bool IsStorageException(Exception exception)

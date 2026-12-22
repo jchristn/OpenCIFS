@@ -44,7 +44,9 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2CreateResponse());
             }
 
-            NtStatus requestStatus = OpenCifsServerRequestChecks.CheckCreate(request);
+            // [MS-SMB2] 3.3.5.9.7, 3.3.5.9.12: a durable reconnect reclaims an existing open, so its DesiredAccess (zero
+            // from smbtorture and Windows clients) is not checked against [MS-FSA] 2.1.5.1.
+            NtStatus requestStatus = OpenCifsServerRequestChecks.CheckCreate(request, HasDurableReconnectContext(request.CreateContexts));
 
             if (requestStatus != NtStatus.Success)
             {
@@ -68,6 +70,7 @@ namespace OpenCIFS.Server
             }
 
             bool durableHandleRequested = false;
+            bool durableHandleV1Requested = false;
             Smb2DurableHandleRequestV2Context? durableHandleRequestV2Context = null;
             Smb2DurableHandleReconnectContext? durableHandleReconnectContext = null;
             Smb2DurableHandleReconnectV2Context? durableHandleReconnectV2Context = null;
@@ -121,6 +124,7 @@ namespace OpenCIFS.Server
                 if (Smb2DurableHandleRequestContext.IsMatch(createContext))
                 {
                     durableHandleRequested = true;
+                    durableHandleV1Requested = true;
                     continue;
                 }
 
@@ -188,13 +192,16 @@ namespace OpenCIFS.Server
             if ((durableHandleRequestV2Context != null || durableHandleReconnectV2Context != null) &&
                 (_NegotiatedDialect == null || _NegotiatedDialect.Value < SmbDialect.Smb30))
             {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
+                // [MS-SMB2] 3.3.5.9.10, 3.3.5.9.12: the V2 durable contexts belong to the SMB 3.x dialect family; on
+                // an SMB 2.x connection they are ignored, as Windows servers do.
+                durableHandleRequestV2Context = null;
+                durableHandleReconnectV2Context = null;
+                durableHandleRequested = durableHandleV1Requested;
             }
 
-            if (durableHandleRequestV2Context != null && (durableHandleRequestV2Context.Flags & Smb2DurableHandleFlags.Persistent) != 0)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
-            }
+            // [MS-SMB2] 3.3.5.9.10: SMB2_DHANDLE_FLAG_PERSISTENT makes the open persistent only on a continuously
+            // available share of a server with SMB2_GLOBAL_CAP_PERSISTENT_HANDLES; otherwise the open is durable and
+            // the response leaves the flag clear.
 
             if (durableHandleReconnectV2Context != null && (durableHandleReconnectV2Context.Flags & Smb2DurableHandleFlags.Persistent) != 0)
             {
@@ -948,15 +955,21 @@ namespace OpenCIFS.Server
 
             try
             {
-                if (!string.Equals(durableOpenRecord.DurableOwnerUserName, sessionRecord.UserName, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(durableOpenRecord.DurableOwnerUserDomain, sessionRecord.UserDomain, StringComparison.OrdinalIgnoreCase))
+                OpenCifsServerLeaseRecord? attachedLeaseRecord = durableOpenRecord.LeaseRecord;
+
+                // [MS-SMB2] 3.3.5.9.7 step 4: a leased open reconnects only from the connection's ClientGuid.
+                if (attachedLeaseRecord != null && attachedLeaseRecord.ClientGuid != _NegotiatedClientGuid)
                 {
-                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
+                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
                 }
 
-                if (!string.Equals(durableOpenRecord.ShareName, treeRecord.ShareName, StringComparison.OrdinalIgnoreCase) ||
-                    !ReferenceEquals(durableOpenRecord.FileSystem, treeRecord.FileSystem) ||
-                    !string.Equals(durableOpenRecord.FullPath, fullPath, GetPathComparison(durableOpenRecord.FileSystem)))
+                bool sameFile = string.Equals(durableOpenRecord.ShareName, treeRecord.ShareName, StringComparison.OrdinalIgnoreCase) &&
+                    ReferenceEquals(durableOpenRecord.FileSystem, treeRecord.FileSystem) &&
+                    string.Equals(durableOpenRecord.FullPath, fullPath, GetPathComparison(durableOpenRecord.FileSystem));
+
+                // [MS-SMB2] 3.3.5.9.7 step 5: a file name that differs from the open's is STATUS_INVALID_PARAMETER (the
+                // step names leased opens; an open without a lease is held to the same rule).
+                if (!sameFile)
                 {
                     return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
                 }
@@ -983,8 +996,7 @@ namespace OpenCIFS.Server
                     return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
                 }
 
-                OpenCifsServerLeaseRecord? attachedLeaseRecord = durableOpenRecord.LeaseRecord;
-
+                // [MS-SMB2] 3.3.5.9.7 step 6.
                 if ((attachedLeaseRecord == null) != (leaseRequestContext == null))
                 {
                     return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
@@ -992,8 +1004,7 @@ namespace OpenCIFS.Server
 
                 if (attachedLeaseRecord != null)
                 {
-                    if (attachedLeaseRecord.ClientGuid != _NegotiatedClientGuid ||
-                        leaseRequestContext == null ||
+                    if (leaseRequestContext == null ||
                         !attachedLeaseRecord.LeaseKey.AsSpan().SequenceEqual(leaseRequestContext.LeaseKey) ||
                         !LeaseStateSupportsDurableReconnect(attachedLeaseRecord.LeaseState))
                     {
@@ -1003,6 +1014,14 @@ namespace OpenCIFS.Server
                 else if (durableOpenRecord.GrantedOplockLevel != Smb2OplockLevel.Batch)
                 {
                     return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
+                }
+
+                // [MS-SMB2] 3.3.5.9.7 step 8: after the reconnect checks, a user other than Open.DurableOwner is
+                // STATUS_ACCESS_DENIED.
+                if (!string.Equals(durableOpenRecord.DurableOwnerUserName, sessionRecord.UserName, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(durableOpenRecord.DurableOwnerUserDomain, sessionRecord.UserDomain, StringComparison.OrdinalIgnoreCase))
+                {
+                    return CreateOperationResult(NtStatus.AccessDenied, new Smb2CreateResponse());
                 }
 
                 OpenCifsServerCallerContext callerContext = CreateCallerContext(sessionRecord, treeRecord.State.TreeId, treeRecord.ShareName);
@@ -1072,6 +1091,7 @@ namespace OpenCIFS.Server
                     SuppressAccessTimeUpdates = durableOpenRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = durableOpenRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = durableOpenRecord.SuppressChangeTimeUpdates,
+                    CurrentByteOffset = durableOpenRecord.CurrentByteOffset,
                     SharedOpenId = durableOpenRecord.SharedOpenId,
                     FileKey = durableOpenRecord.FileKey,
                     IsFinalized = true
@@ -1348,5 +1368,32 @@ namespace OpenCIFS.Server
                 (request.CreateOptions & Smb2CreateOptions.NonDirectoryFile) == 0 &&
                 (request.CreateDisposition == Smb2CreateDisposition.Open || request.CreateDisposition == Smb2CreateDisposition.OpenIf);
         }
-    }
+    
+        private static bool HasDurableReconnectContext(byte[] createContexts)
+        {
+            if (createContexts == null || createContexts.Length == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                Smb2CreateContext[] contexts = Smb2CreateContextCodec.Decode(createContexts);
+
+                for (int index = 0; index < contexts.Length; index++)
+                {
+                    if (Smb2DurableHandleReconnectContext.IsMatch(contexts[index]) || Smb2DurableHandleReconnectV2Context.IsMatch(contexts[index]))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (ProtocolEncodingException)
+            {
+                return false;
+            }
+
+            return false;
+        }
+}
 }

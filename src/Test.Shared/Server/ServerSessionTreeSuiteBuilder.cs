@@ -126,9 +126,9 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             OpenCifsServerOperationResult<Smb2EchoResponse> postLogoffEchoResult = host.HandleEcho(sessionId, new Smb2EchoRequest());
                             TestAssertions.Equal(
-                                NtStatus.AccessDenied,
+                                NtStatus.UserSessionDeleted,
                                 postLogoffEchoResult.Status,
-                                "Expected the server to deny further session use after logoff even though the response stayed signable.");
+                                "Expected the server to deny further session use after logoff even though the response stayed signable ([MS-SMB2] 3.3.5.2.9).");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
@@ -239,7 +239,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     {
                                         Path = "\\\\LAB-SERVER\\legacy"
                                     });
-                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, legacyFallbackResult.Status, "Expected explicit share registrations to suppress the implicit legacy options share.");
+                                TestAssertions.Equal(NtStatus.BadNetworkName, legacyFallbackResult.Status, "Expected explicit share registrations to suppress the implicit legacy options share.");
                             }
                             finally
                             {
@@ -305,7 +305,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 {
                                     Path = "\\\\LAB-SERVER\\missing"
                                 });
-                            TestAssertions.Equal(NtStatus.ObjectNameNotFound, missingShareResult.Status, "Expected the server to reject unknown shares.");
+                            TestAssertions.Equal(NtStatus.BadNetworkName, missingShareResult.Status, "Expected the server to reject unknown shares.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

@@ -2,6 +2,7 @@
 {
     using System.Collections.Generic;
     using OpenCIFS.Client.Tests.Shared;
+    using OpenCIFS.Compliance.Tests.Shared;
     using OpenCIFS.Core.Tests.Shared;
     using OpenCIFS.Interop.Tests.Shared;
     using OpenCIFS.Security.Tests.Shared;
@@ -21,7 +22,7 @@
         /// <summary>
         /// All shared Touchstone suites for the entire OpenCIFS platform, in execution order:
         /// protocol/core foundations, then server, then client, then in-process interop loopback, then SMB 3.1.1 and session security, then telemetry emission,
-        /// then the server and loopback suites again against the in-memory file system.
+        /// then the server and loopback suites again against the in-memory file system, then the protocol compliance suites.
         /// </summary>
         public static IReadOnlyList<TestSuiteDescriptor> All
         {
@@ -43,6 +44,7 @@
                 suites.Add(ServerLeaseV2Suite.Create());
                 suites.Add(ClusterDockerInteropSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
+                suites.AddRange(ComplianceTestSuites.All);
                 return suites;
             }
         }

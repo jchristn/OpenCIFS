@@ -170,7 +170,9 @@ namespace OpenCIFS.Protocol
                 case 36:
                     return Smb2CompoundPayloadValidationUtilities.GetFixedPayloadLength(payload, 36, "The buffer does not contain a complete SMB2 lease-break acknowledgment.");
                 default:
-                    throw new ProtocolValidationException("The SMB2 oplock-break request structure size is not supported in the current SMB 2.1 slice.", nameof(payload));
+                    // A wrong StructureSize is answered with STATUS_INVALID_PARAMETER ([MS-SMB2] 3.3.5.22), so the
+                    // message keeps the smallest acknowledgment's length rather than ending the connection.
+                    return Smb2CompoundPayloadValidationUtilities.GetFixedPayloadLength(payload, 24, "The buffer does not contain a complete SMB2 oplock-break acknowledgment.");
             }
         }
 
