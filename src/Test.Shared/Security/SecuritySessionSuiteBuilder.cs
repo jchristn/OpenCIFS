@@ -326,6 +326,19 @@ namespace OpenCIFS.Security.Tests.Shared
                             TestAssertions.False(host.TryGetSessionIdentity(outcome.SessionId, out OpenCifsServerSessionIdentity? _), "A refused session must have no identity.");
                         }),
                     Case(
+                        "AcceptsSmb311PriorityFlagsInRequestHeaders",
+                        "Server accepts SMB2_FLAGS_PRIORITY_MASK values in SMB 3.1.1 request headers, as smbclient sends them ([MS-SMB2] 2.2.1.2)",
+                        () =>
+                        {
+                            OpenCifsServerHost host = SecurityTestSupport.CreateHost(new OpenCifsServerOptions());
+                            SecurityNtlmExchange.Negotiate(host, SecurityTestSupport.CreateSmb311Request(AllCiphers, AllSigning), null);
+                            Smb2Header header = SecurityTestSupport.CreateHeader(Smb2Command.SessionSetup, 1, 0);
+                            header.Flags = (Smb2HeaderFlags)0x00000050;
+                            Smb2SessionSetupRequest request = Server.Tests.Shared.ServerTestSupport.CreateStandardInitialSessionSetupRequest(SecurityTestSupport.UserName, SecurityTestSupport.UserDomain);
+                            Smb2CompoundPacket response = host.HandleCompoundRequestPacket(new Smb2CompoundPacket(new[] { new Smb2CompoundPacketEntry(header, request.ToByteArray()) }));
+                            TestAssertions.Equal(NtStatus.MoreProcessingRequired, response.Entries[0].Header.Status, "A priority value of 5 must be accepted and ignored.");
+                        }),
+                    Case(
                         "CredentialApiComputesNtHashAndRejectsInvalidInput",
                         "Credential API computes the [MS-NLMP] NT one-way function, returns copies, and rejects invalid hashes, passwords, and user names",
                         () =>

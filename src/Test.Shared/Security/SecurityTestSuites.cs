@@ -21,7 +21,8 @@ namespace OpenCIFS.Security.Tests.Shared
                     SecurityVectorSuiteBuilder.Build(),
                     SecurityNegotiateContextSuiteBuilder.Build(),
                     SecuritySessionSuiteBuilder.Build(),
-                    SecurityLoopbackSuiteBuilder.Build()
+                    SecurityLoopbackSuiteBuilder.Build(),
+                    SecurityDockerInteropSuiteBuilder.Build()
                 };
             }
         }
