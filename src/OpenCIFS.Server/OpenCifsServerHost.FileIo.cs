@@ -1161,7 +1161,7 @@ namespace OpenCIFS.Server
             }
         }
 
-        private async Task ReleaseExpiredDurableOpensAsync(CancellationToken cancellationToken)
+        internal async Task ReleaseExpiredDurableOpensAsync(CancellationToken cancellationToken)
         {
             List<OpenCifsServerDurableOpenRecord> expired = _SharedState.TakeExpiredDetachedDurableOpens();
 

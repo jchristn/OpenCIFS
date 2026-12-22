@@ -62,6 +62,8 @@ namespace OpenCIFS.Server.Tests.Shared
 
         private static readonly TimeSpan _ReleaseLimit = TimeSpan.FromSeconds(15);
 
+        private static readonly TimeSpan _ChurnInterval = TimeSpan.FromMilliseconds(100);
+
         internal static TestSuiteDescriptor Create()
         {
             return new TestSuiteDescriptor(
@@ -422,14 +424,17 @@ namespace OpenCIFS.Server.Tests.Shared
             string path = "break-" + workerIndex.ToString(CultureInfo.InvariantCulture) + ".bin";
             Smb2LeaseState full = Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching | Smb2LeaseState.HandleCaching;
 
+            // The two connections last the whole run: a new pair per iteration would use up the client's ephemeral
+            // ports (TIME_WAIT) in a long run.
+            SmbDialect dialect = (workerIndex / 4) % 2 == 0 ? SmbDialect.Smb311 : SmbDialect.Smb21;
+            await using ConnectedShare holderSession = await server.ConnectAsync(dialect, token).ConfigureAwait(false);
+            await using ConnectedShare breakerSession = await server.ConnectAsync(dialect, token).ConfigureAwait(false);
+            OpenCifsClientConnection holder = holderSession.Share.AdvancedConnection;
+            OpenCifsClientConnection breaker = breakerSession.Share.AdvancedConnection;
+
             for (int iteration = 0; DateTime.UtcNow < stopAt; iteration++)
             {
-                SmbDialect dialect = iteration % 2 == 0 ? SmbDialect.Smb311 : SmbDialect.Smb21;
-                bool useLease = iteration % 4 < 2;
-                await using ConnectedShare holderSession = await server.ConnectAsync(dialect, token).ConfigureAwait(false);
-                await using ConnectedShare breakerSession = await server.ConnectAsync(dialect, token).ConfigureAwait(false);
-                OpenCifsClientConnection holder = holderSession.Share.AdvancedConnection;
-                OpenCifsClientConnection breaker = breakerSession.Share.AdvancedConnection;
+                bool useLease = iteration % 2 == 0;
                 OpenCifsClientOpenHandle held = useLease
                     ? await holder.OpenAsync(holderSession.Share.AdvancedTreeHandle, path, GenericReadWrite, shareAccess: ShareAll, createDisposition: Smb2CreateDisposition.OpenIf, cancellationToken: token, requestedOplockLevel: Smb2OplockLevel.Lease, requestedLeaseState: full).WaitAsync(_OperationLimit, token).ConfigureAwait(false)
                     : await holder.OpenAsync(holderSession.Share.AdvancedTreeHandle, path, GenericReadWrite, shareAccess: ShareAll, createDisposition: Smb2CreateDisposition.OpenIf, cancellationToken: token, requestedOplockLevel: Smb2OplockLevel.Batch).WaitAsync(_OperationLimit, token).ConfigureAwait(false);
@@ -489,6 +494,13 @@ namespace OpenCIFS.Server.Tests.Shared
 
             for (int iteration = 0; DateTime.UtcNow < stopAt; iteration++)
             {
+                if (iteration != 0)
+                {
+                    // At most ten connections a second per churn worker, so a long run does not exhaust the client's
+                    // ephemeral ports (each closed connection holds one in TIME_WAIT).
+                    await Task.Delay(_ChurnInterval, token).ConfigureAwait(false);
+                }
+
                 await using ConnectedShare session = await server.ConnectAsync(WorkerDialect(workerIndex, iteration), token).ConfigureAwait(false);
                 ledger.Count("connect");
                 string name = directory + "\\c" + iteration.ToString(CultureInfo.InvariantCulture) + ".txt";

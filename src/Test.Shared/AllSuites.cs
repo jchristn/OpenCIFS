@@ -44,6 +44,7 @@
                 suites.Add(ServerLeaseV2Suite.Create());
                 suites.Add(ClusterDockerInteropSuite.Create());
                 suites.Add(ServerStressSuite.Create());
+                suites.Add(ServerAbruptDisconnectSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 suites.AddRange(ComplianceTestSuites.All);
                 return suites;
