@@ -2924,9 +2924,9 @@
                                 TestAssertions.Equal("public", breakNotification.ShareName, "Expected the lease-break notification to retain the share name.");
                                 TestAssertions.Equal("shared.txt", breakNotification.Path, "Expected the lease-break notification to retain the normalized path.");
                                 TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching, breakNotification.PreviousLeaseState, "Expected the lease-break notification to report the previous read-write-handle lease.");
-                                TestAssertions.Equal(Smb2LeaseState.None, breakNotification.NewLeaseState, "Expected the lease-break notification to lower the lease state to none.");
+                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, breakNotification.NewLeaseState, "Expected a read open to break write caching only ([MS-FSA] 2.1.4.12).");
                                 TestAssertions.True(breakNotification.WasAcknowledged, "Expected lease-break notifications to be acknowledged over direct TCP.");
-                                TestAssertions.Equal(Smb2LeaseState.None, watcherOpen.LeaseState, "Expected the direct-TCP lease-backed open to adopt the lowered lease state.");
+                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, watcherOpen.LeaseState, "Expected the direct-TCP lease-backed open to adopt the lowered lease state.");
                                 TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second direct-TCP open not to receive a lease grant.");
 
                                 await actorClient.CloseAsync(actorOpen, cancellationToken: token).ConfigureAwait(false);
@@ -4337,7 +4337,7 @@
 
                                 TestAssertions.True(reconnectedOpen.IsDurable, "Expected the reconnected direct-TCP lease-backed open to remain durable.");
                                 TestAssertions.SequenceEqual(leaseKey, reconnectedOpen.LeaseKey, "Expected the reconnected direct-TCP lease-backed open to preserve its lease key.");
-                                TestAssertions.Equal(Smb2LeaseState.None, reconnectedOpen.LeaseState, "Expected the competing open to downgrade the reconnected durable lease state to none.");
+                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, reconnectedOpen.LeaseState, "Expected the competing read open to take write caching from the detached durable lease, which keeps handle caching ([MS-SMB2] 3.3.4.7).");
 
                                 byte[] actualBytes = await durableClient.ReadAsync(reconnectedOpen, 32, 0, cancellationToken: token).ConfigureAwait(false);
                                 TestAssertions.Equal("durable-lease-client-data", System.Text.Encoding.UTF8.GetString(actualBytes), "Expected the downgraded durable lease reconnect path to preserve file access.");
@@ -4411,35 +4411,41 @@
 
                                 await durableClient.SimulateTransportDisconnectAsync().ConfigureAwait(false);
 
+                                // A competing data open would break the detached open's batch oplock, and a durable open
+                                // without a connection is closed on an oplock break ([MS-SMB2] 3.3.4.6). The owner
+                                // therefore reconnects first; its locks come back with the open.
+                                await durableClient.ConnectAndAuthenticateAsync(CreateCredential(), token).ConfigureAwait(false);
+                                OpenCifsClientTreeHandle reconnectedTree = await durableClient.TreeConnectAsync("public", token).ConfigureAwait(false);
+                                OpenCifsClientOpenHandle reconnectedOpen = await durableClient.ReconnectDurableOpenAsync(reconnectedTree, durableOpen, token).ConfigureAwait(false);
+                                TestAssertions.True(reconnectedOpen.UsesDurableHandleV2, "Expected the default SMB 3.0.2 lock-carryover durable reconnect to remain on durable-handle v2.");
+
                                 await competingClient.ConnectAndAuthenticateAsync(CreateCredential(), token).ConfigureAwait(false);
                                 OpenCifsClientTreeHandle competingTree = await competingClient.TreeConnectAsync("public", token).ConfigureAwait(false);
-                                OpenCifsClientOpenHandle competingOpen = await competingClient.OpenAsync(
+                                Task<OpenCifsClientOpenHandle> competingOpenTask = competingClient.OpenAsync(
                                     competingTree,
                                     "shared.txt",
                                     desiredAccess: 0xC0010000U,
                                     shareAccess: 0x00000007U,
                                     createDisposition: Smb2CreateDisposition.Open,
-                                    cancellationToken: token).ConfigureAwait(false);
+                                    cancellationToken: token);
+                                OpenCifsClientOplockBreakNotification batchBreak = await durableClient.WaitForOplockBreakAsync(token).ConfigureAwait(false);
+                                TestAssertions.Equal(Smb2OplockLevel.LevelII, batchBreak.NewOplockLevel, "Expected the competing open to break the reconnected batch oplock to level II.");
+                                OpenCifsClientOpenHandle competingOpen = await competingOpenTask.ConfigureAwait(false);
 
-                                OpenCifsStatusException detachedReadException;
+                                OpenCifsStatusException lockedReadException;
 
                                 try
                                 {
                                     await competingClient.ReadAsync(competingOpen, 4, 0, cancellationToken: token).ConfigureAwait(false);
-                                    throw new InvalidOperationException("Expected detached durable locks to block overlapping reads.");
+                                    throw new InvalidOperationException("Expected the lock kept across the reconnect to block overlapping reads.");
                                 }
                                 catch (OpenCifsStatusException exception)
                                 {
-                                    detachedReadException = exception;
+                                    lockedReadException = exception;
                                 }
 
-                                TestAssertions.Equal(Smb2Command.Read, detachedReadException.Command, "Expected detached durable lock conflicts to surface on the read command.");
-                                TestAssertions.Equal(NtStatus.FileLockConflict, detachedReadException.Status, "Expected detached durable locks to block overlapping reads with STATUS_FILE_LOCK_CONFLICT.");
-
-                                await durableClient.ConnectAndAuthenticateAsync(CreateCredential(), token).ConfigureAwait(false);
-                                OpenCifsClientTreeHandle reconnectedTree = await durableClient.TreeConnectAsync("public", token).ConfigureAwait(false);
-                                OpenCifsClientOpenHandle reconnectedOpen = await durableClient.ReconnectDurableOpenAsync(reconnectedTree, durableOpen, token).ConfigureAwait(false);
-                                TestAssertions.True(reconnectedOpen.UsesDurableHandleV2, "Expected the default SMB 3.0.2 lock-carryover durable reconnect to remain on durable-handle v2.");
+                                TestAssertions.Equal(Smb2Command.Read, lockedReadException.Command, "Expected durable lock conflicts to surface on the read command.");
+                                TestAssertions.Equal(NtStatus.FileLockConflict, lockedReadException.Status, "Expected the lock kept across the reconnect to block overlapping reads with STATUS_FILE_LOCK_CONFLICT.");
 
                                 OpenCifsStatusException reconnectedLockException;
 
@@ -4453,7 +4459,7 @@
                                             {
                                                 Offset = 0,
                                                 Length = 4,
-                                                Flags = Smb2LockFlags.ExclusiveLock
+                                                Flags = Smb2LockFlags.ExclusiveLock | Smb2LockFlags.FailImmediately
                                             }
                                         },
                                         token).ConfigureAwait(false);
@@ -4463,6 +4469,10 @@
                                 {
                                     reconnectedLockException = exception;
                                 }
+
+                                // The lock request broke the level II oplock to none, which needs no acknowledgment.
+                                OpenCifsClientOplockBreakNotification levelTwoBreak = await durableClient.WaitForOplockBreakAsync(token).ConfigureAwait(false);
+                                TestAssertions.Equal(Smb2OplockLevel.None, levelTwoBreak.NewOplockLevel, "Expected the competing lock to break the level II oplock to none ([MS-FSA] 2.1.5.8).");
 
                                 TestAssertions.Equal(Smb2Command.Lock, reconnectedLockException.Command, "Expected the competing lock attempt to fail on the lock command.");
                                 TestAssertions.Equal(NtStatus.LockNotGranted, reconnectedLockException.Status, "Expected the competing lock attempt to be rejected while the durable reconnect owner still holds the range.");
@@ -4618,9 +4628,9 @@
                                 TestAssertions.Equal("public", breakNotification.ShareName, "Expected the oplock-break notification to retain the share name.");
                                 TestAssertions.Equal("shared.txt", breakNotification.Path, "Expected the oplock-break notification to retain the normalized path.");
                                 TestAssertions.Equal(Smb2OplockLevel.Exclusive, breakNotification.PreviousOplockLevel, "Expected the oplock-break notification to report the previous exclusive oplock.");
-                                TestAssertions.Equal(Smb2OplockLevel.None, breakNotification.NewOplockLevel, "Expected the oplock-break notification to lower the oplock to none.");
+                                TestAssertions.Equal(Smb2OplockLevel.LevelII, breakNotification.NewOplockLevel, "Expected an exclusive oplock to break to level II for a read open ([MS-FSA] 2.1.5.18.2).");
                                 TestAssertions.True(breakNotification.WasAcknowledged, "Expected exclusive oplock-break notifications to be acknowledged over direct TCP.");
-                                TestAssertions.Equal(Smb2OplockLevel.None, watcherOpen.OplockLevel, "Expected the direct-TCP client open handle to adopt the lowered oplock level.");
+                                TestAssertions.Equal(Smb2OplockLevel.LevelII, watcherOpen.OplockLevel, "Expected the direct-TCP client open handle to adopt the lowered oplock level.");
                                 TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second direct-TCP open not to receive an oplock grant.");
 
                                 await actorClient.CloseAsync(actorOpen, cancellationToken: token).ConfigureAwait(false);

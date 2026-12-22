@@ -30,9 +30,10 @@ namespace OpenCIFS.Server
     /// <see cref="OperationCanceledException" />.
     /// </para>
     /// <para>
-    /// Thread safety: one instance serves every connection of a server, so implementations must be safe for concurrent
-    /// calls on different handles. The server currently serializes all requests, but it is designed to stop doing so;
-    /// it never issues two calls on the same handle at the same time.
+    /// Thread safety: one instance serves every connection of a server, and the server processes requests of different
+    /// sessions and connections concurrently, so implementations must be safe for concurrent calls on different handles
+    /// and for concurrent namespace calls (<see cref="CreateAsync" />, <see cref="LookupAsync" />, renames, deletes).
+    /// The server never issues two calls on the same handle at the same time.
     /// </para>
     /// </remarks>
     public interface IOpenCifsFileSystem

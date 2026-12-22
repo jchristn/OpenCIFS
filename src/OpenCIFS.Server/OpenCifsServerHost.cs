@@ -19,6 +19,15 @@ namespace OpenCIFS.Server
     /// <summary>
     /// In-memory server host for SMB 2.0.2 through SMB 3.1.1 negotiate, session, tree, and file-I/O processing.
     /// </summary>
+    /// <remarks>
+    /// One host serves one connection. Thread safety: requests of different sessions, trees, and opens may be
+    /// processed concurrently; requests on one open run one at a time through the open's gate, and NEGOTIATE and
+    /// SESSION_SETUP of a connection must not overlap (<see cref="OpenCifsDirectTcpServer" /> runs them one at a time).
+    /// Message identifiers, the credit window, and pending requests are guarded by a connection lock
+    /// ([MS-SMB2] 3.3.1.1, 3.3.5.2.3). State shared with the other connections of the instance (sessions for
+    /// reconnects, leases, durable opens) lives in <see cref="OpenCifsServerSharedState" />; share modes, byte-range
+    /// locks, oplocks, and leases live in its <see cref="IOpenCifsSharedStateStore" />.
+    /// </remarks>
     public sealed partial class OpenCifsServerHost
     {
         private const int Smb2HeaderSignatureOffset = 48;
@@ -53,20 +62,21 @@ namespace OpenCIFS.Server
 
         private readonly OpenCifsServerStaticCredentialResolver _RegisteredAccounts = new OpenCifsServerStaticCredentialResolver();
         private readonly List<string> _RegisteredAccountDomains = new List<string>();
-        private bool _CurrentRequestSigned;
-        private bool _CurrentRequestEncrypted;
-        private readonly Dictionary<string, OpenCifsServerCredentialLookup> _PrefetchedCredentials = new Dictionary<string, OpenCifsServerCredentialLookup>(StringComparer.Ordinal);
+        private readonly AsyncLocal<RequestContext?> _RequestContext = new AsyncLocal<RequestContext?>();
+        private readonly object _ConnectionSync = new object();
+        private readonly Dictionary<ulong, InFlightRequest> _InFlightRequests = new Dictionary<ulong, InFlightRequest>();
+        private readonly SemaphoreSlim _SetupGate = new SemaphoreSlim(1, 1);
         private readonly HashSet<ulong> _AvailableMessageIds = new HashSet<ulong>();
         private readonly CreditState _Credits = new CreditState();
         private readonly Dictionary<ulong, RequestState> _PendingRequests = new Dictionary<ulong, RequestState>();
-        private readonly Dictionary<ulong, PendingChangeNotifySubscription> _PendingChangeNotifySubscriptions = new Dictionary<ulong, PendingChangeNotifySubscription>();
+        private readonly ConcurrentDictionary<ulong, PendingChangeNotifySubscription> _PendingChangeNotifySubscriptions = new ConcurrentDictionary<ulong, PendingChangeNotifySubscription>();
         private readonly ConcurrentQueue<OpenCifsServerAsyncResponse> _ReadyAsyncResponses = new ConcurrentQueue<OpenCifsServerAsyncResponse>();
         private readonly Dictionary<string, RegisteredShareRecord> _RegisteredShares = new Dictionary<string, RegisteredShareRecord>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, OpenCifsServerNamedPipeEndpoint> _NamedPipeEndpoints = new Dictionary<string, OpenCifsServerNamedPipeEndpoint>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<OpenCifsServerDfsReferral>> _DfsReferralsByShare = new Dictionary<string, List<OpenCifsServerDfsReferral>>(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<ulong, ServerSessionRecord> _Sessions = new Dictionary<ulong, ServerSessionRecord>();
-        private readonly Dictionary<ulong, byte[]> _RetainedResponseSigningKeys = new Dictionary<ulong, byte[]>();
-        private readonly Dictionary<ulong, byte[]> _RetainedResponseEncryptionKeys = new Dictionary<ulong, byte[]>();
+        private readonly ConcurrentDictionary<ulong, ServerSessionRecord> _Sessions = new ConcurrentDictionary<ulong, ServerSessionRecord>();
+        private readonly ConcurrentDictionary<ulong, byte[]> _RetainedResponseSigningKeys = new ConcurrentDictionary<ulong, byte[]>();
+        private readonly ConcurrentDictionary<ulong, byte[]> _RetainedResponseEncryptionKeys = new ConcurrentDictionary<ulong, byte[]>();
         private readonly OpenCifsServerSharedState _SharedState;
         private readonly SemaphoreSlim _AsyncResponseSignal = new SemaphoreSlim(0);
         private readonly ulong _ServerStartTime;
@@ -83,13 +93,12 @@ namespace OpenCIFS.Server
         private SmbCipherAlgorithmId? _Smb311Cipher;
         private SigningAlgorithmId _NegotiatedSigningAlgorithm = SigningAlgorithmId.HmacSha256;
         private string? _ReceivedClientNetname;
-        private byte[]? _CurrentSessionSetupRequestMessage;
         private bool _Smb2NegotiateCompleted;
         private ulong _NextMessageIdToGrant = 1;
-        private ulong _NextSessionId = 1;
-        private uint _NextTreeId = 1;
+        private long _NextSessionId;
+        private int _NextTreeId;
         private ulong _NextAsyncId = 1;
-        private ulong _NextChangeNotifySequenceId = 1;
+        private long _NextChangeNotifySequenceId;
 
         /// <summary>
         /// Initialize a server host.
@@ -132,7 +141,7 @@ namespace OpenCIFS.Server
 
         internal Guid HostId => _HostId;
 
-        // Telemetry gauge sources. Callers must hold DispatchGate, except for the concurrent async-response queue.
+        // Telemetry gauge sources; read from concurrent collections, so the values are snapshots.
         internal long TelemetrySessionCount
         {
             get
@@ -217,8 +226,10 @@ namespace OpenCIFS.Server
             _RegisteredAccountDomains.Add(account.UserDomain);
         }
 
-        internal IReadOnlyList<OpenCifsServerCredentialRequest>? CollectSessionSetupCredentialRequests(ReadOnlyMemory<byte> requestPayload)
+        internal IReadOnlyList<OpenCifsServerCredentialRequest>? CollectSessionSetupCredentialRequests(Smb2CompoundPacket packet)
         {
+            ArgumentNullException.ThrowIfNull(packet);
+
             if (Options.CredentialResolver == null)
             {
                 return null;
@@ -228,15 +239,6 @@ namespace OpenCIFS.Server
 
             try
             {
-                byte[] plainPayload = UnwrapRequestPacket(requestPayload, out bool _);
-
-                if (plainPayload.Length < 4 || plainPayload[0] != 0xFE)
-                {
-                    return null;
-                }
-
-                Smb2CompoundPacket packet = Smb2CompoundPacket.ReadFrom(plainPayload);
-
                 for (int index = 0; index < packet.Entries.Count; index++)
                 {
                     Smb2CompoundPacketEntry entry = packet.Entries[index];
@@ -276,6 +278,17 @@ namespace OpenCIFS.Server
             return requests;
         }
 
+        /// <summary>
+        /// Gate that runs NEGOTIATE and SESSION_SETUP of this connection one at a time.
+        /// </summary>
+        internal SemaphoreSlim SetupGate
+        {
+            get
+            {
+                return _SetupGate;
+            }
+        }
+
         internal async Task PrefetchSessionSetupCredentialsAsync(IReadOnlyList<OpenCifsServerCredentialRequest> requests, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(requests);
@@ -309,15 +322,30 @@ namespace OpenCIFS.Server
                 }
             }
 
-            // The direct-TCP server prefetches outside its dispatch gate, so the table has its own lock.
-            lock (_PrefetchedCredentials)
+            // The lookups belong to the packet being dispatched (BeginPacket), never to the connection.
+            RequestContext context = CurrentRequest;
+
+            lock (context.PrefetchedCredentials)
             {
                 for (int index = 0; index < requests.Count; index++)
                 {
                     OpenCifsServerCredentialRequest request = requests[index];
-                    _PrefetchedCredentials[GetCredentialLookupKey(request.UserName, request.UserDomain, request.Workstation)] = lookups[index];
+                    context.PrefetchedCredentials[GetCredentialLookupKey(request.UserName, request.UserDomain, request.Workstation)] = lookups[index];
                 }
             }
+        }
+
+        /// <summary>
+        /// Start the per-packet context of the current asynchronous flow. The direct-TCP server calls it once per
+        /// packet, before credential prefetch and dispatch, so concurrent packets never share signing, encryption, or
+        /// credential state.
+        /// </summary>
+        internal void BeginPacket(bool allowAsync)
+        {
+            _RequestContext.Value = new RequestContext
+            {
+                AllowAsync = allowAsync
+            };
         }
 
         internal void ResetNegotiateCompletedForSmb1Bridge()
@@ -329,9 +357,32 @@ namespace OpenCIFS.Server
 
         internal void ClearPrefetchedCredentials()
         {
-            lock (_PrefetchedCredentials)
+            RequestContext? context = _RequestContext.Value;
+
+            if (context == null)
             {
-                _PrefetchedCredentials.Clear();
+                return;
+            }
+
+            lock (context.PrefetchedCredentials)
+            {
+                context.PrefetchedCredentials.Clear();
+            }
+        }
+
+        private RequestContext CurrentRequest
+        {
+            get
+            {
+                RequestContext? context = _RequestContext.Value;
+
+                if (context == null)
+                {
+                    context = new RequestContext();
+                    _RequestContext.Value = context;
+                }
+
+                return context;
             }
         }
 
@@ -489,18 +540,6 @@ namespace OpenCIFS.Server
             }
         }
 
-        /// <summary>
-        /// Server-wide dispatch gate. The direct-TCP listener holds it while one request runs, so requests from every
-        /// connection of a server execute one at a time, as they did under the former monitor lock.
-        /// </summary>
-        internal SemaphoreSlim DispatchGate
-        {
-            get
-            {
-                return _SharedState.DispatchGate;
-            }
-        }
-
         internal void UnregisterFromSharedState()
         {
             _SharedState.UnregisterHost(this);
@@ -565,6 +604,14 @@ namespace OpenCIFS.Server
         /// <param name="allowedRequestFlags">Additional request flags allowed for the current validation path.</param>
         public void ValidateAndAcceptRequestHeader(Smb2Header requestHeader, Smb2Command expectedCommand, ulong expectedSessionId = 0, uint expectedTreeId = 0, Smb2HeaderFlags allowedRequestFlags = Smb2HeaderFlags.None)
         {
+            lock (_ConnectionSync)
+            {
+                ValidateAndAcceptRequestHeaderCore(requestHeader, expectedCommand, expectedSessionId, expectedTreeId, allowedRequestFlags);
+            }
+        }
+
+        private void ValidateAndAcceptRequestHeaderCore(Smb2Header requestHeader, Smb2Command expectedCommand, ulong expectedSessionId = 0, uint expectedTreeId = 0, Smb2HeaderFlags allowedRequestFlags = Smb2HeaderFlags.None)
+        {
             if (requestHeader == null)
             {
                 throw new ArgumentNullException(nameof(requestHeader), "RequestHeader cannot be null.");
@@ -614,6 +661,14 @@ namespace OpenCIFS.Server
         /// <returns>Response header.</returns>
         public Smb2Header CreateResponseHeader(Smb2Header requestHeader, NtStatus status, ulong sessionId = 0, uint treeId = 0, Smb2HeaderFlags additionalFlags = Smb2HeaderFlags.None)
         {
+            lock (_ConnectionSync)
+            {
+                return CreateResponseHeaderCore(requestHeader, status, sessionId, treeId, additionalFlags);
+            }
+        }
+
+        private Smb2Header CreateResponseHeaderCore(Smb2Header requestHeader, NtStatus status, ulong sessionId = 0, uint treeId = 0, Smb2HeaderFlags additionalFlags = Smb2HeaderFlags.None)
+        {
             if (requestHeader == null)
             {
                 throw new ArgumentNullException(nameof(requestHeader), "RequestHeader cannot be null.");
@@ -632,7 +687,7 @@ namespace OpenCIFS.Server
                 requestState.Complete();
                 requestState.Dispose();
                 _PendingRequests.Remove(requestHeader.MessageId);
-                _PendingChangeNotifySubscriptions.Remove(requestHeader.MessageId);
+                _PendingChangeNotifySubscriptions.TryRemove(requestHeader.MessageId, out _);
 
                 Smb2Header asyncResponseHeader = new Smb2Header
                 {
@@ -696,11 +751,11 @@ namespace OpenCIFS.Server
                 encryptionKey != null)
             {
                 byte[] encryptedPacket = Smb3MessageTransform.EncryptPacket(packetBytes, encryptedSessionId, encryptionKey, _NegotiatedCipher);
-                _RetainedResponseSigningKeys.Remove(encryptedSessionId);
+                _RetainedResponseSigningKeys.TryRemove(encryptedSessionId, out _);
 
                 if (retainedEncryptionKey)
                 {
-                    _RetainedResponseEncryptionKeys.Remove(encryptedSessionId);
+                    _RetainedResponseEncryptionKeys.TryRemove(encryptedSessionId, out _);
                 }
 
                 return encryptedPacket;
@@ -742,7 +797,7 @@ namespace OpenCIFS.Server
             {
                 foreach (ulong sessionId in consumedRetainedSigningKeys)
                 {
-                    _RetainedResponseSigningKeys.Remove(sessionId);
+                    _RetainedResponseSigningKeys.TryRemove(sessionId, out _);
                 }
             }
 
@@ -764,7 +819,7 @@ namespace OpenCIFS.Server
 
             IMessageSigner signer = CreateNegotiatedMessageSigner();
             int offset = 0;
-            _CurrentRequestEncrypted = wasEncrypted;
+            CurrentRequest.Encrypted = wasEncrypted;
 
             for (int index = 0; index < requestPacket.Entries.Count; index++)
             {
@@ -852,10 +907,26 @@ namespace OpenCIFS.Server
         /// <returns>Cancellation result. SMB2 cancel requests do not receive direct responses; any returned header or payload targets the cancelled request.</returns>
         public OpenCifsServerCancelResult HandleCancel(Smb2Header requestHeader, Smb2CancelRequest request)
         {
+            lock (_ConnectionSync)
+            {
+                return HandleCancelCore(requestHeader, request);
+            }
+        }
+
+        private OpenCifsServerCancelResult HandleCancelCore(Smb2Header requestHeader, Smb2CancelRequest request)
+        {
             ValidateCancelRequestHeader(requestHeader, GetAllowedPriorityFlags());
             Smb2CancelRequestValidator.Validate(request);
 
             OpenCifsServerCancelResult result = new OpenCifsServerCancelResult();
+
+            // [MS-SMB2] 3.3.5.16: a request that is still being processed is not answered by the CANCEL itself. A
+            // cancelable wait (a blocking byte-range lock) ends and the request completes with STATUS_CANCELLED; any
+            // other request finishes normally.
+            if (TryCancelInFlightRequest(requestHeader))
+            {
+                return result;
+            }
 
             if ((requestHeader.Flags & Smb2HeaderFlags.AsyncCommand) != 0)
             {
@@ -875,7 +946,7 @@ namespace OpenCIFS.Server
                 }
 
                 asyncRequestState.Cancel();
-                _PendingChangeNotifySubscriptions.Remove(asyncTargetHeader.MessageId);
+                _PendingChangeNotifySubscriptions.TryRemove(asyncTargetHeader.MessageId, out _);
                 Smb2ErrorResponse cancelledErrorResponse = new Smb2ErrorResponse();
                 Smb2ErrorResponseValidator.Validate(cancelledErrorResponse);
                 result.TargetResponseHeader = CreateResponseHeader(asyncTargetHeader, NtStatus.Cancelled, sessionId: asyncTargetHeader.SessionId, treeId: asyncTargetHeader.TreeId);
@@ -908,6 +979,156 @@ namespace OpenCIFS.Server
             result.TargetResponsePayload = payload;
             result.WasCancelled = true;
             return result;
+        }
+
+        /// <summary>
+        /// Record that the requests with these message identifiers were received and are about to be processed, so a
+        /// CANCEL that arrives while they run is routed to them ([MS-SMB2] 3.3.5.16). The direct-TCP server calls it in
+        /// arrival order, before the requests are dispatched concurrently.
+        /// </summary>
+        internal void BeginInFlight(IReadOnlyList<ulong> messageIds)
+        {
+            lock (_ConnectionSync)
+            {
+                for (int index = 0; index < messageIds.Count; index++)
+                {
+                    _InFlightRequests[messageIds[index]] = new InFlightRequest();
+                }
+            }
+        }
+
+        internal void EndInFlight(IReadOnlyList<ulong> messageIds)
+        {
+            lock (_ConnectionSync)
+            {
+                for (int index = 0; index < messageIds.Count; index++)
+                {
+                    if (_InFlightRequests.Remove(messageIds[index], out InFlightRequest? inFlight))
+                    {
+                        inFlight.CancelSource?.Dispose();
+                    }
+                }
+            }
+        }
+
+        private bool TryCancelInFlightRequest(Smb2Header cancelHeader)
+        {
+            ulong targetMessageId = cancelHeader.MessageId;
+
+            if ((cancelHeader.Flags & Smb2HeaderFlags.AsyncCommand) != 0)
+            {
+                if (!TryGetPendingRequestByAsyncId(cancelHeader.AsyncId, out RequestState? asyncRequestState) ||
+                    asyncRequestState == null ||
+                    asyncRequestState.Header == null)
+                {
+                    return false;
+                }
+
+                targetMessageId = asyncRequestState.Header.MessageId;
+            }
+
+            if (!_InFlightRequests.TryGetValue(targetMessageId, out InFlightRequest? inFlight))
+            {
+                return false;
+            }
+
+            if (_PendingRequests.TryGetValue(targetMessageId, out RequestState? targetState) &&
+                targetState.Header != null &&
+                targetState.Header.SessionId != cancelHeader.SessionId)
+            {
+                return true;
+            }
+
+            inFlight.CancelRequested = true;
+            CancellationTokenSource? cancelSource = inFlight.CancelSource;
+
+            if (cancelSource != null)
+            {
+                // Cancellation callbacks run outside the connection lock.
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        cancelSource.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                });
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Token that SMB2 CANCEL of the request being dispatched in this flow cancels; none outside the direct-TCP
+        /// path or for compounded requests.
+        /// </summary>
+        private CancellationToken GetCurrentRequestCancellation()
+        {
+            Smb2Header? header = _RequestContext.Value?.AsyncCandidateHeader;
+
+            if (header == null)
+            {
+                return CancellationToken.None;
+            }
+
+            lock (_ConnectionSync)
+            {
+                if (!_InFlightRequests.TryGetValue(header.MessageId, out InFlightRequest? inFlight))
+                {
+                    return CancellationToken.None;
+                }
+
+                inFlight.CancelSource ??= new CancellationTokenSource();
+
+                if (inFlight.CancelRequested)
+                {
+                    inFlight.CancelSource.Cancel();
+                }
+
+                return inFlight.CancelSource.Token;
+            }
+        }
+
+        /// <summary>
+        /// Send the interim STATUS_PENDING response for the request being dispatched in this flow, once, when it is
+        /// about to wait ([MS-SMB2] 3.3.4.2). Only a single, uncompounded request on the direct-TCP path goes
+        /// asynchronous; any other request waits without one.
+        /// </summary>
+        private void GoAsync()
+        {
+            RequestContext? context = _RequestContext.Value;
+
+            if (context == null || !context.AllowAsync || context.AsyncCandidateHeader == null || context.InterimHeader != null)
+            {
+                return;
+            }
+
+            Smb2Header interimHeader = CreateInterimAsyncResponseHeader(context.AsyncCandidateHeader);
+            context.InterimHeader = interimHeader;
+            Smb2ErrorResponse interimErrorResponse = new Smb2ErrorResponse();
+            Smb2ErrorResponseValidator.Validate(interimErrorResponse);
+            EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
+            {
+                Header = interimHeader,
+                Payload = interimErrorResponse.ToByteArray()
+            }, OpenCifsServerTelemetry.AsyncKindInterim);
+        }
+
+        private bool TryGetPendingRequestHeader(ulong messageId, out Smb2Header? header)
+        {
+            lock (_ConnectionSync)
+            {
+                if (_PendingRequests.TryGetValue(messageId, out RequestState? requestState) && requestState.Header != null)
+                {
+                    header = requestState.Header;
+                    return true;
+                }
+            }
+
+            header = null;
+            return false;
         }
 
         /// <summary>
@@ -954,7 +1175,7 @@ namespace OpenCIFS.Server
             Smb2Header interimHeader = CreateInterimAsyncResponseHeader(requestHeader);
             _PendingChangeNotifySubscriptions[requestHeader.MessageId] = new PendingChangeNotifySubscription
             {
-                SequenceId = _NextChangeNotifySequenceId++,
+                SequenceId = (ulong)Interlocked.Increment(ref _NextChangeNotifySequenceId),
                 MessageId = requestHeader.MessageId,
                 SessionId = requestHeader.SessionId,
                 TreeId = requestHeader.TreeId,
@@ -977,8 +1198,9 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 request packet, single or compounded ([MS-SMB2] 3.3.5.2.7). Not thread-safe: callers serialize
-        /// requests, as the direct-TCP listener does with its server-wide dispatch gate.
+        /// Handle an SMB2 request packet, single or compounded ([MS-SMB2] 3.3.5.2.7). The requests of one packet run in
+        /// order; packets may be handled concurrently, except that NEGOTIATE and SESSION_SETUP packets of a connection
+        /// must not overlap other packets that change the same session.
         /// </summary>
         /// <param name="requestPacket">Request packet.</param>
         /// <param name="cancellationToken">Cancellation token passed to share file systems.</param>
@@ -998,8 +1220,13 @@ namespace OpenCIFS.Server
             finally
             {
                 // The signed and encrypted state describes one packet; ValidateRequestPacket sets it for the next.
-                _CurrentRequestSigned = false;
-                _CurrentRequestEncrypted = false;
+                RequestContext? context = _RequestContext.Value;
+
+                if (context != null)
+                {
+                    context.Signed = false;
+                    context.Encrypted = false;
+                }
             }
         }
 
@@ -1041,6 +1268,10 @@ namespace OpenCIFS.Server
 
             List<Smb2CompoundPacketEntry> responseEntries = new List<Smb2CompoundPacketEntry>(requestPacket.Entries.Count);
             ulong compoundedSessionId = 0;
+
+            // [MS-SMB2] 3.3.4.2: only a request that is alone in its packet goes asynchronous; compounded requests that
+            // wait do so without an interim response.
+            CurrentRequest.AsyncCandidateHeader = requestPacket.Entries.Count == 1 ? requestPacket.Entries[0].Header : null;
 
             for (int index = 0; index < requestPacket.Entries.Count; index++)
             {
@@ -1443,15 +1674,17 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 oplock-break acknowledgment request.
+        /// Handle an SMB2 oplock-break acknowledgment ([MS-SMB2] 3.3.5.22.1). An acknowledgment with a level the held
+        /// oplock cannot break to ends the break with level none and fails with STATUS_INVALID_OPLOCK_PROTOCOL.
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
         /// <param name="treeId">Tree identifier from the SMB2 header.</param>
         /// <param name="request">Oplock-break acknowledgment body.</param>
-        /// <returns>Oplock-break result.</returns>
+        /// <returns>Oplock-break result: STATUS_INVALID_DEVICE_STATE when no break is in progress, STATUS_INVALID_PARAMETER for the lease level, STATUS_INVALID_OPLOCK_PROTOCOL for a level the held oplock cannot break to.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
         public OpenCifsServerOperationResult<Smb2OplockBreakResponse> HandleOplockBreakAcknowledgment(ulong sessionId, uint treeId, Smb2OplockBreakAcknowledgment request)
         {
-            Smb2OplockBreakAcknowledgmentValidator.Validate(request);
+            ArgumentNullException.ThrowIfNull(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -1463,23 +1696,60 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.FileClosed, new Smb2OplockBreakResponse());
             }
 
-            if (!openRecord.IsOplockBreakInProgress)
+            NtStatus status;
+            Smb2OplockLevel resultingLevel;
+            TaskCompletionSource<bool>? completion;
+
+            lock (openRecord.CachingSync)
             {
-                return CreateOperationResult(NtStatus.InvalidDeviceState, new Smb2OplockBreakResponse());
+                completion = openRecord.OplockBreakCompletion;
+
+                if (!openRecord.IsOplockBreakInProgress || completion == null)
+                {
+                    // [MS-SMB2] 3.3.5.22.1: no break is in progress.
+                    return CreateOperationResult(NtStatus.InvalidDeviceState, new Smb2OplockBreakResponse());
+                }
+
+                Smb2OplockLevel held = openRecord.GrantedOplockLevel;
+                Smb2OplockLevel acknowledged = request.OplockLevel;
+
+                if (acknowledged == Smb2OplockLevel.Lease)
+                {
+                    status = NtStatus.InvalidParameter;
+                    resultingLevel = Smb2OplockLevel.None;
+                }
+                else if ((held == Smb2OplockLevel.Exclusive && acknowledged != Smb2OplockLevel.LevelII && acknowledged != Smb2OplockLevel.None) ||
+                         (held == Smb2OplockLevel.Batch && acknowledged != Smb2OplockLevel.LevelII && acknowledged != Smb2OplockLevel.None && acknowledged != Smb2OplockLevel.Exclusive) ||
+                         (held == Smb2OplockLevel.LevelII && acknowledged != Smb2OplockLevel.None))
+                {
+                    status = NtStatus.InvalidOplockProtocol;
+                    resultingLevel = Smb2OplockLevel.None;
+                }
+                else
+                {
+                    // An exclusive acknowledgment of a batch break completes the break with level none.
+                    status = NtStatus.Success;
+                    resultingLevel = acknowledged == Smb2OplockLevel.Exclusive ? Smb2OplockLevel.None : acknowledged;
+                }
+
+                openRecord.GrantedOplockLevel = resultingLevel;
+                openRecord.PendingOplockBreakLevel = resultingLevel;
+                openRecord.IsOplockBreakInProgress = false;
+                openRecord.OplockBreakCompletion = null;
+                openRecord.State.SetOplockLevel(resultingLevel);
             }
 
-            if (request.OplockLevel != openRecord.PendingOplockBreakLevel)
-            {
-                return CreateOperationResult(NtStatus.InvalidOplockProtocol, new Smb2OplockBreakResponse());
-            }
+            // The waiting break (HandleOplockBreakAsync) writes the new level into the shared-state store.
+            completion.TrySetResult(true);
 
-            openRecord.GrantedOplockLevel = request.OplockLevel;
-            openRecord.PendingOplockBreakLevel = request.OplockLevel;
-            openRecord.IsOplockBreakInProgress = false;
+            if (status != NtStatus.Success)
+            {
+                return CreateOperationResult(status, new Smb2OplockBreakResponse());
+            }
 
             Smb2OplockBreakResponse response = new Smb2OplockBreakResponse
             {
-                OplockLevel = openRecord.GrantedOplockLevel,
+                OplockLevel = resultingLevel,
                 PersistentFileId = openRecord.State.PersistentFileId,
                 VolatileFileId = openRecord.State.VolatileFileId
             };
@@ -1488,64 +1758,79 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Handle an SMB2 lease-break acknowledgment request.
+        /// Handle an SMB2 lease-break acknowledgment ([MS-SMB2] 3.3.5.22.2).
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
         /// <param name="treeId">Tree identifier from the SMB2 header.</param>
         /// <param name="request">Lease-break acknowledgment body.</param>
-        /// <returns>Lease-break result.</returns>
+        /// <returns>Lease-break result: STATUS_OBJECT_NAME_NOT_FOUND for an unknown lease, STATUS_UNSUCCESSFUL when no break is in progress, STATUS_REQUEST_NOT_ACCEPTED when the state is not a subset of the state the lease breaks to.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
         public OpenCifsServerOperationResult<Smb2LeaseBreakResponse> HandleLeaseBreakAcknowledgment(ulong sessionId, uint treeId, Smb2LeaseBreakAcknowledgment request)
         {
-            Smb2LeaseBreakAcknowledgmentValidator.Validate(request);
+            ArgumentNullException.ThrowIfNull(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2LeaseBreakResponse());
             }
 
-            if (!TryGetOpenByLeaseKey(sessionRecord, treeId, request.LeaseKey, out ServerOpenRecord? openRecord) ||
-                openRecord == null ||
-                openRecord.LeaseRecord == null)
+            if (request.LeaseKey == null || request.LeaseKey.Length != 16 ||
+                !_SharedState.TryGetLeaseRecord(_NegotiatedClientGuid, request.LeaseKey, out OpenCifsServerLeaseRecord? leaseRecord) ||
+                leaseRecord == null)
             {
-                return CreateOperationResult(NtStatus.FileClosed, new Smb2LeaseBreakResponse());
+                return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2LeaseBreakResponse());
             }
 
-            OpenCifsServerLeaseRecord leaseRecord = openRecord.LeaseRecord;
+            Smb2LeaseState acknowledged = NormalizeLeaseState(request.LeaseState);
+            TaskCompletionSource<bool>? completion;
 
-            if (!leaseRecord.IsBreaking)
+            lock (leaseRecord)
             {
-                return CreateOperationResult(NtStatus.InvalidDeviceState, new Smb2LeaseBreakResponse());
+                if (!leaseRecord.IsBreaking)
+                {
+                    return CreateOperationResult(NtStatus.Unsuccessful, new Smb2LeaseBreakResponse());
+                }
+
+                if ((acknowledged & ~leaseRecord.PendingBreakLeaseState) != 0)
+                {
+                    return CreateOperationResult(NtStatus.RequestNotAccepted, new Smb2LeaseBreakResponse());
+                }
+
+                leaseRecord.LeaseState = acknowledged;
+                leaseRecord.PendingBreakLeaseState = acknowledged;
+                leaseRecord.IsBreaking = false;
+                completion = leaseRecord.BreakCompletion;
+                leaseRecord.BreakCompletion = null;
             }
 
-            if (NormalizeLeaseState(request.LeaseState) != leaseRecord.PendingBreakLeaseState)
-            {
-                return CreateOperationResult(NtStatus.InvalidOplockProtocol, new Smb2LeaseBreakResponse());
-            }
-
-            leaseRecord.LeaseState = NormalizeLeaseState(request.LeaseState);
-            leaseRecord.PendingBreakLeaseState = leaseRecord.LeaseState;
-            leaseRecord.IsBreaking = false;
             UpdateLeaseStateForTrackedOpens(leaseRecord);
 
+            // The waiting break (HandleLeaseBreakAsync) writes the new state into the shared-state store.
+            completion?.TrySetResult(true);
             Smb2LeaseBreakResponse response = new Smb2LeaseBreakResponse
             {
                 LeaseKey = leaseRecord.LeaseKey,
-                LeaseState = leaseRecord.LeaseState
+                LeaseState = acknowledged
             };
             Smb2LeaseBreakResponseValidator.Validate(response);
             return CreateOperationResult(NtStatus.Success, response);
         }
 
         /// <summary>
-        /// Handle an SMB2 lock request.
+        /// Handle an SMB2 LOCK request ([MS-SMB2] 3.3.5.14). A lock request without SMB2_LOCKFLAG_FAIL_IMMEDIATELY that
+        /// conflicts waits until the conflicting locks go away; on the direct-TCP path the client first receives an
+        /// interim STATUS_PENDING response and may cancel the wait with SMB2 CANCEL.
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
         /// <param name="treeId">Tree identifier from the SMB2 header.</param>
         /// <param name="request">Lock request body.</param>
+        /// <param name="cancellationToken">Cancellation token; canceling it abandons a waiting lock.</param>
         /// <returns>Lock result.</returns>
-        public OpenCifsServerOperationResult<Smb2LockResponse> HandleLock(ulong sessionId, uint treeId, Smb2LockRequest request)
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<OpenCifsServerOperationResult<Smb2LockResponse>> HandleLockAsync(ulong sessionId, uint treeId, Smb2LockRequest request, CancellationToken cancellationToken = default)
         {
-            Smb2LockRequestValidator.Validate(request);
+            ArgumentNullException.ThrowIfNull(request);
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
@@ -1562,12 +1847,31 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.NotSupported, new Smb2LockResponse());
             }
 
-            if (openRecord.IsDirectory)
+            // [MS-FSA] 2.1.5.8: byte-range locks are not permitted on directories.
+            if (openRecord.IsDirectory || openRecord.FileKey == null || request.Locks.Length == 0)
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2LockResponse());
             }
 
-            NtStatus lockStatus = ApplyByteRangeLocks(openRecord, request.Locks);
+            NtStatus lockStatus;
+
+            if ((request.Locks[0].Flags & Smb2LockFlags.Unlock) != 0)
+            {
+                lockStatus = await ApplyUnlocksAsync(openRecord, request.Locks, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // [MS-SMB2] 3.3.5.14.2: more than one element requires SMB2_LOCKFLAG_FAIL_IMMEDIATELY on every element.
+                for (int index = 0; index < request.Locks.Length && request.Locks.Length > 1; index++)
+                {
+                    if ((request.Locks[index].Flags & Smb2LockFlags.FailImmediately) == 0)
+                    {
+                        return CreateOperationResult(NtStatus.InvalidParameter, new Smb2LockResponse());
+                    }
+                }
+
+                lockStatus = await ApplyLocksAsync(openRecord, request.Locks, cancellationToken).ConfigureAwait(false);
+            }
 
             if (lockStatus != NtStatus.Success)
             {
@@ -1634,9 +1938,11 @@ namespace OpenCIFS.Server
 
         private void AppendSessionPreauthRequest(ServerSessionRecord sessionRecord)
         {
-            if (sessionRecord.PreauthHash != null && _CurrentSessionSetupRequestMessage != null && !sessionRecord.State.IsAuthenticated)
+            byte[]? sessionSetupRequestMessage = CurrentRequest.SessionSetupRequestMessage;
+
+            if (sessionRecord.PreauthHash != null && sessionSetupRequestMessage != null && !sessionRecord.State.IsAuthenticated)
             {
-                sessionRecord.PreauthHash.Append(_CurrentSessionSetupRequestMessage);
+                sessionRecord.PreauthHash.Append(sessionSetupRequestMessage);
             }
         }
 
@@ -1663,7 +1969,7 @@ namespace OpenCIFS.Server
         {
             OpenCifsNtlmNegotiateToken negotiateToken = initialToken.LegacyNegotiateToken!;
             SpnegoNegTokenInit initToken = initialToken.SpnegoInitToken!;
-            ulong assignedSessionId = _NextSessionId++;
+            ulong assignedSessionId = (ulong)Interlocked.Increment(ref _NextSessionId);
             byte[] serverChallenge = new byte[8];
             RandomNumberGenerator.Fill(serverChallenge);
 
@@ -1703,7 +2009,7 @@ namespace OpenCIFS.Server
 
         private OpenCifsServerSessionSetupResult BeginStandardSessionSetup(InitialSessionSetupToken initialToken)
         {
-            ulong assignedSessionId = _NextSessionId++;
+            ulong assignedSessionId = (ulong)Interlocked.Increment(ref _NextSessionId);
             byte[] serverChallenge = new byte[8];
             RandomNumberGenerator.Fill(serverChallenge);
             string expectedServerName = Options.ServerName;
@@ -1757,7 +2063,7 @@ namespace OpenCIFS.Server
         {
             WriteDiagnostic(diagnostic);
             CleanupSessionRecord(sessionRecord);
-            _Sessions.Remove(sessionId);
+            _Sessions.TryRemove(sessionId, out _);
             return CreateSessionSetupResult(status, sessionId, new Smb2SessionSetupResponse());
         }
 
@@ -2145,11 +2451,13 @@ namespace OpenCIFS.Server
 
             OpenCifsServerCredentialLookup? prefetched;
 
-            lock (_PrefetchedCredentials)
+            RequestContext context = CurrentRequest;
+
+            lock (context.PrefetchedCredentials)
             {
-                if (_PrefetchedCredentials.TryGetValue(key, out prefetched))
+                if (context.PrefetchedCredentials.TryGetValue(key, out prefetched))
                 {
-                    _PrefetchedCredentials.Remove(key);
+                    context.PrefetchedCredentials.Remove(key);
                 }
             }
 
@@ -2586,7 +2894,7 @@ namespace OpenCIFS.Server
         {
             if (sessionRecord.SessionKey == null || sessionRecord.SessionKey.Length == 0)
             {
-                _RetainedResponseSigningKeys.Remove(sessionId);
+                _RetainedResponseSigningKeys.TryRemove(sessionId, out _);
                 return;
             }
 
@@ -2597,7 +2905,7 @@ namespace OpenCIFS.Server
         {
             if (sessionRecord.EncryptionKey == null || sessionRecord.EncryptionKey.Length == 0 || !sessionRecord.EncryptData)
             {
-                _RetainedResponseEncryptionKeys.Remove(sessionId);
+                _RetainedResponseEncryptionKeys.TryRemove(sessionId, out _);
                 return;
             }
 
@@ -2679,28 +2987,25 @@ namespace OpenCIFS.Server
                 (_NegotiatedClientSecurityMode & Smb2SecurityMode.SigningRequired) != 0;
         }
 
-        private Smb2Header CreateOplockBreakNotificationHeader(ServerOpenRecord openRecord)
+        /// <summary>
+        /// Header of an oplock or lease break notification ([MS-SMB2] 3.3.4.6, 3.3.4.7): MessageId 0xFFFFFFFFFFFFFFFF,
+        /// TreeId zero, not signed. An oplock break names the session of the open; a lease break names no session,
+        /// unless the session encrypts, in which case the session identifier selects the key that encrypts it
+        /// ([MS-SMB2] 3.3.4.1.4).
+        /// </summary>
+        private Smb2Header CreateBreakNotificationHeader(ulong sessionId, bool isLeaseBreak)
         {
-            Smb2HeaderFlags flags = Smb2HeaderFlags.ServerToRedir;
-
-            if (!IsSessionEncryptionActive(openRecord.SessionId) &&
-                TryGetSessionSigningKey(openRecord.SessionId, out byte[]? _) &&
-                (Options.RequireSigning || IsSessionSigningRequired()))
-            {
-                flags |= Smb2HeaderFlags.Signed;
-            }
-
             Smb2Header header = new Smb2Header
             {
                 CreditCharge = 0,
                 Status = NtStatus.Success,
                 Command = Smb2Command.OplockBreak,
                 CreditRequest = 0,
-                Flags = flags,
+                Flags = Smb2HeaderFlags.ServerToRedir,
                 NextCommand = 0,
                 MessageId = UInt64.MaxValue,
-                TreeId = openRecord.TreeId,
-                SessionId = openRecord.SessionId,
+                TreeId = 0,
+                SessionId = !isLeaseBreak || IsSessionEncryptionActive(sessionId) ? sessionId : 0,
                 Signature = new byte[16]
             };
             Smb2HeaderValidator.Validate(header);
@@ -2708,6 +3013,14 @@ namespace OpenCIFS.Server
         }
 
         private Smb2Header CreateInterimAsyncResponseHeader(Smb2Header requestHeader)
+        {
+            lock (_ConnectionSync)
+            {
+                return CreateInterimAsyncResponseHeaderCore(requestHeader);
+            }
+        }
+
+        private Smb2Header CreateInterimAsyncResponseHeaderCore(Smb2Header requestHeader)
         {
             RequestState requestState = GetPendingRequest(requestHeader.MessageId);
 
@@ -2758,7 +3071,8 @@ namespace OpenCIFS.Server
             Activity? activity = OpenCifsServerTelemetry.StartCommand(requestEntry.Header);
 
             // ValidateRequestPacket verified the signature of every signed entry it was given.
-            _CurrentRequestSigned = !_CurrentRequestEncrypted && (requestEntry.Header.Flags & Smb2HeaderFlags.Signed) != 0;
+            RequestContext requestContext = CurrentRequest;
+            requestContext.Signed = !requestContext.Encrypted && (requestEntry.Header.Flags & Smb2HeaderFlags.Signed) != 0;
 
             try
             {
@@ -2797,7 +3111,7 @@ namespace OpenCIFS.Server
 
                     // [MS-SMB2] 3.3.5.5.3: the session preauthentication hash covers each SESSION_SETUP request as
                     // received, from the SMB2 header to its last byte.
-                    _CurrentSessionSetupRequestMessage = ConcatenateMessage(requestHeader, requestEntry.Payload);
+                    CurrentRequest.SessionSetupRequestMessage = ConcatenateMessage(requestHeader, requestEntry.Payload);
 
                     try
                     {
@@ -2805,7 +3119,7 @@ namespace OpenCIFS.Server
                     }
                     finally
                     {
-                        _CurrentSessionSetupRequestMessage = null;
+                        CurrentRequest.SessionSetupRequestMessage = null;
                     }
 
                     // The final response is signed only when the session has a signing key; guest and anonymous
@@ -2909,7 +3223,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.Lock:
                     Smb2LockRequest lockRequest = Smb2LockRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.Lock, expectedSessionId: requestHeader.SessionId, expectedTreeId: requestHeader.TreeId);
-                    OpenCifsServerOperationResult<Smb2LockResponse> lockResult = HandleLock(requestHeader.SessionId, requestHeader.TreeId, lockRequest);
+                    OpenCifsServerOperationResult<Smb2LockResponse> lockResult = await HandleLockAsync(requestHeader.SessionId, requestHeader.TreeId, lockRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, lockResult.Status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                         lockResult.Response.ToByteArray());
@@ -3005,7 +3319,8 @@ namespace OpenCIFS.Server
             Activity? activity = OpenCifsServerTelemetry.StartCommand(requestEntry.Header);
 
             // ValidateRequestPacket verified the signature of every signed entry it was given.
-            _CurrentRequestSigned = !_CurrentRequestEncrypted && (requestEntry.Header.Flags & Smb2HeaderFlags.Signed) != 0;
+            RequestContext requestContext = CurrentRequest;
+            requestContext.Signed = !requestContext.Encrypted && (requestEntry.Header.Flags & Smb2HeaderFlags.Signed) != 0;
 
             try
             {
@@ -3253,7 +3568,7 @@ namespace OpenCIFS.Server
                     Smb2LockRequest lockRequest = Smb2LockRequest.ReadFrom(trimmedPayload);
                     lockRequest.PersistentFileId = persistentFileId;
                     lockRequest.VolatileFileId = volatileFileId;
-                    OpenCifsServerOperationResult<Smb2LockResponse> lockResult = HandleLock(effectiveHeader.SessionId, effectiveHeader.TreeId, lockRequest);
+                    OpenCifsServerOperationResult<Smb2LockResponse> lockResult = await HandleLockAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, lockRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: lockResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -4009,273 +4324,6 @@ namespace OpenCIFS.Server
                 commonDialect == _NegotiatedDialect.Value;
         }
 
-        private NtStatus ApplyByteRangeLocks(ServerOpenRecord openRecord, IReadOnlyList<Smb2LockElement> lockElements)
-        {
-            List<ServerByteRangeLock> pendingAdds = new List<ServerByteRangeLock>();
-            List<ServerByteRangeLock> pendingRemovals = new List<ServerByteRangeLock>();
-
-            for (int index = 0; index < lockElements.Count; index++)
-            {
-                Smb2LockElement element = lockElements[index];
-                bool isUnlock = (element.Flags & Smb2LockFlags.Unlock) != 0;
-
-                if (isUnlock)
-                {
-                    ServerByteRangeLock? existingLock = FindOwnedLock(openRecord, element.Offset, element.Length, pendingAdds, pendingRemovals);
-
-                    if (existingLock == null)
-                    {
-                        return NtStatus.RangeNotLocked;
-                    }
-
-                    pendingRemovals.Add(existingLock);
-                    continue;
-                }
-
-                bool requestedShared = (element.Flags & Smb2LockFlags.SharedLock) != 0;
-
-                if (HasConflictingLock(openRecord, element.Offset, element.Length, requestedShared, pendingAdds, pendingRemovals))
-                {
-                    return NtStatus.LockNotGranted;
-                }
-
-                pendingAdds.Add(new ServerByteRangeLock
-                {
-                    OwnerVolatileFileId = openRecord.State.VolatileFileId,
-                    Offset = element.Offset,
-                    Length = element.Length,
-                    IsShared = requestedShared
-                });
-            }
-
-            for (int index = 0; index < pendingRemovals.Count; index++)
-            {
-                openRecord.Locks.Remove(pendingRemovals[index]);
-            }
-
-            for (int index = 0; index < pendingAdds.Count; index++)
-            {
-                openRecord.Locks.Add(pendingAdds[index]);
-            }
-
-            return NtStatus.Success;
-        }
-
-        private bool HasConflictingReadLock(ServerOpenRecord openRecord, ulong offset, ulong length)
-        {
-            if (!TryGetRangeEnd(offset, length, out ulong endOffset))
-            {
-                return true;
-            }
-
-            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForFile(openRecord))
-            {
-                if (!RangesOverlap(offset, endOffset, byteRangeLock.Offset, byteRangeLock.EndOffset))
-                {
-                    continue;
-                }
-
-                if (!byteRangeLock.IsShared && byteRangeLock.OwnerVolatileFileId != openRecord.State.VolatileFileId)
-                {
-                    return true;
-                }
-            }
-
-            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForFile(openRecord))
-            {
-                if (!TryGetRangeEnd(detachedLock.Offset, detachedLock.Length, out ulong detachedEndOffset))
-                {
-                    return true;
-                }
-
-                if (RangesOverlap(offset, endOffset, detachedLock.Offset, detachedEndOffset) &&
-                    !detachedLock.IsShared)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private bool HasConflictingWriteLock(ServerOpenRecord openRecord, ulong offset, ulong length)
-        {
-            if (!TryGetRangeEnd(offset, length, out ulong endOffset))
-            {
-                return true;
-            }
-
-            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForFile(openRecord))
-            {
-                if (!RangesOverlap(offset, endOffset, byteRangeLock.Offset, byteRangeLock.EndOffset))
-                {
-                    continue;
-                }
-
-                if (byteRangeLock.OwnerVolatileFileId != openRecord.State.VolatileFileId || byteRangeLock.IsShared)
-                {
-                    return true;
-                }
-            }
-
-            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForFile(openRecord))
-            {
-                if (!TryGetRangeEnd(detachedLock.Offset, detachedLock.Length, out ulong detachedEndOffset))
-                {
-                    return true;
-                }
-
-                if (RangesOverlap(offset, endOffset, detachedLock.Offset, detachedEndOffset))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private ServerByteRangeLock? FindOwnedLock(
-            ServerOpenRecord openRecord,
-            ulong offset,
-            ulong length,
-            IReadOnlyList<ServerByteRangeLock> pendingAdds,
-            IReadOnlyList<ServerByteRangeLock> pendingRemovals)
-        {
-            for (int index = pendingAdds.Count - 1; index >= 0; index--)
-            {
-                ServerByteRangeLock pendingLock = pendingAdds[index];
-
-                if (pendingLock.OwnerVolatileFileId == openRecord.State.VolatileFileId &&
-                    pendingLock.Offset == offset &&
-                    pendingLock.Length == length)
-                {
-                    return pendingLock;
-                }
-            }
-
-            for (int index = 0; index < openRecord.Locks.Count; index++)
-            {
-                ServerByteRangeLock existingLock = openRecord.Locks[index];
-
-                if (ContainsLockReference(pendingRemovals, existingLock))
-                {
-                    continue;
-                }
-
-                if (existingLock.OwnerVolatileFileId == openRecord.State.VolatileFileId &&
-                    existingLock.Offset == offset &&
-                    existingLock.Length == length)
-                {
-                    return existingLock;
-                }
-            }
-
-            return null;
-        }
-
-        private bool HasConflictingLock(
-            ServerOpenRecord openRecord,
-            ulong offset,
-            ulong length,
-            bool requestedShared,
-            IReadOnlyList<ServerByteRangeLock> pendingAdds,
-            IReadOnlyList<ServerByteRangeLock> pendingRemovals)
-        {
-            if (!TryGetRangeEnd(offset, length, out ulong endOffset))
-            {
-                return true;
-            }
-
-            foreach (ServerByteRangeLock byteRangeLock in EnumerateLocksForFile(openRecord))
-            {
-                if (ContainsLockReference(pendingRemovals, byteRangeLock))
-                {
-                    continue;
-                }
-
-                if (!RangesOverlap(offset, endOffset, byteRangeLock.Offset, byteRangeLock.EndOffset))
-                {
-                    continue;
-                }
-
-                if (!requestedShared || !byteRangeLock.IsShared || byteRangeLock.OwnerVolatileFileId == openRecord.State.VolatileFileId)
-                {
-                    return true;
-                }
-            }
-
-            foreach (OpenCifsServerDetachedByteRangeLock detachedLock in EnumerateDetachedLocksForFile(openRecord))
-            {
-                if (!TryGetRangeEnd(detachedLock.Offset, detachedLock.Length, out ulong detachedEndOffset))
-                {
-                    return true;
-                }
-
-                if (!RangesOverlap(offset, endOffset, detachedLock.Offset, detachedEndOffset))
-                {
-                    continue;
-                }
-
-                if (!requestedShared || !detachedLock.IsShared)
-                {
-                    return true;
-                }
-            }
-
-            for (int index = 0; index < pendingAdds.Count; index++)
-            {
-                ServerByteRangeLock pendingLock = pendingAdds[index];
-
-                if (!RangesOverlap(offset, endOffset, pendingLock.Offset, pendingLock.EndOffset))
-                {
-                    continue;
-                }
-
-                if (!requestedShared || !pendingLock.IsShared || pendingLock.OwnerVolatileFileId == openRecord.State.VolatileFileId)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool ContainsLockReference(IReadOnlyList<ServerByteRangeLock> locks, ServerByteRangeLock candidate)
-        {
-            for (int index = 0; index < locks.Count; index++)
-            {
-                if (ReferenceEquals(locks[index], candidate))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool TryGetRangeEnd(ulong offset, ulong length, out ulong endOffset)
-        {
-            try
-            {
-                checked
-                {
-                    endOffset = offset + length;
-                }
-
-                return true;
-            }
-            catch (OverflowException)
-            {
-                endOffset = 0;
-                return false;
-            }
-        }
-
-        private static bool RangesOverlap(ulong leftStart, ulong leftEnd, ulong rightStart, ulong rightEnd)
-        {
-            return leftStart < rightEnd && rightStart < leftEnd;
-        }
-
         private static Smb2LeaseState NormalizeLeaseState(Smb2LeaseState leaseState)
         {
             return leaseState & (Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching);
@@ -4288,9 +4336,6 @@ namespace OpenCIFS.Server
 
         private void QueueOplockBreakNotification(ServerOpenRecord openRecord, Smb2OplockLevel newOplockLevel)
         {
-            openRecord.IsOplockBreakInProgress = true;
-            openRecord.PendingOplockBreakLevel = newOplockLevel;
-
             Smb2OplockBreakNotification notification = new Smb2OplockBreakNotification
             {
                 OplockLevel = newOplockLevel,
@@ -4300,31 +4345,29 @@ namespace OpenCIFS.Server
             Smb2OplockBreakNotificationValidator.Validate(notification);
             openRecord.OwnerHost.EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
             {
-                Header = openRecord.OwnerHost.CreateOplockBreakNotificationHeader(openRecord),
+                Header = openRecord.OwnerHost.CreateBreakNotificationHeader(openRecord.SessionId, isLeaseBreak: false),
                 Payload = notification.ToByteArray()
             }, OpenCifsServerTelemetry.AsyncKindOplockBreak);
         }
 
-        private void QueueLeaseBreakNotification(ServerOpenRecord openRecord, OpenCifsServerLeaseRecord leaseRecord, Smb2LeaseState newLeaseState)
+        private void QueueLeaseBreakNotification(ServerOpenRecord openRecord, OpenCifsServerLeaseRecord leaseRecord, Smb2LeaseState currentLeaseState, Smb2LeaseState newLeaseState, bool acknowledgmentRequired)
         {
-            leaseRecord.IsBreaking = true;
-            leaseRecord.PendingBreakLeaseState = newLeaseState;
-
+            // [MS-SMB2] 3.3.4.7: a read-only lease break carries Flags zero and needs no acknowledgment.
             Smb2LeaseBreakNotification notification = new Smb2LeaseBreakNotification
             {
                 NewEpoch = 0,
-                Flags = Smb2LeaseBreakNotificationFlags.AcknowledgmentRequired,
+                Flags = acknowledgmentRequired ? Smb2LeaseBreakNotificationFlags.AcknowledgmentRequired : 0,
                 LeaseKey = leaseRecord.LeaseKey,
-                CurrentLeaseState = leaseRecord.LeaseState,
+                CurrentLeaseState = currentLeaseState,
                 NewLeaseState = newLeaseState,
                 BreakReason = 0,
                 AccessMaskHint = 0,
                 ShareMaskHint = 0
             };
             Smb2LeaseBreakNotificationValidator.Validate(notification);
-            openRecord.OwnerHost.EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
+            EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
             {
-                Header = openRecord.OwnerHost.CreateOplockBreakNotificationHeader(openRecord),
+                Header = CreateBreakNotificationHeader(openRecord.SessionId, isLeaseBreak: true),
                 Payload = notification.ToByteArray()
             }, OpenCifsServerTelemetry.AsyncKindLeaseBreak);
         }
@@ -4423,9 +4466,9 @@ namespace OpenCIFS.Server
             OpenCifsServerHost ownerHost = dispatchTarget.OwnerHost;
             PendingChangeNotifySubscription subscription = dispatchTarget.Subscription;
 
-            if (!ownerHost._PendingRequests.TryGetValue(subscription.MessageId, out RequestState? requestState) || requestState == null || requestState.Header == null)
+            if (!ownerHost.TryGetPendingRequestHeader(subscription.MessageId, out Smb2Header? requestHeader) || requestHeader == null)
             {
-                ownerHost._PendingChangeNotifySubscriptions.Remove(subscription.MessageId);
+                ownerHost._PendingChangeNotifySubscriptions.TryRemove(subscription.MessageId, out _);
                 return;
             }
 
@@ -4457,7 +4500,12 @@ namespace OpenCIFS.Server
                 return;
             }
 
-            ownerHost._PendingChangeNotifySubscriptions.Remove(subscription.MessageId);
+            // Events published on other threads may race for the same subscription; the one that removes it answers.
+            if (!ownerHost._PendingChangeNotifySubscriptions.TryRemove(subscription.MessageId, out _))
+            {
+                return;
+            }
+
             byte[] encodedEntries = FileNotifyInformation.EncodeEntries(entries);
             Smb2ChangeNotifyResponse response = new Smb2ChangeNotifyResponse();
             NtStatus status;
@@ -4476,7 +4524,7 @@ namespace OpenCIFS.Server
             Smb2ChangeNotifyResponseValidator.Validate(response);
             ownerHost.EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
             {
-                Header = ownerHost.CreateResponseHeader(requestState.Header, status, sessionId: requestState.Header.SessionId, treeId: requestState.Header.TreeId),
+                Header = ownerHost.CreateResponseHeader(requestHeader, status, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                 Payload = response.ToByteArray()
             }, OpenCifsServerTelemetry.AsyncKindChangeNotify);
         }
@@ -4496,19 +4544,30 @@ namespace OpenCIFS.Server
             for (int index = 0; index < messageIds.Count; index++)
             {
                 ulong messageId = messageIds[index];
-                _PendingChangeNotifySubscriptions.Remove(messageId);
 
-                if (!_PendingRequests.TryGetValue(messageId, out RequestState? requestState) || requestState == null || requestState.Header == null)
+                if (!_PendingChangeNotifySubscriptions.TryRemove(messageId, out _))
                 {
                     continue;
                 }
 
-                requestState.Cancel();
+                Smb2Header? requestHeader;
+
+                lock (_ConnectionSync)
+                {
+                    if (!_PendingRequests.TryGetValue(messageId, out RequestState? requestState) || requestState == null || requestState.Header == null)
+                    {
+                        continue;
+                    }
+
+                    requestState.Cancel();
+                    requestHeader = requestState.Header;
+                }
+
                 Smb2ErrorResponse cancelledErrorResponse = new Smb2ErrorResponse();
                 Smb2ErrorResponseValidator.Validate(cancelledErrorResponse);
                 EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
                 {
-                    Header = CreateResponseHeader(requestState.Header, NtStatus.Cancelled, sessionId: requestState.Header.SessionId, treeId: requestState.Header.TreeId),
+                    Header = CreateResponseHeader(requestHeader, NtStatus.Cancelled, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
                     Payload = cancelledErrorResponse.ToByteArray()
                 }, OpenCifsServerTelemetry.AsyncKindChangeNotifyCancelled);
             }
@@ -5154,13 +5213,52 @@ namespace OpenCIFS.Server
             SpnegoKerberos
         }
 
+        /// <summary>
+        /// State of the packet being dispatched in the current asynchronous flow.
+        /// </summary>
+        private sealed class RequestContext
+        {
+            public bool Signed { get; set; }
+
+            public bool Encrypted { get; set; }
+
+            public byte[]? SessionSetupRequestMessage { get; set; }
+
+            public Dictionary<string, OpenCifsServerCredentialLookup> PrefetchedCredentials { get; } = new Dictionary<string, OpenCifsServerCredentialLookup>(StringComparer.Ordinal);
+
+            /// <summary>
+            /// Header of the single request of the packet, when the packet can go asynchronous ([MS-SMB2] 3.3.4.2).
+            /// </summary>
+            public Smb2Header? AsyncCandidateHeader { get; set; }
+
+            /// <summary>
+            /// Interim response header, once the request went asynchronous.
+            /// </summary>
+            public Smb2Header? InterimHeader { get; set; }
+
+            /// <summary>
+            /// Whether the packet arrived through the direct-TCP server, which can send interim responses.
+            /// </summary>
+            public bool AllowAsync { get; set; }
+        }
+
+        /// <summary>
+        /// A received request that is being processed. Guarded by the connection lock.
+        /// </summary>
+        private sealed class InFlightRequest
+        {
+            public bool CancelRequested { get; set; }
+
+            public CancellationTokenSource? CancelSource { get; set; }
+        }
+
         private sealed class ServerSessionRecord
         {
             public SessionState State { get; } = new SessionState();
 
-            public Dictionary<uint, ServerTreeRecord> Trees { get; } = new Dictionary<uint, ServerTreeRecord>();
+            public ConcurrentDictionary<uint, ServerTreeRecord> Trees { get; } = new ConcurrentDictionary<uint, ServerTreeRecord>();
 
-            public Dictionary<ulong, ServerOpenRecord> Opens { get; } = new Dictionary<ulong, ServerOpenRecord>();
+            public ConcurrentDictionary<ulong, ServerOpenRecord> Opens { get; } = new ConcurrentDictionary<ulong, ServerOpenRecord>();
 
             public string UserName { get; set; } = string.Empty;
 
@@ -5201,7 +5299,7 @@ namespace OpenCIFS.Server
             public PreauthIntegrityHashAccumulator? PreauthHash { get; set; }
         }
 
-        private sealed class ServerOpenRecord
+        internal sealed class ServerOpenRecord
         {
             public OpenCifsServerHost OwnerHost { get; set; } = null!;
 
@@ -5259,9 +5357,41 @@ namespace OpenCIFS.Server
 
             public OpenCifsServerDirectoryCursor? DirectoryCursor { get; set; }
 
-            public List<ServerByteRangeLock> Locks { get; } = new List<ServerByteRangeLock>();
-
             public OpenState State { get; set; } = null!;
+
+            /// <summary>
+            /// Identifier of the open in the shared-state store: the instance identifier and the persistent file ID.
+            /// </summary>
+            public string SharedOpenId { get; set; } = string.Empty;
+
+            /// <summary>
+            /// Store key of the file, or <c>null</c> for named-pipe opens.
+            /// </summary>
+            public OpenCifsSharedFileKey? FileKey { get; set; }
+
+            /// <summary>
+            /// Serializes the requests that use this open, so a file system never sees two calls on one handle.
+            /// </summary>
+            public SemaphoreSlim Gate { get; } = new SemaphoreSlim(1, 1);
+
+            /// <summary>
+            /// Guards the oplock fields and the finalized and closed flags.
+            /// </summary>
+            public object CachingSync { get; } = new object();
+
+            /// <summary>
+            /// Whether the CREATE that made the open has decided its response; breaks before that lower the grant.
+            /// </summary>
+            public bool IsFinalized { get; set; }
+
+            public bool IsClosed { get; set; }
+
+            public TaskCompletionSource<bool>? OplockBreakCompletion { get; set; }
+
+            /// <summary>
+            /// Cancellation sources of blocking LOCK requests waiting on this open; canceled when the open closes.
+            /// </summary>
+            public List<CancellationTokenSource> PendingLockWaits { get; } = new List<CancellationTokenSource>();
 
             public bool SuppressAccessTimeUpdates { get; set; }
 
@@ -5301,25 +5431,6 @@ namespace OpenCIFS.Server
             public IOpenCifsFileSystem? FileSystem { get; set; }
 
             public bool IsNamedPipeShare { get; set; }
-        }
-
-        private sealed class ServerByteRangeLock
-        {
-            public ulong OwnerVolatileFileId { get; set; }
-
-            public ulong Offset { get; set; }
-
-            public ulong Length { get; set; }
-
-            public bool IsShared { get; set; }
-
-            public ulong EndOffset
-            {
-                get
-                {
-                    return Offset + Length;
-                }
-            }
         }
 
         private sealed class PendingChangeNotifySubscription

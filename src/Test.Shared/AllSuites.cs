@@ -37,6 +37,8 @@
                 suites.Add(SeamSuite.Create());
                 suites.Add(SampleShareStorageSuite.Create());
                 suites.Add(SmbtortureSuite.Create());
+                suites.Add(ServerConcurrencySuite.Create());
+                suites.Add(ServerSharedStateSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 return suites;
             }

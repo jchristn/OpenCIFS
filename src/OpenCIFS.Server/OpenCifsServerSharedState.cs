@@ -1,46 +1,141 @@
 namespace OpenCIFS.Server
 {
     using System;
+    using System.Collections.Concurrent;
     using System.Collections.Generic;
+    using System.Runtime.CompilerServices;
     using System.Threading;
+    using System.Threading.Tasks;
+    using OpenCIFS.Protocol;
 
     /// <summary>
-    /// Shared server-wide state used by connection-scoped direct-TCP hosts.
+    /// State of one server instance, shared by the connection-scoped hosts of a direct-TCP server: the instance's
+    /// registration in its <see cref="IOpenCifsSharedStateStore" />, its detached durable opens, and its lease table.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Share modes, byte-range locks, oplocks, and leases are kept in <see cref="Store" />, so they conflict with every
+    /// other instance that uses the same store. Without a configured store
+    /// (<see cref="OpenCifsServerOptions.SharedStateStore" />) the instance gets its own
+    /// <see cref="OpenCifsInMemorySharedStateStore" />.
+    /// </para>
+    /// <para>Thread safety: every member is thread-safe.</para>
+    /// </remarks>
     public sealed class OpenCifsServerSharedState
     {
         /// <summary>
-        /// Initialize empty server-wide state and register it with the server telemetry gauges.
+        /// Initialize the state of a server instance with default options: its own in-memory store and a random
+        /// instance identifier.
         /// </summary>
         public OpenCifsServerSharedState()
+            : this(null)
         {
+        }
+
+        /// <summary>
+        /// Initialize the state of a server instance.
+        /// </summary>
+        /// <param name="options">Options that select the shared-state store, the instance identifier, the instance lease, and the break timeout; <c>null</c> for the defaults.</param>
+        public OpenCifsServerSharedState(OpenCifsServerOptions? options)
+        {
+            Store = options?.SharedStateStore ?? new OpenCifsInMemorySharedStateStore();
+            _PrivateStore = options?.SharedStateStore == null;
+            InstanceId = options?.InstanceId ?? ("ocifs-" + Guid.NewGuid().ToString("N"));
+            InstanceLeaseDuration = options?.InstanceLeaseDuration ?? TimeSpan.FromSeconds(30);
+            BreakAcknowledgmentTimeout = options?.BreakAcknowledgmentTimeout ?? TimeSpan.FromSeconds(35);
+            _BreakHandler = new BreakHandler(this);
             OpenCifsServerTelemetry.TrackSharedState(this);
         }
 
-        internal object SyncRoot { get; } = new object();
+        /// <summary>
+        /// Identifier of this instance in <see cref="Store" />. Never null or empty.
+        /// </summary>
+        public string InstanceId { get; }
 
         /// <summary>
-        /// Gate that serializes request dispatch across every connection-scoped host sharing this state. Requests await
-        /// it instead of holding a monitor so that file-system calls can be asynchronous.
+        /// Store that holds share modes, locks, oplocks, and leases. Never null.
         /// </summary>
-        internal SemaphoreSlim DispatchGate { get; } = new SemaphoreSlim(1, 1);
+        public IOpenCifsSharedStateStore Store { get; }
 
         /// <summary>
-        /// Detached durable opens awaiting reconnect. Callers must hold <see cref="SyncRoot" />.
+        /// Instance lease duration (<see cref="OpenCifsServerOptions.InstanceLeaseDuration" />).
         /// </summary>
-        internal long TelemetryDetachedDurableOpenCount
+        public TimeSpan InstanceLeaseDuration { get; }
+
+        /// <summary>
+        /// Break acknowledgment timeout (<see cref="OpenCifsServerOptions.BreakAcknowledgmentTimeout" />).
+        /// </summary>
+        public TimeSpan BreakAcknowledgmentTimeout { get; }
+
+        /// <summary>
+        /// Token that is canceled when the store reports that this instance's lease expired while it was still running
+        /// (the instance was fenced). Connections observe it and close, because their opens are no longer protected.
+        /// </summary>
+        public CancellationToken FencedToken
         {
             get
             {
-                return _DetachedDurableOpens.Count;
+                return _Fenced.Token;
             }
+        }
+
+        /// <summary>
+        /// Key of a file of a file system in <see cref="Store" />: the file system's
+        /// <see cref="IOpenCifsSharedStateVolume.SharedStateVolumeId" /> when it implements that interface, otherwise an
+        /// identifier unique to the file-system object, and the file's stable identifier.
+        /// </summary>
+        /// <param name="fileSystem">File system.</param>
+        /// <param name="fileId">Stable file identifier.</param>
+        /// <returns>File key.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="fileSystem" /> is null.</exception>
+        public static OpenCifsSharedFileKey GetFileKey(IOpenCifsFileSystem fileSystem, ulong fileId)
+        {
+            ArgumentNullException.ThrowIfNull(fileSystem);
+            return new OpenCifsSharedFileKey(GetVolumeId(fileSystem), fileId);
+        }
+
+        /// <summary>
+        /// Volume identifier of a file system in a shared-state store (see <see cref="GetFileKey" />).
+        /// </summary>
+        /// <param name="fileSystem">File system.</param>
+        /// <returns>Volume identifier.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="fileSystem" /> is null.</exception>
+        /// <exception cref="OpenCifsServerConfigurationException">Thrown when the file system reports an invalid volume identifier.</exception>
+        public static string GetVolumeId(IOpenCifsFileSystem fileSystem)
+        {
+            ArgumentNullException.ThrowIfNull(fileSystem);
+
+            if (fileSystem is IOpenCifsSharedStateVolume volume)
+            {
+                string volumeId = volume.SharedStateVolumeId;
+
+                if (string.IsNullOrWhiteSpace(volumeId) || volumeId.Length > OpenCifsSharedFileKey.MaximumVolumeIdLength)
+                {
+                    throw new OpenCifsServerConfigurationException("IOpenCifsSharedStateVolume.SharedStateVolumeId must be 1 to 256 characters.");
+                }
+
+                return volumeId;
+            }
+
+            return _LocalVolumeIds.GetValue(fileSystem, _ => new LocalVolumeId("local-" + Guid.NewGuid().ToString("N"))).Value;
         }
 
         internal IReadOnlyCollection<OpenCifsServerHost> Hosts
         {
             get
             {
-                return _Hosts;
+                return (IReadOnlyCollection<OpenCifsServerHost>)_Hosts.Keys;
+            }
+        }
+
+        internal long TelemetryDetachedDurableOpenCount
+        {
+            get
+            {
+                lock (_Sync)
+                {
+                    return _DetachedDurableOpens.Count;
+                }
             }
         }
 
@@ -48,7 +143,7 @@ namespace OpenCIFS.Server
         {
             get
             {
-                lock (SyncRoot)
+                lock (_Sync)
                 {
                     PruneExpiredDetachedDurableOpens_NoLock(DateTimeOffset.UtcNow);
                     OpenCifsServerDurableOpenRecord[] snapshot = new OpenCifsServerDurableOpenRecord[_DetachedDurableOpens.Count];
@@ -58,63 +153,102 @@ namespace OpenCIFS.Server
             }
         }
 
-        internal OpenCifsServerLeaseRecord[] LeaseRecordsSnapshot
+        /// <summary>
+        /// Opens of this instance by shared open identifier; the break handler routes store break requests through it.
+        /// </summary>
+        internal ConcurrentDictionary<string, Func<OpenCifsSharedBreakRequest, CancellationToken, Task<OpenCifsSharedBreakResult>>> LocalOpens { get; } =
+            new ConcurrentDictionary<string, Func<OpenCifsSharedBreakRequest, CancellationToken, Task<OpenCifsSharedBreakResult>>>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Register with the store and keep the registration alive, renewing it every third of
+        /// <see cref="InstanceLeaseDuration" /> and asking the store to expire instances that stopped renewing, until
+        /// <paramref name="cancellationToken" /> is canceled; then unregister, which releases every open and lock the
+        /// instance still owns. <see cref="OpenCifsDirectTcpServer.RunAsync" /> runs it for its own state; a host that
+        /// drives <see cref="OpenCifsServerHost" /> objects itself and shares a store with other instances runs it too.
+        /// With a private store (no <see cref="OpenCifsServerOptions.SharedStateStore" />) the registration never
+        /// lapses and the loop only waits.
+        /// </summary>
+        /// <param name="cancellationToken">Token that ends the loop.</param>
+        /// <returns>Task that completes after unregistering.</returns>
+        public async Task RunInstanceLeaseAsync(CancellationToken cancellationToken)
         {
-            get
+            TimeSpan interval = TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(10).Ticks, InstanceLeaseDuration.Ticks / 3));
+
+            try
             {
-                lock (SyncRoot)
+                await EnsureRegisteredAsync(cancellationToken).ConfigureAwait(false);
+
+                if (_PrivateStore)
                 {
-                    OpenCifsServerLeaseRecord[] snapshot = new OpenCifsServerLeaseRecord[_LeaseRecords.Count];
-                    _LeaseRecords.Values.CopyTo(snapshot, 0);
-                    return snapshot;
+                    await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                }
+
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    await Task.Delay(interval, cancellationToken).ConfigureAwait(false);
+                    await RenewAsync(cancellationToken).ConfigureAwait(false);
+
+                    try
+                    {
+                        await Store.ExpireInstancesAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException && exception is not OutOfMemoryException)
+                    {
+                    }
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            finally
+            {
+                await UnregisterAsync().ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Register with the store if needed, and renew the registration when a third of the lease has passed.
+        /// </summary>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Task.</returns>
+        internal Task EnsureRegisteredAsync(CancellationToken cancellationToken)
+        {
+            long now = Environment.TickCount64;
+
+            if (Volatile.Read(ref _Registered) &&
+                (_PrivateStore || now - Interlocked.Read(ref _LastRenewalTicks) < InstanceLeaseDuration.TotalMilliseconds / 3))
+            {
+                return Task.CompletedTask;
+            }
+
+            return RegisterOrRenewAsync(cancellationToken);
         }
 
         internal ulong AllocateFileId()
         {
-            lock (SyncRoot)
-            {
-                return _NextFileId++;
-            }
+            return (ulong)Interlocked.Increment(ref _NextFileId);
         }
 
         internal void RegisterHost(OpenCifsServerHost host)
         {
-            if (host == null)
-            {
-                throw new ArgumentNullException(nameof(host), "Host cannot be null.");
-            }
-
-            lock (SyncRoot)
-            {
-                _Hosts.Add(host);
-            }
+            ArgumentNullException.ThrowIfNull(host);
+            _Hosts.TryAdd(host, 0);
         }
 
         internal void UnregisterHost(OpenCifsServerHost host)
         {
-            if (host == null)
-            {
-                throw new ArgumentNullException(nameof(host), "Host cannot be null.");
-            }
-
-            lock (SyncRoot)
-            {
-                _Hosts.Remove(host);
-            }
+            ArgumentNullException.ThrowIfNull(host);
+            _Hosts.TryRemove(host, out _);
         }
 
         internal void PutDetachedDurableOpen(OpenCifsServerDurableOpenRecord durableOpenRecord)
         {
-            if (durableOpenRecord == null)
-            {
-                throw new ArgumentNullException(nameof(durableOpenRecord), "DurableOpenRecord cannot be null.");
-            }
+            ArgumentNullException.ThrowIfNull(durableOpenRecord);
 
-            lock (SyncRoot)
+            lock (_Sync)
             {
                 PruneExpiredDetachedDurableOpens_NoLock(DateTimeOffset.UtcNow);
+
                 if (_DetachedDurableOpens.ContainsKey(durableOpenRecord.PersistentFileId))
                 {
                     throw new InvalidOperationException("A detached durable open with the same persistent file identifier is already registered.");
@@ -127,9 +261,10 @@ namespace OpenCIFS.Server
 
         internal bool TryTakeDetachedDurableOpen(ulong persistentFileId, out OpenCifsServerDurableOpenRecord? durableOpenRecord)
         {
-            lock (SyncRoot)
+            lock (_Sync)
             {
                 PruneExpiredDetachedDurableOpens_NoLock(DateTimeOffset.UtcNow);
+
                 if (_DetachedDurableOpens.TryGetValue(persistentFileId, out durableOpenRecord))
                 {
                     _DetachedDurableOpens.Remove(persistentFileId);
@@ -143,12 +278,9 @@ namespace OpenCIFS.Server
 
         internal bool TryGetLeaseRecord(Guid clientGuid, byte[] leaseKey, out OpenCifsServerLeaseRecord? leaseRecord)
         {
-            if (leaseKey == null)
-            {
-                throw new ArgumentNullException(nameof(leaseKey), "LeaseKey cannot be null.");
-            }
+            ArgumentNullException.ThrowIfNull(leaseKey);
 
-            lock (SyncRoot)
+            lock (_Sync)
             {
                 return _LeaseRecords.TryGetValue(GetLeaseRecordKey(clientGuid, leaseKey), out leaseRecord);
             }
@@ -156,17 +288,14 @@ namespace OpenCIFS.Server
 
         internal OpenCifsServerLeaseRecord GetOrAddLeaseRecord(Guid clientGuid, byte[] leaseKey, string fullPath)
         {
-            if (leaseKey == null)
-            {
-                throw new ArgumentNullException(nameof(leaseKey), "LeaseKey cannot be null.");
-            }
+            ArgumentNullException.ThrowIfNull(leaseKey);
 
             if (string.IsNullOrWhiteSpace(fullPath))
             {
                 throw new ArgumentNullException(nameof(fullPath), "FullPath cannot be null or whitespace.");
             }
 
-            lock (SyncRoot)
+            lock (_Sync)
             {
                 string key = GetLeaseRecordKey(clientGuid, leaseKey);
 
@@ -186,40 +315,50 @@ namespace OpenCIFS.Server
             }
         }
 
-        internal void RemoveLeaseRecordIfUnused(OpenCifsServerLeaseRecord leaseRecord)
+        /// <summary>
+        /// Count one more open of a lease, creating the lease record when it does not exist.
+        /// </summary>
+        internal OpenCifsServerLeaseRecord AttachLeaseOpen(Guid clientGuid, byte[] leaseKey, string fullPath)
         {
-            if (leaseRecord == null)
+            lock (_Sync)
             {
-                throw new ArgumentNullException(nameof(leaseRecord), "LeaseRecord cannot be null.");
-            }
-
-            lock (SyncRoot)
-            {
-                if (leaseRecord.OpenCount != 0)
-                {
-                    return;
-                }
-
-                _LeaseRecords.Remove(GetLeaseRecordKey(leaseRecord.ClientGuid, leaseRecord.LeaseKey));
+                OpenCifsServerLeaseRecord leaseRecord = GetOrAddLeaseRecord(clientGuid, leaseKey, fullPath);
+                leaseRecord.OpenCount++;
+                return leaseRecord;
             }
         }
 
         /// <summary>
-        /// Remove and return detached durable opens whose timeout elapsed. Their lease bookkeeping is already released;
-        /// the caller closes their file-system handles (and deletes delete-pending files) outside the lock.
+        /// Count one open fewer of a lease, removing the lease record when no open uses it.
         /// </summary>
-        /// <returns>Expired detached opens, possibly empty.</returns>
-        internal void QueueHandleRelease(OpenCifsServerDurableOpenRecord record)
+        internal void DetachLeaseOpen(OpenCifsServerLeaseRecord leaseRecord)
         {
-            lock (SyncRoot)
+            ArgumentNullException.ThrowIfNull(leaseRecord);
+
+            lock (_Sync)
             {
-                _ExpiredDurableOpens.Add(record);
+                leaseRecord.OpenCount = Math.Max(0, leaseRecord.OpenCount - 1);
+
+                if (leaseRecord.OpenCount == 0)
+                {
+                    string key = GetLeaseRecordKey(leaseRecord.ClientGuid, leaseRecord.LeaseKey);
+
+                    if (_LeaseRecords.TryGetValue(key, out OpenCifsServerLeaseRecord? current) && ReferenceEquals(current, leaseRecord))
+                    {
+                        _LeaseRecords.Remove(key);
+                    }
+                }
             }
         }
 
+        /// <summary>
+        /// Remove and return detached durable opens whose timeout elapsed, and handles queued for release. The caller
+        /// closes their file-system handles and removes them from the store.
+        /// </summary>
+        /// <returns>Records to release, possibly empty.</returns>
         internal List<OpenCifsServerDurableOpenRecord> TakeExpiredDetachedDurableOpens()
         {
-            lock (SyncRoot)
+            lock (_Sync)
             {
                 PruneExpiredDetachedDurableOpens_NoLock(DateTimeOffset.UtcNow);
                 List<OpenCifsServerDurableOpenRecord> expired = new List<OpenCifsServerDurableOpenRecord>(_ExpiredDurableOpens);
@@ -236,7 +375,7 @@ namespace OpenCIFS.Server
         /// <returns>Local file system.</returns>
         internal IOpenCifsFileSystem GetOrCreateImplicitFileSystem(string rootPath)
         {
-            lock (SyncRoot)
+            lock (_Sync)
             {
                 if (_ImplicitFileSystem == null || !string.Equals(_ImplicitFileSystemRoot, rootPath, StringComparison.Ordinal))
                 {
@@ -248,13 +387,344 @@ namespace OpenCIFS.Server
             }
         }
 
+        /// <summary>
+        /// Read, change, and write back the state of a file until the compare-and-swap succeeds.
+        /// </summary>
+        /// <param name="key">File key.</param>
+        /// <param name="mutate">Returns the replacement state, or <c>null</c> to leave the state as it is. May run several times.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>The state written, or the state read when <paramref name="mutate" /> returned <c>null</c>.</returns>
+        internal async Task<OpenCifsSharedFileState> UpdateFileStateAsync(OpenCifsSharedFileKey key, Func<OpenCifsSharedFileState, OpenCifsSharedFileState?> mutate, CancellationToken cancellationToken)
+        {
+            await EnsureRegisteredAsync(cancellationToken).ConfigureAwait(false);
+            int attempt = 0;
+
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                OpenCifsSharedFileState current = await Store.GetFileStateAsync(key, cancellationToken).ConfigureAwait(false);
+                OpenCifsSharedFileState? replacement = mutate(current);
+
+                if (replacement == null)
+                {
+                    return current;
+                }
+
+                if (await Store.TryReplaceFileStateAsync(current, replacement, cancellationToken).ConfigureAwait(false))
+                {
+                    return replacement;
+                }
+
+                attempt++;
+
+                if (attempt > 8)
+                {
+                    // Contended file: back off a little so the competing updates can finish.
+                    await Task.Delay(Math.Min(attempt, 20), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Read the state of a file after making sure this instance is registered.
+        /// </summary>
+        internal async Task<OpenCifsSharedFileState> GetFileStateAsync(OpenCifsSharedFileKey key, CancellationToken cancellationToken)
+        {
+            await EnsureRegisteredAsync(cancellationToken).ConfigureAwait(false);
+            return await Store.GetFileStateAsync(key, cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Break the caching that opens of a file hold, on any instance sharing <see cref="Store" />, because something
+        /// outside SMB is about to use the file (for example an NFS or S3 write). The call sends the break
+        /// notifications, waits for the acknowledgments up to <see cref="BreakAcknowledgmentTimeout" />, and lowers
+        /// the caching of opens whose clients did not answer in time ([MS-SMB2] 3.3.4.6, 3.3.4.7, 3.3.2.1, 3.3.2.5).
+        /// When it returns, no open of the file holds the caching that <paramref name="reason" /> conflicts with.
+        /// </summary>
+        /// <param name="file">File key, as <see cref="GetFileKey" /> computes it from the share's file system and the file's stable identifier.</param>
+        /// <param name="reason">What the external access does.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Number of opens whose caching was broken.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="file" /> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="reason" /> is not defined.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<int> BreakFileCachingAsync(OpenCifsSharedFileKey file, OpenCifsCachingBreakReason reason, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(file);
+            Smb2LeaseState mask = GetBreakMask(reason);
+            int broken = 0;
+
+            for (int attempt = 0; attempt < MaximumBreakRounds; attempt++)
+            {
+                OpenCifsSharedFileState state = await GetFileStateAsync(file, cancellationToken).ConfigureAwait(false);
+                int holders = 0;
+
+                for (int index = 0; index < state.Opens.Count; index++)
+                {
+                    if ((state.Opens[index].EffectiveCaching & mask) != 0)
+                    {
+                        holders++;
+                    }
+                }
+
+                if (holders == 0)
+                {
+                    return broken;
+                }
+
+                broken += holders;
+                await BreakHoldersAsync(state, null, holder => mask, cancellationToken).ConfigureAwait(false);
+            }
+
+            return broken;
+        }
+
+        /// <summary>
+        /// Caching an external access of kind <paramref name="reason" /> conflicts with ([MS-FSA] 2.1.4.12).
+        /// </summary>
+        /// <param name="reason">Reason.</param>
+        /// <returns>Lease-state bits to break.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="reason" /> is not defined.</exception>
+        public static Smb2LeaseState GetBreakMask(OpenCifsCachingBreakReason reason)
+        {
+            switch (reason)
+            {
+                case OpenCifsCachingBreakReason.Read:
+                    return Smb2LeaseState.WriteCaching;
+                case OpenCifsCachingBreakReason.Write:
+                    return Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching;
+                case OpenCifsCachingBreakReason.NamespaceChange:
+                    return Smb2LeaseState.HandleCaching;
+                case OpenCifsCachingBreakReason.All:
+                    return Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching | Smb2LeaseState.HandleCaching;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(reason), "Unknown caching break reason.");
+            }
+        }
+
+        /// <summary>
+        /// Send breaks to the opens of <paramref name="state" /> whose caching intersects the mask chosen for them,
+        /// except <paramref name="requester" /> and opens sharing its lease, and wait for them.
+        /// </summary>
+        /// <returns><c>true</c> when at least one break was sent.</returns>
+        internal async Task<bool> BreakHoldersAsync(OpenCifsSharedFileState state, OpenCifsSharedOpen? requester, Func<OpenCifsSharedOpen, Smb2LeaseState> maskSelector, CancellationToken cancellationToken)
+        {
+            List<Task<OpenCifsSharedBreakResult>> breaks = new List<Task<OpenCifsSharedBreakResult>>();
+            HashSet<string> leases = new HashSet<string>(StringComparer.Ordinal);
+
+            for (int index = 0; index < state.Opens.Count; index++)
+            {
+                OpenCifsSharedOpen holder = state.Opens[index];
+
+                if (requester != null && (string.Equals(holder.OpenId, requester.OpenId, StringComparison.Ordinal) || holder.SharesLeaseWith(requester)))
+                {
+                    continue;
+                }
+
+                Smb2LeaseState mask = maskSelector(holder) & (Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching | Smb2LeaseState.HandleCaching);
+
+                if ((holder.EffectiveCaching & mask) == 0)
+                {
+                    continue;
+                }
+
+                // One break per lease: the owner breaks the lease for all of its opens.
+                if (holder.LeaseKey.HasValue &&
+                    !leases.Add(holder.InstanceId + "|" + holder.ClientGuid.ToString("N") + "|" + holder.LeaseKey.Value.ToString("N")))
+                {
+                    continue;
+                }
+
+                breaks.Add(SendBreakAsync(new OpenCifsSharedBreakRequest(state.Key, holder.OpenId, holder.InstanceId, mask, InstanceId), cancellationToken));
+            }
+
+            if (breaks.Count == 0)
+            {
+                return false;
+            }
+
+            OpenCifsServerTelemetry.RecordSharedBreaks(breaks.Count);
+            bool instanceUnavailable = false;
+
+            using (CancellationTokenSource bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                // The owner enforces the acknowledgment timeout; this bound only protects against an owner that never
+                // answers at all.
+                bound.CancelAfter(BreakAcknowledgmentTimeout + BreakAnswerGrace);
+
+                for (int index = 0; index < breaks.Count; index++)
+                {
+                    try
+                    {
+                        OpenCifsSharedBreakResult result = await breaks[index].WaitAsync(bound.Token).ConfigureAwait(false);
+
+                        if (result.Outcome == OpenCifsSharedBreakOutcome.InstanceUnavailable)
+                        {
+                            instanceUnavailable = true;
+                        }
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        instanceUnavailable = true;
+                    }
+                }
+            }
+
+            if (instanceUnavailable)
+            {
+                // The opens of an instance that stopped answering stay until its lease lapses and the store releases
+                // them; wait for the state to change instead of spinning.
+                TimeSpan wait = InstanceLeaseDuration < BreakAcknowledgmentTimeout ? InstanceLeaseDuration : BreakAcknowledgmentTimeout;
+                await Store.WaitForFileStateChangeAsync(state.Key, state.Version, wait, cancellationToken).ConfigureAwait(false);
+            }
+
+            return true;
+        }
+
+        private async Task<OpenCifsSharedBreakResult> SendBreakAsync(OpenCifsSharedBreakRequest request, CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (string.Equals(request.TargetInstanceId, InstanceId, StringComparison.Ordinal))
+                {
+                    return await _BreakHandler.HandleBreakAsync(request, cancellationToken).ConfigureAwait(false);
+                }
+
+                return await Store.SendBreakAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                return new OpenCifsSharedBreakResult(request.TargetOpenId, OpenCifsSharedBreakOutcome.InstanceUnavailable, request.BreakCaching);
+            }
+        }
+
+        private const int MaximumBreakRounds = 8;
+        private static readonly TimeSpan BreakAnswerGrace = TimeSpan.FromSeconds(5);
+        private readonly object _Sync = new object();
+        private readonly SemaphoreSlim _RegistrationGate = new SemaphoreSlim(1, 1);
+        private readonly CancellationTokenSource _Fenced = new CancellationTokenSource();
+        private readonly BreakHandler _BreakHandler;
         private readonly List<OpenCifsServerDurableOpenRecord> _ExpiredDurableOpens = new List<OpenCifsServerDurableOpenRecord>();
-        private IOpenCifsFileSystem? _ImplicitFileSystem;
-        private string? _ImplicitFileSystemRoot;
-        private readonly HashSet<OpenCifsServerHost> _Hosts = new HashSet<OpenCifsServerHost>();
+        private readonly ConcurrentDictionary<OpenCifsServerHost, byte> _Hosts = new ConcurrentDictionary<OpenCifsServerHost, byte>();
         private readonly Dictionary<ulong, OpenCifsServerDurableOpenRecord> _DetachedDurableOpens = new Dictionary<ulong, OpenCifsServerDurableOpenRecord>();
         private readonly Dictionary<string, OpenCifsServerLeaseRecord> _LeaseRecords = new Dictionary<string, OpenCifsServerLeaseRecord>(StringComparer.Ordinal);
-        private ulong _NextFileId = 1;
+        private static readonly ConditionalWeakTable<IOpenCifsFileSystem, LocalVolumeId> _LocalVolumeIds = new ConditionalWeakTable<IOpenCifsFileSystem, LocalVolumeId>();
+        private IOpenCifsFileSystem? _ImplicitFileSystem;
+        private string? _ImplicitFileSystemRoot;
+        private long _NextFileId;
+        private long _LastRenewalTicks;
+        private bool _Registered;
+        private readonly bool _PrivateStore;
+        private static readonly TimeSpan PrivateStoreLeaseDuration = TimeSpan.FromDays(36500);
+
+        private async Task RegisterOrRenewAsync(CancellationToken cancellationToken)
+        {
+            await _RegistrationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                if (!Volatile.Read(ref _Registered))
+                {
+                    await Store.RegisterInstanceAsync(InstanceId, EffectiveLeaseDuration, _BreakHandler, cancellationToken).ConfigureAwait(false);
+                    Interlocked.Exchange(ref _LastRenewalTicks, Environment.TickCount64);
+                    Volatile.Write(ref _Registered, true);
+                    return;
+                }
+
+                if (_PrivateStore || Environment.TickCount64 - Interlocked.Read(ref _LastRenewalTicks) < InstanceLeaseDuration.TotalMilliseconds / 3)
+                {
+                    return;
+                }
+
+                await RenewCoreAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _RegistrationGate.Release();
+            }
+        }
+
+        private async Task RenewAsync(CancellationToken cancellationToken)
+        {
+            await _RegistrationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                if (!Volatile.Read(ref _Registered))
+                {
+                    await Store.RegisterInstanceAsync(InstanceId, EffectiveLeaseDuration, _BreakHandler, cancellationToken).ConfigureAwait(false);
+                    Interlocked.Exchange(ref _LastRenewalTicks, Environment.TickCount64);
+                    Volatile.Write(ref _Registered, true);
+                    return;
+                }
+
+                await RenewCoreAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _RegistrationGate.Release();
+            }
+        }
+
+        private async Task RenewCoreAsync(CancellationToken cancellationToken)
+        {
+            if (await Store.RenewInstanceAsync(InstanceId, cancellationToken).ConfigureAwait(false))
+            {
+                Interlocked.Exchange(ref _LastRenewalTicks, Environment.TickCount64);
+                return;
+            }
+
+            // The store already released this instance's state: its opens no longer conflict with anyone, so every
+            // connection must go. Register again so that new connections work.
+            OpenCifsServerTelemetry.RecordInstanceFenced();
+            _Fenced.Cancel();
+            LocalOpens.Clear();
+            await Store.RegisterInstanceAsync(InstanceId, EffectiveLeaseDuration, _BreakHandler, cancellationToken).ConfigureAwait(false);
+            Interlocked.Exchange(ref _LastRenewalTicks, Environment.TickCount64);
+        }
+
+        /// <summary>
+        /// A private store has no other instance to protect, so its registration is not allowed to lapse while the
+        /// instance is idle.
+        /// </summary>
+        private TimeSpan EffectiveLeaseDuration
+        {
+            get
+            {
+                return _PrivateStore ? PrivateStoreLeaseDuration : InstanceLeaseDuration;
+            }
+        }
+
+        private async Task UnregisterAsync()
+        {
+            await _RegistrationGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+            try
+            {
+                if (!Volatile.Read(ref _Registered))
+                {
+                    return;
+                }
+
+                Volatile.Write(ref _Registered, false);
+
+                try
+                {
+                    await Store.UnregisterInstanceAsync(InstanceId, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                }
+            }
+            finally
+            {
+                _RegistrationGate.Release();
+            }
+        }
 
         private void PruneExpiredDetachedDurableOpens_NoLock(DateTimeOffset utcNow)
         {
@@ -306,6 +776,44 @@ namespace OpenCIFS.Server
         private static string GetLeaseRecordKey(Guid clientGuid, byte[] leaseKey)
         {
             return clientGuid.ToString("D", System.Globalization.CultureInfo.InvariantCulture) + ":" + Convert.ToHexString(leaseKey);
+        }
+
+        private sealed class LocalVolumeId
+        {
+            public LocalVolumeId(string value)
+            {
+                Value = value;
+            }
+
+            public string Value { get; }
+        }
+
+        private sealed class BreakHandler : IOpenCifsSharedStateBreakHandler
+        {
+            public BreakHandler(OpenCifsServerSharedState owner)
+            {
+                _Owner = owner;
+            }
+
+            public async Task<OpenCifsSharedBreakResult> HandleBreakAsync(OpenCifsSharedBreakRequest request, CancellationToken cancellationToken)
+            {
+                ArgumentNullException.ThrowIfNull(request);
+
+                if (_Owner.LocalOpens.TryGetValue(request.TargetOpenId, out Func<OpenCifsSharedBreakRequest, CancellationToken, Task<OpenCifsSharedBreakResult>>? handler))
+                {
+                    return await handler(request, cancellationToken).ConfigureAwait(false);
+                }
+
+                // The store lists an open this instance no longer has (it closed meanwhile, or the instance restarted
+                // under the same identifier): drop it so it stops conflicting.
+                await _Owner.UpdateFileStateAsync(
+                    request.File,
+                    state => state.FindOpen(request.TargetOpenId) == null ? null : state.WithoutOpen(request.TargetOpenId),
+                    cancellationToken).ConfigureAwait(false);
+                return new OpenCifsSharedBreakResult(request.TargetOpenId, OpenCifsSharedBreakOutcome.OpenClosed, Smb2LeaseState.None);
+            }
+
+            private readonly OpenCifsServerSharedState _Owner;
         }
     }
 }

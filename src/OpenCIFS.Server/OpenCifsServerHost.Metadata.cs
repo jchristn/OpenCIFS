@@ -39,6 +39,28 @@ namespace OpenCIFS.Server
         public async Task<OpenCifsServerOperationResult<Smb2QueryInfoResponse>> HandleQueryInfoAsync(ulong sessionId, uint treeId, Smb2QueryInfoRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
+            ServerOpenRecord? openRecord = FindGatedOpen(sessionId, treeId, request.PersistentFileId, request.VolatileFileId);
+
+            if (openRecord == null)
+            {
+                return await HandleQueryInfoCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+
+            await EnterOpenGateAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await HandleQueryInfoCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                openRecord.Gate.Release();
+            }
+        }
+
+        private async Task<OpenCifsServerOperationResult<Smb2QueryInfoResponse>> HandleQueryInfoCoreAsync(ulong sessionId, uint treeId, Smb2QueryInfoRequest request, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
@@ -169,6 +191,28 @@ namespace OpenCIFS.Server
         public async Task<OpenCifsServerOperationResult<Smb2SetInfoResponse>> HandleSetInfoAsync(ulong sessionId, uint treeId, Smb2SetInfoRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
+            ServerOpenRecord? openRecord = FindGatedOpen(sessionId, treeId, request.PersistentFileId, request.VolatileFileId);
+
+            if (openRecord == null)
+            {
+                return await HandleSetInfoCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+
+            await EnterOpenGateAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await HandleSetInfoCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                openRecord.Gate.Release();
+            }
+        }
+
+        private async Task<OpenCifsServerOperationResult<Smb2SetInfoResponse>> HandleSetInfoCoreAsync(ulong sessionId, uint treeId, Smb2SetInfoRequest request, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
@@ -282,6 +326,8 @@ namespace OpenCIFS.Server
                         return NtStatus.InvalidParameter;
                     }
 
+                    // [MS-FSA] 2.1.5.15.1: setting the allocation breaks other opens' read and write caching.
+                    await BreakForOperationAsync(openRecord, Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
                     await openRecord.FileSystem!.SetAllocationSizeAsync(openRecord.CallerContext!, openRecord.Handle!, (long)allocationInformation.AllocationSize, cancellationToken).ConfigureAwait(false);
                     await NoteChangeTimeAsync(openRecord, cancellationToken).ConfigureAwait(false);
                     PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size);
@@ -304,6 +350,8 @@ namespace OpenCIFS.Server
                         return NtStatus.InvalidParameter;
                     }
 
+                    // [MS-FSA] 2.1.5.15.4: setting the end of file breaks other opens' read and write caching.
+                    await BreakForOperationAsync(openRecord, Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
                     OpenCifsFileTimestampUpdates updates = GetModificationTimestampUpdates(openRecord, updateLastWrite: true);
                     await openRecord.FileSystem!.SetEndOfFileAsync(openRecord.CallerContext!, openRecord.Handle!, (long)endOfFileInformation.EndOfFile, updates, cancellationToken).ConfigureAwait(false);
                     PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size | ToChangeNotifyFilter(updates));
@@ -471,6 +519,7 @@ namespace OpenCIFS.Server
             }
 
             FileMetadata metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle!, cancellationToken).ConfigureAwait(false));
+            bool deletePendingNow = await IsSharedDeletePendingAsync(openRecord, cancellationToken).ConfigureAwait(false);
             FileBasicInformation basicInformation = new FileBasicInformation
             {
                 CreationTime = metadata.CreationTime,
@@ -483,8 +532,8 @@ namespace OpenCIFS.Server
             {
                 AllocationSize = metadata.AllocationSize,
                 EndOfFile = metadata.EndOfFile,
-                NumberOfLinks = openRecord.State.IsDeletePending && metadata.NumberOfLinks != 0 ? metadata.NumberOfLinks - 1 : metadata.NumberOfLinks,
-                DeletePending = openRecord.State.IsDeletePending,
+                NumberOfLinks = deletePendingNow && metadata.NumberOfLinks != 0 ? metadata.NumberOfLinks - 1 : metadata.NumberOfLinks,
+                DeletePending = deletePendingNow,
                 Directory = openRecord.IsDirectory
             };
 
@@ -808,7 +857,7 @@ namespace OpenCIFS.Server
         {
             if (!deletePending)
             {
-                SetDeletePendingForFile(openRecord, deletePending: false);
+                await SetSharedDeletePendingAsync(openRecord, deletePending: false, cancellationToken).ConfigureAwait(false);
                 return NtStatus.Success;
             }
 
@@ -816,7 +865,9 @@ namespace OpenCIFS.Server
 
             if (status == NtStatus.Success)
             {
-                SetDeletePendingForFile(openRecord, deletePending: true);
+                // [MS-FSA] 2.1.5.15.3: setting delete-pending breaks other opens' handle caching ([MS-FSA] 2.1.4.12).
+                await BreakForOperationAsync(openRecord, Smb2LeaseState.HandleCaching, cancellationToken).ConfigureAwait(false);
+                await SetSharedDeletePendingAsync(openRecord, deletePending: true, cancellationToken).ConfigureAwait(false);
             }
 
             return status;
@@ -972,7 +1023,9 @@ namespace OpenCIFS.Server
             // existing open of that directory holding DELETE, or not sharing write, is STATUS_SHARING_VIOLATION.
             uint destinationDirectoryAccess = openRecord.IsDirectory ? FileAppendData : FileWriteData | Synchronize;
 
-            if (!TryValidateCreateOpenSemantics(fileSystem, destinationParent.FileId, OpenCifsServerPathUtilities.CombineLogical(openRecord.ShareName, OpenCifsServerPathUtilities.GetParent(destinationPath) ?? string.Empty), destinationDirectoryAccess, FileShareRead | FileShareWrite, out NtStatus destinationDirectoryStatus))
+            NtStatus destinationDirectoryStatus = await CheckSharedOpenAsync(fileSystem, destinationParent.FileId, OpenCifsServerPathUtilities.CombineLogical(openRecord.ShareName, OpenCifsServerPathUtilities.GetParent(destinationPath) ?? string.Empty), destinationDirectoryAccess, FileShareRead | FileShareWrite, cancellationToken).ConfigureAwait(false);
+
+            if (destinationDirectoryStatus != NtStatus.Success)
             {
                 return destinationDirectoryStatus;
             }
@@ -997,11 +1050,14 @@ namespace OpenCIFS.Server
                     return NtStatus.ObjectNameCollision;
                 }
 
-                if (HasOpenRecordsForFile(fileSystem, destination.FileId))
+                if (await HasSharedOpensAsync(fileSystem, destination.FileId, excludedOpenId: null, cancellationToken).ConfigureAwait(false))
                 {
                     return NtStatus.AccessDenied;
                 }
             }
+
+            // [MS-FSA] 2.1.5.15.12: a rename breaks other opens' handle caching ([MS-FSA] 2.1.4.12).
+            await BreakForOperationAsync(openRecord, Smb2LeaseState.HandleCaching, cancellationToken).ConfigureAwait(false);
 
             string sourceFullPath = openRecord.FullPath;
             string destinationFullPath = OpenCifsServerPathUtilities.CombineLogical(openRecord.ShareName, destinationPath);

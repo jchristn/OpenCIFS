@@ -13,41 +13,101 @@
     using OpenCIFS.Transport;
 
     /// <summary>
-    /// Direct-TCP SMB server loop that exposes one connection-scoped <see cref="OpenCifsServerHost" /> per accepted socket while sharing server-wide state.
+    /// Direct-TCP SMB server loop that exposes one connection-scoped <see cref="OpenCifsServerHost" /> per accepted
+    /// socket while sharing the state of one server instance (<see cref="SharedState" />).
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Requests are processed concurrently: every connection reads its packets in order, and each packet is dispatched
+    /// on its own task, so a slow storage call on one session does not hold up another session or connection.
+    /// Ordering the protocol needs is kept: packets of a connection are decoded and recorded in arrival order,
+    /// compounded requests run in order ([MS-SMB2] 3.3.5.2.7), requests on one open run one at a time, and a request
+    /// that waits (an oplock or lease break, a blocking byte-range lock) answers with an interim STATUS_PENDING response
+    /// first ([MS-SMB2] 3.3.4.2), so responses can complete out of order.
+    /// </para>
+    /// <para>Thread safety: <see cref="RunAsync" /> may run once at a time; the other members are thread-safe.</para>
+    /// </remarks>
     public sealed class OpenCifsDirectTcpServer
     {
         /// <summary>
         /// Initialize the direct-TCP server.
         /// </summary>
         /// <param name="options">Listener and default host options.</param>
-        /// <param name="hostFactory">Optional per-connection host factory.</param>
+        /// <param name="hostFactory">Optional per-connection host factory. Hosts it creates should use <see cref="SharedState" />; a host with other state does not take part in this server's shared-state registration.</param>
         /// <param name="exceptionHandler">Optional callback for per-connection exceptions.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="options" /> is null.</exception>
         public OpenCifsDirectTcpServer(OpenCifsServerOptions options, Func<OpenCifsServerHost>? hostFactory = null, Action<Exception>? exceptionHandler = null)
         {
             _Options = options ?? throw new ArgumentNullException(nameof(options), "Options cannot be null.");
-            OpenCifsServerSharedState sharedState = new OpenCifsServerSharedState();
+            SharedState = new OpenCifsServerSharedState(_Options);
+            OpenCifsServerSharedState sharedState = SharedState;
             _HostFactory = hostFactory ?? (() => new OpenCifsServerHost(_Options, sharedState));
             _ExceptionHandler = exceptionHandler ?? (_ => { });
         }
 
         /// <summary>
-        /// Run the listener until cancellation is requested.
+        /// Initialize the direct-TCP server around existing instance state.
+        /// </summary>
+        /// <param name="options">Listener and default host options.</param>
+        /// <param name="sharedState">State of this server instance; every host the factory creates must use it.</param>
+        /// <param name="hostFactory">Per-connection host factory, given <paramref name="sharedState" />.</param>
+        /// <param name="exceptionHandler">Optional callback for per-connection exceptions.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="options" />, <paramref name="sharedState" />, or <paramref name="hostFactory" /> is null.</exception>
+        public OpenCifsDirectTcpServer(OpenCifsServerOptions options, OpenCifsServerSharedState sharedState, Func<OpenCifsServerSharedState, OpenCifsServerHost> hostFactory, Action<Exception>? exceptionHandler = null)
+        {
+            _Options = options ?? throw new ArgumentNullException(nameof(options), "Options cannot be null.");
+            SharedState = sharedState ?? throw new ArgumentNullException(nameof(sharedState), "SharedState cannot be null.");
+            ArgumentNullException.ThrowIfNull(hostFactory);
+            _HostFactory = () => hostFactory(sharedState);
+            _ExceptionHandler = exceptionHandler ?? (_ => { });
+        }
+
+        /// <summary>
+        /// State of this server instance: its shared-state store registration, durable opens, and leases. Never null.
+        /// </summary>
+        public OpenCifsServerSharedState SharedState { get; }
+
+        /// <summary>
+        /// Break the oplocks and leases that opens of a file hold, on this instance and on every other instance sharing
+        /// its store, before something outside SMB uses the file (see
+        /// <see cref="OpenCifsServerSharedState.BreakFileCachingAsync" />).
+        /// </summary>
+        /// <param name="fileSystem">File system of the share that holds the file.</param>
+        /// <param name="fileId">Stable file identifier (<see cref="OpenCifsFileInformation.FileId" />).</param>
+        /// <param name="reason">What the external access does.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Number of opens whose caching was broken.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="fileSystem" /> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="reason" /> is not defined.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public Task<int> BreakFileCachingAsync(IOpenCifsFileSystem fileSystem, ulong fileId, OpenCifsCachingBreakReason reason, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(fileSystem);
+            return SharedState.BreakFileCachingAsync(OpenCifsServerSharedState.GetFileKey(fileSystem, fileId), reason, cancellationToken);
+        }
+
+        /// <summary>
+        /// Run the listener until cancellation is requested. While it runs the instance stays registered in its
+        /// shared-state store (<see cref="OpenCifsServerSharedState.RunInstanceLeaseAsync" />); when it stops, the
+        /// instance unregisters, which releases everything it still holds there.
         /// </summary>
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>Completion task.</returns>
+        /// <exception cref="OpenCifsServerStateException">Thrown when the server is already running.</exception>
         public async Task RunAsync(CancellationToken cancellationToken = default)
         {
-            if (_IsRunning)
+            if (Interlocked.Exchange(ref _IsRunning, 1) != 0)
             {
                 throw new OpenCifsServerStateException("The direct-TCP server is already running.");
             }
 
-            _IsRunning = true;
             object? listenerTelemetryToken = null;
+            using CancellationTokenSource leaseStop = new CancellationTokenSource();
+            Task leaseTask = Task.CompletedTask;
 
             try
             {
+                // The listener starts before the first await, so a bind failure faults the returned task at once.
                 IPAddress bindAddress = ResolveBindAddress(_Options.BindAddress);
                 TcpListener listener = new TcpListener(bindAddress, _Options.BindPort);
                 listener.Start();
@@ -55,6 +115,16 @@
 
                 try
                 {
+                    try
+                    {
+                        await SharedState.EnsureRegisteredAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                    }
+
+                    leaseTask = SharedState.RunInstanceLeaseAsync(leaseStop.Token);
+
                     while (!cancellationToken.IsCancellationRequested)
                     {
                         TcpClient client;
@@ -87,8 +157,19 @@
             }
             finally
             {
+                leaseStop.Cancel();
+
+                try
+                {
+                    await leaseTask.ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    _ExceptionHandler(exception);
+                }
+
                 OpenCifsServerTelemetry.ListenerStopped(listenerTelemetryToken);
-                _IsRunning = false;
+                Volatile.Write(ref _IsRunning, 0);
             }
         }
 
@@ -123,176 +204,91 @@
             // Each connection's packets are independent root traces; never parent them on whatever span started the listener.
             Activity.Current = null;
             long connectionTelemetryStart = OpenCifsServerTelemetry.ConnectionOpened();
-            string closeReason = OpenCifsServerTelemetry.CloseReasonClientClosed;
             IPEndPoint? peerEndPoint = TryGetEndPoint(client, remote: true);
             int localPort = TryGetEndPoint(client, remote: false)?.Port ?? _Options.BindPort;
 
             using (client)
+            using (CancellationTokenSource connectionCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, SharedState.FencedToken))
             {
                 client.NoDelay = true;
                 using NetworkStream networkStream = client.GetStream();
                 FramedPipeConnection connection = FramedPipeConnection.Create(networkStream, new DirectTcpFrameProtocol());
                 OpenCifsServerHost host = _HostFactory();
                 host.RemoteEndPoint = peerEndPoint;
-                bool connectionFaultHandled = false;
+                ConnectionContext context = new ConnectionContext(host, connection, connectionCancellation, peerEndPoint, localPort);
                 connection.Start();
+                Task flushTask = FlushAsyncResponsesLoopAsync(context);
 
                 try
                 {
-                    Task<byte[]> readTask = connection.ReadAsync(cancellationToken).AsTask();
-                    Task asyncResponseTask = host.WaitForAsyncResponseAsync(cancellationToken);
+                    TaskCompletionSource<bool> previousDecode = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    previousDecode.TrySetResult(true);
 
-                    while (!cancellationToken.IsCancellationRequested)
+                    while (!context.Token.IsCancellationRequested)
                     {
-                        Task completedTask;
-                        Task pollTask = Task.Delay(50, cancellationToken);
-
-                        try
-                        {
-                            completedTask = await Task.WhenAny(readTask, asyncResponseTask, pollTask).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                        {
-                            break;
-                        }
-
-                        if (completedTask != readTask)
-                        {
-                            await FlushReadyAsyncResponsesAsync(host, connection, cancellationToken).ConfigureAwait(false);
-
-                            if (completedTask == asyncResponseTask)
-                            {
-                                asyncResponseTask = host.WaitForAsyncResponseAsync(cancellationToken);
-                            }
-
-                            continue;
-                        }
-
                         byte[] requestPayload;
 
                         try
                         {
-                            requestPayload = await readTask.ConfigureAwait(false);
+                            requestPayload = await connection.ReadAsync(context.Token).ConfigureAwait(false);
                         }
                         catch (ChannelClosedException)
                         {
                             break;
                         }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
                         {
                             break;
                         }
 
-                        using (OpenCifsServerPacketScope packetScope = new OpenCifsServerPacketScope(peerEndPoint, localPort, requestPayload.Length))
-                        {
-                            try
-                            {
-                                byte[]? responsePayload;
-                                IReadOnlyList<OpenCifsServerCredentialRequest>? credentialRequests;
-
-                                // Host credential lookups (IOpenCifsCredentialResolver) may be slow or remote, so they
-                                // run before the state lock is taken and their results are handed to the dispatch.
-                                await host.DispatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-                                try
-                                {
-                                    credentialRequests = host.CollectSessionSetupCredentialRequests(requestPayload);
-                                }
-                                finally
-                                {
-                                    host.DispatchGate.Release();
-                                }
-
-                                if (credentialRequests != null)
-                                {
-                                    await host.PrefetchSessionSetupCredentialsAsync(credentialRequests, cancellationToken).ConfigureAwait(false);
-                                }
-
-                                // Every connection serializes on the server-wide state lock; the queued stage is the
-                                // contention signal an operator needs when latency climbs with connection count.
-                                packetScope.BeginStage(OpenCifsServerTelemetry.StageQueued);
-                                OpenCifsServerTelemetry.LockWaiting.Add(1);
-
-                                await host.DispatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-                                try
-                                {
-                                    OpenCifsServerTelemetry.LockWaiting.Add(-1);
-                                    try
-                                    {
-                                        responsePayload = await DispatchRequestAsync(host, requestPayload, packetScope, cancellationToken).ConfigureAwait(false);
-                                    }
-                                    finally
-                                    {
-                                        host.ClearPrefetchedCredentials();
-                                    }
-                                }
-                                finally
-                                {
-                                    host.DispatchGate.Release();
-                                }
-
-                                if (responsePayload != null)
-                                {
-                                    packetScope.BeginStage(OpenCifsServerTelemetry.StageSend);
-                                    await connection.WriteAsync(responsePayload, cancellationToken).ConfigureAwait(false);
-                                    packetScope.ResponseWritten(responsePayload.Length);
-                                }
-
-                                packetScope.Complete();
-                            }
-                            catch (Exception exception)
-                            {
-                                packetScope.Fail(exception);
-                                throw;
-                            }
-                        }
-
-                        await FlushReadyAsyncResponsesAsync(host, connection, cancellationToken).ConfigureAwait(false);
-                        readTask = connection.ReadAsync(cancellationToken).AsTask();
-                        asyncResponseTask = host.WaitForAsyncResponseAsync(cancellationToken);
+                        // Packets are decoded and recorded one after another in arrival order (a CANCEL must find the
+                        // request it follows), then dispatched concurrently.
+                        TaskCompletionSource<bool> decoded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        Task decodeTurn = previousDecode.Task;
+                        previousDecode = decoded;
+                        context.Track(Task.Run(() => ProcessPacketAsync(context, requestPayload, decodeTurn, decoded)));
                     }
                 }
                 catch (IOException)
                 {
-                    closeReason = OpenCifsServerTelemetry.CloseReasonTransportError;
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
                 }
                 catch (ObjectDisposedException)
                 {
-                    closeReason = OpenCifsServerTelemetry.CloseReasonTransportError;
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
                 }
                 catch (SocketException)
                 {
-                    closeReason = OpenCifsServerTelemetry.CloseReasonTransportError;
-                }
-                catch (ProtocolEncodingException exception)
-                {
-                    closeReason = OpenCifsServerTelemetry.CloseReasonProtocolError;
-                    connectionFaultHandled = true;
-                    _ExceptionHandler(exception);
-                }
-                catch (ProtocolValidationException exception)
-                {
-                    closeReason = OpenCifsServerTelemetry.CloseReasonProtocolError;
-                    connectionFaultHandled = true;
-                    _ExceptionHandler(exception);
-                }
-                catch (Exception exception)
-                {
-                    closeReason = OpenCifsServerTelemetry.CloseReasonServerError;
-                    connectionFaultHandled = true;
-                    _ExceptionHandler(exception);
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
                 }
                 finally
                 {
+                    // Requests still running end first (their waits observe the connection token), then the
+                    // connection's sessions and opens are released.
+                    context.Cancel();
+                    await context.WaitForPacketsAsync().ConfigureAwait(false);
+
+                    try
+                    {
+                        await flushTask.ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (exception is not OutOfMemoryException)
+                    {
+                    }
+
+                    string closeReason = context.CloseReason;
+
                     if (closeReason == OpenCifsServerTelemetry.CloseReasonClientClosed && cancellationToken.IsCancellationRequested)
                     {
                         closeReason = OpenCifsServerTelemetry.CloseReasonShutdown;
                     }
 
-                    // Cleanup runs to completion even when the listener is stopping, so it does not observe the token.
-                    await host.DispatchGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (context.FaultException != null)
+                    {
+                        _ExceptionHandler(context.FaultException);
+                    }
 
+                    // Cleanup runs to completion even when the listener is stopping, so it does not observe the token.
                     try
                     {
                         await host.HandleTransportDisconnectAsync(CancellationToken.None).ConfigureAwait(false);
@@ -300,10 +296,6 @@
                     catch (Exception exception) when (exception is not OutOfMemoryException)
                     {
                         _ExceptionHandler(exception);
-                    }
-                    finally
-                    {
-                        host.DispatchGate.Release();
                     }
 
                     host.UnregisterFromSharedState();
@@ -332,22 +324,9 @@
                     catch (IOException)
                     {
                     }
-                    catch (ProtocolEncodingException) when (connectionFaultHandled)
+                    catch (Exception exception) when (context.FaultException != null)
                     {
-                    }
-                    catch (ProtocolValidationException) when (connectionFaultHandled)
-                    {
-                    }
-                    catch (Exception) when (connectionFaultHandled)
-                    {
-                    }
-                    catch (ProtocolEncodingException exception)
-                    {
-                        _ExceptionHandler(exception);
-                    }
-                    catch (ProtocolValidationException exception)
-                    {
-                        _ExceptionHandler(exception);
+                        _ = exception;
                     }
                     catch (Exception exception)
                     {
@@ -356,6 +335,159 @@
 
                     OpenCifsServerTelemetry.ConnectionClosed(connectionTelemetryStart, closeReason);
                 }
+            }
+        }
+
+        private static async Task ProcessPacketAsync(ConnectionContext context, byte[] requestPayload, Task decodeTurn, TaskCompletionSource<bool> decoded)
+        {
+            Activity.Current = null;
+            OpenCifsServerHost host = context.Host;
+            host.BeginPacket(allowAsync: true);
+            DecodedPacket? packet = null;
+            bool holdsSetupGate = false;
+
+            using (OpenCifsServerPacketScope packetScope = new OpenCifsServerPacketScope(context.PeerEndPoint, context.LocalPort, requestPayload.Length))
+            {
+                try
+                {
+                    packetScope.BeginStage(OpenCifsServerTelemetry.StageQueued);
+
+                    try
+                    {
+                        await decodeTurn.ConfigureAwait(false);
+                        packetScope.BeginStage(OpenCifsServerTelemetry.StageDecode);
+                        packet = DecodePacket(host, requestPayload, packetScope);
+                    }
+                    finally
+                    {
+                        decoded.TrySetResult(true);
+                    }
+
+                    byte[]? responsePayload;
+
+                    if (packet.IsCancel)
+                    {
+                        packetScope.BeginStage(OpenCifsServerTelemetry.StageDispatch);
+                        responsePayload = DispatchCancelPacket(host, packet, packetScope);
+                    }
+                    else
+                    {
+                        IReadOnlyList<OpenCifsServerCredentialRequest>? credentialRequests = packet.Smb2Packet != null
+                            ? host.CollectSessionSetupCredentialRequests(packet.Smb2Packet)
+                            : null;
+
+                        // Host credential lookups (IOpenCifsCredentialResolver) may be slow or remote; they run before
+                        // the session setup is dispatched and their results are handed to it.
+                        if (credentialRequests != null)
+                        {
+                            await host.PrefetchSessionSetupCredentialsAsync(credentialRequests, context.Token).ConfigureAwait(false);
+                        }
+
+                        if (packet.IsSetup)
+                        {
+                            // NEGOTIATE and SESSION_SETUP change connection-wide state; they run one at a time.
+                            packetScope.BeginStage(OpenCifsServerTelemetry.StageQueued);
+                            await host.SetupGate.WaitAsync(context.Token).ConfigureAwait(false);
+                            holdsSetupGate = true;
+                        }
+
+                        packetScope.BeginStage(OpenCifsServerTelemetry.StageDispatch);
+                        responsePayload = await DispatchDecodedAsync(host, packet, packetScope, context.Token).ConfigureAwait(false);
+                    }
+
+                    if (responsePayload != null)
+                    {
+                        packetScope.BeginStage(OpenCifsServerTelemetry.StageSend);
+                        await context.SendFinalAsync(responsePayload).ConfigureAwait(false);
+                        packetScope.ResponseWritten(responsePayload.Length);
+                    }
+
+                    packetScope.Complete();
+                }
+                catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
+                {
+                    packetScope.Complete();
+                }
+                catch (ChannelClosedException)
+                {
+                    packetScope.Complete();
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
+                }
+                catch (IOException exception)
+                {
+                    packetScope.Fail(exception);
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
+                }
+                catch (ObjectDisposedException exception)
+                {
+                    packetScope.Fail(exception);
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
+                }
+                catch (SocketException exception)
+                {
+                    packetScope.Fail(exception);
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
+                }
+                catch (ProtocolEncodingException exception)
+                {
+                    packetScope.Fail(exception);
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonProtocolError, exception);
+                }
+                catch (ProtocolValidationException exception)
+                {
+                    packetScope.Fail(exception);
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonProtocolError, exception);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    packetScope.Fail(exception);
+                    context.Fault(OpenCifsServerTelemetry.CloseReasonServerError, exception);
+                }
+                finally
+                {
+                    if (holdsSetupGate)
+                    {
+                        host.SetupGate.Release();
+                    }
+
+                    if (packet != null && packet.MessageIds.Count != 0)
+                    {
+                        host.EndInFlight(packet.MessageIds);
+                    }
+
+                    host.ClearPrefetchedCredentials();
+                }
+            }
+        }
+
+        private static async Task FlushAsyncResponsesLoopAsync(ConnectionContext context)
+        {
+            try
+            {
+                while (!context.Token.IsCancellationRequested)
+                {
+                    await context.Host.WaitForAsyncResponseAsync(context.Token).ConfigureAwait(false);
+                    await context.FlushAsync().ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
+            {
+            }
+            catch (ChannelClosedException)
+            {
+                context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
+            }
+            catch (IOException)
+            {
+                context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
+            }
+            catch (ObjectDisposedException)
+            {
+                context.Fault(OpenCifsServerTelemetry.CloseReasonTransportError, null);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                context.Fault(OpenCifsServerTelemetry.CloseReasonServerError, exception);
             }
         }
 
@@ -398,15 +530,13 @@
             }
         }
 
-        private static async Task<byte[]?> DispatchRequestAsync(OpenCifsServerHost host, ReadOnlyMemory<byte> requestPayload, OpenCifsServerPacketScope packetScope, CancellationToken cancellationToken)
+        private static DecodedPacket DecodePacket(OpenCifsServerHost host, byte[] requestPayload, OpenCifsServerPacketScope packetScope)
         {
             try
             {
-                packetScope.BeginStage(OpenCifsServerTelemetry.StageDecode);
-
-                if (LooksLikeSmb1Packet(requestPayload.Span))
+                if (LooksLikeSmb1Packet(requestPayload))
                 {
-                    return await DispatchSmb1MultiProtocolNegotiateAsync(host, requestPayload, packetScope, cancellationToken).ConfigureAwait(false);
+                    return new DecodedPacket(requestPayload, null, Array.Empty<ulong>(), isSetup: true, isCancel: false);
                 }
 
                 byte[] plainRequestPayload = host.UnwrapRequestPacket(requestPayload, out bool wasEncrypted);
@@ -417,33 +547,88 @@
                     requestPacket.Entries.Count > 0 ? requestPacket.Entries[0].Header : null,
                     requestPacket.Entries.Count,
                     wasEncrypted);
-                packetScope.BeginStage(OpenCifsServerTelemetry.StageDispatch);
+                bool isCancel = requestPacket.Entries.Count == 1 && requestPacket.Entries[0].Header.Command == Smb2Command.Cancel;
+                bool isSetup = false;
+                List<ulong> messageIds = new List<ulong>(requestPacket.Entries.Count);
 
-                if (requestPacket.Entries.Count == 1)
+                for (int index = 0; index < requestPacket.Entries.Count; index++)
+                {
+                    Smb2Header header = requestPacket.Entries[index].Header;
+
+                    if (header.Command == Smb2Command.Negotiate || header.Command == Smb2Command.SessionSetup)
+                    {
+                        isSetup = true;
+                    }
+
+                    if (header.Command != Smb2Command.Cancel)
+                    {
+                        messageIds.Add(header.MessageId);
+                    }
+                }
+
+                if (messageIds.Count != 0)
+                {
+                    host.BeginInFlight(messageIds);
+                }
+
+                return new DecodedPacket(plainRequestPayload, requestPacket, messageIds, isSetup, isCancel);
+            }
+            catch (ProtocolEncodingException)
+            {
+                throw;
+            }
+            catch (ProtocolValidationException)
+            {
+                throw;
+            }
+            catch (ArgumentException exception)
+            {
+                throw new ProtocolEncodingException("The inbound SMB request payload is malformed.", exception);
+            }
+            catch (OverflowException exception)
+            {
+                throw new ProtocolEncodingException("The inbound SMB request payload is malformed.", exception);
+            }
+            catch (FormatException exception)
+            {
+                throw new ProtocolEncodingException("The inbound SMB request payload is malformed.", exception);
+            }
+        }
+
+        private static byte[]? DispatchCancelPacket(OpenCifsServerHost host, DecodedPacket packet, OpenCifsServerPacketScope packetScope)
+        {
+            Smb2CompoundPacketEntry requestEntry = packet.Smb2Packet!.Entries[0];
+            Smb2Header requestHeader = requestEntry.Header;
+            byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(requestHeader.Command, requestEntry.Payload);
+            OpenCifsServerCancelResult cancelResult = DispatchCancel(host, requestHeader, trimmedPayload);
+
+            if (!cancelResult.WasCancelled || cancelResult.TargetResponseHeader == null)
+            {
+                return null;
+            }
+
+            packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
+            return CreateSingleResponsePacket(host, cancelResult.TargetResponseHeader, cancelResult.TargetResponsePayload);
+        }
+
+        private static async Task<byte[]?> DispatchDecodedAsync(OpenCifsServerHost host, DecodedPacket packet, OpenCifsServerPacketScope packetScope, CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (packet.Smb2Packet == null)
+                {
+                    return await DispatchSmb1MultiProtocolNegotiateAsync(host, packet.Payload, packetScope, cancellationToken).ConfigureAwait(false);
+                }
+
+                Smb2CompoundPacket requestPacket = packet.Smb2Packet;
+
+                if (requestPacket.Entries.Count == 1 && requestPacket.Entries[0].Header.Command == Smb2Command.ChangeNotify)
                 {
                     Smb2CompoundPacketEntry requestEntry = requestPacket.Entries[0];
-                    Smb2Header requestHeader = requestEntry.Header;
-                    byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(requestHeader.Command, requestEntry.Payload);
-
-                    if (requestHeader.Command == Smb2Command.Cancel)
-                    {
-                        OpenCifsServerCancelResult cancelResult = DispatchCancel(host, requestHeader, trimmedPayload);
-
-                        if (!cancelResult.WasCancelled || cancelResult.TargetResponseHeader == null)
-                        {
-                            return null;
-                        }
-
-                        packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
-                        return CreateSingleResponsePacket(host, cancelResult.TargetResponseHeader, cancelResult.TargetResponsePayload);
-                    }
-
-                    if (requestHeader.Command == Smb2Command.ChangeNotify)
-                    {
-                        OpenCifsServerAsyncResponse asyncResponse = DispatchChangeNotify(host, requestHeader, trimmedPayload);
-                        packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
-                        return CreateSingleResponsePacket(host, asyncResponse.Header, asyncResponse.Payload);
-                    }
+                    byte[] trimmedPayload = Smb2CompoundPayloadHelper.TrimRequestPayload(Smb2Command.ChangeNotify, requestEntry.Payload);
+                    OpenCifsServerAsyncResponse asyncResponse = DispatchChangeNotify(host, requestEntry.Header, trimmedPayload);
+                    packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
+                    return CreateSingleResponsePacket(host, asyncResponse.Header, asyncResponse.Payload);
                 }
 
                 Smb2CompoundPacket responsePacket = await host.HandleCompoundRequestPacketAsync(requestPacket, cancellationToken).ConfigureAwait(false);
@@ -633,7 +818,158 @@
         private readonly Action<Exception> _ExceptionHandler;
         private readonly Func<OpenCifsServerHost> _HostFactory;
         private readonly OpenCifsServerOptions _Options;
-        private bool _IsRunning;
+        private int _IsRunning;
+
+        /// <summary>
+        /// A packet after decoding: its SMB2 form (null for an SMB1 negotiate) and the message identifiers it carries.
+        /// </summary>
+        private sealed class DecodedPacket
+        {
+            public DecodedPacket(byte[] payload, Smb2CompoundPacket? smb2Packet, IReadOnlyList<ulong> messageIds, bool isSetup, bool isCancel)
+            {
+                Payload = payload;
+                Smb2Packet = smb2Packet;
+                MessageIds = messageIds;
+                IsSetup = isSetup;
+                IsCancel = isCancel;
+            }
+
+            public byte[] Payload { get; }
+
+            public Smb2CompoundPacket? Smb2Packet { get; }
+
+            public IReadOnlyList<ulong> MessageIds { get; }
+
+            public bool IsSetup { get; }
+
+            public bool IsCancel { get; }
+        }
+
+        /// <summary>
+        /// Per-connection state shared by the read loop, the packet tasks, and the async-response writer.
+        /// </summary>
+        private sealed class ConnectionContext
+        {
+            public ConnectionContext(OpenCifsServerHost host, FramedPipeConnection connection, CancellationTokenSource cancellation, IPEndPoint? peerEndPoint, int localPort)
+            {
+                Host = host;
+                Connection = connection;
+                _Cancellation = cancellation;
+                PeerEndPoint = peerEndPoint;
+                LocalPort = localPort;
+                Token = cancellation.Token;
+            }
+
+            public OpenCifsServerHost Host { get; }
+
+            public FramedPipeConnection Connection { get; }
+
+            public IPEndPoint? PeerEndPoint { get; }
+
+            public int LocalPort { get; }
+
+            public CancellationToken Token { get; }
+
+            public string CloseReason { get; private set; } = OpenCifsServerTelemetry.CloseReasonClientClosed;
+
+            public Exception? FaultException { get; private set; }
+
+            public void Track(Task task)
+            {
+                lock (_Sync)
+                {
+                    _Packets.Add(task);
+                    _Packets.RemoveAll(candidate => candidate.IsCompleted);
+                }
+            }
+
+            public async Task WaitForPacketsAsync()
+            {
+                Task[] packets;
+
+                lock (_Sync)
+                {
+                    packets = _Packets.ToArray();
+                    _Packets.Clear();
+                }
+
+                try
+                {
+                    await Task.WhenAll(packets).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                }
+            }
+
+            /// <summary>
+            /// Record why the connection ends, keeping the first reason, and stop it.
+            /// </summary>
+            public void Fault(string closeReason, Exception? exception)
+            {
+                lock (_Sync)
+                {
+                    if (!_Faulted)
+                    {
+                        _Faulted = true;
+                        CloseReason = closeReason;
+                        FaultException = exception;
+                    }
+                }
+
+                Cancel();
+            }
+
+            public void Cancel()
+            {
+                try
+                {
+                    _Cancellation.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+
+            /// <summary>
+            /// Write a final response after every queued async response, so an interim response always precedes the
+            /// final response of its request ([MS-SMB2] 3.3.4.2).
+            /// </summary>
+            public async Task SendFinalAsync(byte[] responsePayload)
+            {
+                await _SendGate.WaitAsync(Token).ConfigureAwait(false);
+
+                try
+                {
+                    await FlushReadyAsyncResponsesAsync(Host, Connection, Token).ConfigureAwait(false);
+                    await Connection.WriteAsync(responsePayload, Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _SendGate.Release();
+                }
+            }
+
+            public async Task FlushAsync()
+            {
+                await _SendGate.WaitAsync(Token).ConfigureAwait(false);
+
+                try
+                {
+                    await FlushReadyAsyncResponsesAsync(Host, Connection, Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _SendGate.Release();
+                }
+            }
+
+            private readonly object _Sync = new object();
+            private readonly List<Task> _Packets = new List<Task>();
+            private readonly SemaphoreSlim _SendGate = new SemaphoreSlim(1, 1);
+            private readonly CancellationTokenSource _Cancellation;
+            private bool _Faulted;
+        }
     }
 }
 

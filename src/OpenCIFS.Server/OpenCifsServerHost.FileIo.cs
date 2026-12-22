@@ -21,6 +21,28 @@ namespace OpenCIFS.Server
         public async Task<OpenCifsServerOperationResult<Smb2ReadResponse>> HandleReadAsync(ulong sessionId, uint treeId, Smb2ReadRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
+            ServerOpenRecord? openRecord = FindGatedOpen(sessionId, treeId, request.PersistentFileId, request.VolatileFileId);
+
+            if (openRecord == null)
+            {
+                return await HandleReadCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+
+            await EnterOpenGateAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await HandleReadCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                openRecord.Gate.Release();
+            }
+        }
+
+        private async Task<OpenCifsServerOperationResult<Smb2ReadResponse>> HandleReadCoreAsync(ulong sessionId, uint treeId, Smb2ReadRequest request, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
@@ -66,7 +88,11 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
             }
 
-            if (HasConflictingReadLock(openRecord, request.Offset, request.Length))
+            // [MS-FSA] 2.1.5.3: a read breaks other opens' write caching ([MS-FSA] 2.1.4.12) and fails on a conflicting
+            // byte-range lock ([MS-FSA] 2.1.4.10).
+            OpenCifsSharedFileState? readState = await BreakForOperationAsync(openRecord, Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
+
+            if (HasIoLockConflict(readState, openRecord, request.Offset, request.Length, isWrite: false))
             {
                 return CreateOperationResult(NtStatus.FileLockConflict, new Smb2ReadResponse());
             }
@@ -134,6 +160,28 @@ namespace OpenCIFS.Server
         public async Task<OpenCifsServerOperationResult<Smb2WriteResponse>> HandleWriteAsync(ulong sessionId, uint treeId, Smb2WriteRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
+            ServerOpenRecord? openRecord = FindGatedOpen(sessionId, treeId, request.PersistentFileId, request.VolatileFileId);
+
+            if (openRecord == null)
+            {
+                return await HandleWriteCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+
+            await EnterOpenGateAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await HandleWriteCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                openRecord.Gate.Release();
+            }
+        }
+
+        private async Task<OpenCifsServerOperationResult<Smb2WriteResponse>> HandleWriteCoreAsync(ulong sessionId, uint treeId, Smb2WriteRequest request, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
@@ -173,7 +221,11 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
             }
 
-            if (HasConflictingWriteLock(openRecord, request.Offset, (ulong)request.DataBuffer.Length))
+            // [MS-FSA] 2.1.5.4: a write breaks other opens' read and write caching ([MS-FSA] 2.1.4.12) and fails on a
+            // conflicting byte-range lock ([MS-FSA] 2.1.4.10).
+            OpenCifsSharedFileState? writeState = await BreakForOperationAsync(openRecord, Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
+
+            if (HasIoLockConflict(writeState, openRecord, request.Offset, (ulong)request.DataBuffer.Length, isWrite: true))
             {
                 return CreateOperationResult(NtStatus.FileLockConflict, new Smb2WriteResponse());
             }
@@ -218,6 +270,28 @@ namespace OpenCIFS.Server
         public async Task<OpenCifsServerOperationResult<Smb2FlushResponse>> HandleFlushAsync(ulong sessionId, uint treeId, Smb2FlushRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
+            ServerOpenRecord? openRecord = FindGatedOpen(sessionId, treeId, request.PersistentFileId, request.VolatileFileId);
+
+            if (openRecord == null)
+            {
+                return await HandleFlushCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+
+            await EnterOpenGateAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await HandleFlushCoreAsync(sessionId, treeId, request, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                openRecord.Gate.Release();
+            }
+        }
+
+        private async Task<OpenCifsServerOperationResult<Smb2FlushResponse>> HandleFlushCoreAsync(ulong sessionId, uint treeId, Smb2FlushRequest request, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
@@ -239,6 +313,8 @@ namespace OpenCIFS.Server
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2FlushResponse());
             }
+
+            await BreakForOperationAsync(openRecord, Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
 
             using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageFlush))
             {
@@ -384,16 +460,26 @@ namespace OpenCIFS.Server
 
             FileMetadata metadata = default;
 
-            if ((request.Flags & Smb2CloseFlags.PostQueryAttributes) != 0 && !openRecord.IsNamedPipeEndpoint && openRecord.Handle != null)
+            // The gate waits for requests still running on the handle; the attributes are read once they are done.
+            await openRecord.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+            try
             {
-                try
+                if ((request.Flags & Smb2CloseFlags.PostQueryAttributes) != 0 && !openRecord.IsNamedPipeEndpoint && openRecord.Handle != null)
                 {
-                    metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false));
+                    try
+                    {
+                        metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false));
+                    }
+                    catch (Exception exception) when (IsStorageException(exception))
+                    {
+                        metadata = default;
+                    }
                 }
-                catch (Exception exception) when (IsStorageException(exception))
-                {
-                    metadata = default;
-                }
+            }
+            finally
+            {
+                openRecord.Gate.Release();
             }
 
             await CloseOpenRecordAsync(sessionRecord, request.VolatileFileId, cancellationToken).ConfigureAwait(false);
@@ -440,7 +526,7 @@ namespace OpenCIFS.Server
             RetainResponseSigningKey(sessionId, sessionRecord);
             RetainResponseEncryptionKey(sessionId, sessionRecord);
             await CleanupSessionRecordAsync(sessionRecord, cancellationToken).ConfigureAwait(false);
-            _Sessions.Remove(sessionId);
+            _Sessions.TryRemove(sessionId, out _);
 
             Smb2LogoffResponse response = new Smb2LogoffResponse();
             Smb2LogoffResponseValidator.Validate(response);
@@ -502,7 +588,7 @@ namespace OpenCIFS.Server
 
             treeRecord.State.Disconnect();
             treeRecord.State.Dispose();
-            sessionRecord.Trees.Remove(treeId);
+            sessionRecord.Trees.TryRemove(treeId, out _);
 
             Smb2TreeDisconnectResponse response = new Smb2TreeDisconnectResponse();
             Smb2TreeDisconnectResponseValidator.Validate(response);
@@ -536,7 +622,7 @@ namespace OpenCIFS.Server
                         openRecord != null &&
                         CanDetachDurableOpen(openRecord))
                     {
-                        DetachDurableOpenRecord(sessionRecord, volatileFileId, openRecord);
+                        await DetachDurableOpenRecordAsync(sessionRecord, volatileFileId, openRecord).ConfigureAwait(false);
                         continue;
                     }
 
@@ -553,7 +639,12 @@ namespace OpenCIFS.Server
             }
 
             _Sessions.Clear();
-            _PendingRequests.Clear();
+
+            lock (_ConnectionSync)
+            {
+                _PendingRequests.Clear();
+            }
+
             _PendingChangeNotifySubscriptions.Clear();
 
             while (_ReadyAsyncResponses.TryDequeue(out _))
@@ -563,56 +654,87 @@ namespace OpenCIFS.Server
             await ReleaseExpiredDurableOpensAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        private void DetachDurableOpenRecord(ServerSessionRecord sessionRecord, ulong volatileFileId, ServerOpenRecord openRecord)
+        private async Task DetachDurableOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, ServerOpenRecord openRecord)
         {
-            OpenCifsServerDurableOpenRecord durableOpenRecord = new OpenCifsServerDurableOpenRecord
-            {
-                PersistentFileId = openRecord.State.PersistentFileId,
-                UsesDurableHandleV2 = openRecord.State.UsesDurableHandleV2,
-                DurableCreateGuid = openRecord.State.DurableCreateGuid,
-                DurableTimeoutMs = openRecord.State.DurableTimeoutMs,
-                IsPersistent = openRecord.State.IsPersistent,
-                DurableOwnerUserName = sessionRecord.UserName,
-                DurableOwnerUserDomain = sessionRecord.UserDomain,
-                ShareName = openRecord.ShareName,
-                FileSystem = openRecord.FileSystem!,
-                Handle = openRecord.Handle,
-                CallerContext = openRecord.CallerContext,
-                FileId = openRecord.FileId,
-                IsDirectory = openRecord.IsDirectory,
-                ShareRelativePath = openRecord.RelativePath,
-                FullPath = openRecord.FullPath,
-                RelativePath = openRecord.State.Path,
-                DesiredAccess = openRecord.DesiredAccess,
-                ShareAccess = openRecord.ShareAccess,
-                CanRead = openRecord.CanRead,
-                CanWrite = openRecord.CanWrite,
-                CanReadData = openRecord.CanReadData,
-                CanWriteData = openRecord.CanWriteData,
-                CanDelete = openRecord.CanDelete,
-                GrantedOplockLevel = openRecord.GrantedOplockLevel,
-                LeaseRecord = openRecord.LeaseRecord,
-                IsDeletePending = openRecord.State.IsDeletePending || openRecord.DeleteOnClose,
-                SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
-                SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
-                SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates
-            };
+            await openRecord.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
-            for (int index = 0; index < openRecord.Locks.Count; index++)
+            try
             {
-                ServerByteRangeLock byteRangeLock = openRecord.Locks[index];
-                durableOpenRecord.Locks.Add(new OpenCifsServerDetachedByteRangeLock
+                if (!sessionRecord.Opens.TryRemove(volatileFileId, out _))
                 {
-                    Offset = byteRangeLock.Offset,
-                    Length = byteRangeLock.Length,
-                    IsShared = byteRangeLock.IsShared
-                });
-            }
+                    return;
+                }
 
-            openRecord.Handle = null;
-            openRecord.State.Dispose();
-            sessionRecord.Opens.Remove(volatileFileId);
-            _SharedState.PutDetachedDurableOpen(durableOpenRecord);
+                Smb2OplockLevel grantedOplockLevel;
+
+                lock (openRecord.CachingSync)
+                {
+                    openRecord.IsClosed = true;
+                    grantedOplockLevel = openRecord.GrantedOplockLevel;
+                    openRecord.OplockBreakCompletion?.TrySetResult(false);
+                    CancelPendingLockWaits(openRecord);
+                }
+
+                OpenCifsServerDurableOpenRecord durableOpenRecord = new OpenCifsServerDurableOpenRecord
+                {
+                    PersistentFileId = openRecord.State.PersistentFileId,
+                    UsesDurableHandleV2 = openRecord.State.UsesDurableHandleV2,
+                    DurableCreateGuid = openRecord.State.DurableCreateGuid,
+                    DurableTimeoutMs = openRecord.State.DurableTimeoutMs,
+                    IsPersistent = openRecord.State.IsPersistent,
+                    DurableOwnerUserName = sessionRecord.UserName,
+                    DurableOwnerUserDomain = sessionRecord.UserDomain,
+                    ShareName = openRecord.ShareName,
+                    FileSystem = openRecord.FileSystem!,
+                    Handle = openRecord.Handle,
+                    CallerContext = openRecord.CallerContext,
+                    FileId = openRecord.FileId,
+                    IsDirectory = openRecord.IsDirectory,
+                    ShareRelativePath = openRecord.RelativePath,
+                    FullPath = openRecord.FullPath,
+                    RelativePath = openRecord.State.Path,
+                    DesiredAccess = openRecord.DesiredAccess,
+                    ShareAccess = openRecord.ShareAccess,
+                    CanRead = openRecord.CanRead,
+                    CanWrite = openRecord.CanWrite,
+                    CanReadData = openRecord.CanReadData,
+                    CanWriteData = openRecord.CanWriteData,
+                    CanDelete = openRecord.CanDelete,
+                    GrantedOplockLevel = grantedOplockLevel,
+                    LeaseRecord = openRecord.LeaseRecord,
+                    IsDeletePending = openRecord.State.IsDeletePending || openRecord.DeleteOnClose,
+                    SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
+                    SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
+                    SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates,
+                    SharedOpenId = openRecord.SharedOpenId,
+                    FileKey = openRecord.FileKey
+                };
+
+                // The open stays in the store, with its share mode and locks, marked detached until it is reclaimed
+                // or its durable timeout runs out ([MS-SMB2] 3.3.7.1).
+                RegisterDetachedOpen(durableOpenRecord);
+
+                if (openRecord.FileKey != null)
+                {
+                    await _SharedState.UpdateFileStateAsync(
+                        openRecord.FileKey,
+                        state =>
+                        {
+                            OpenCifsSharedOpen? entry = state.FindOpen(openRecord.SharedOpenId);
+                            return entry == null ? null : state.WithOpen(entry.WithDetached(true));
+                        },
+                        CancellationToken.None).ConfigureAwait(false);
+                }
+
+                QueueCancelledChangeNotifyResponsesForOpen(volatileFileId);
+                openRecord.Handle = null;
+                openRecord.State.Dispose();
+                _SharedState.PutDetachedDurableOpen(durableOpenRecord);
+            }
+            finally
+            {
+                openRecord.Gate.Release();
+            }
         }
 
         private async Task CleanupSessionRecordAsync(ServerSessionRecord sessionRecord, CancellationToken cancellationToken)
@@ -634,49 +756,17 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Synchronous session cleanup for the authentication paths: the session's opens are dropped at once and their
-        /// file-system handles are released by the next asynchronous request or transport disconnect.
+        /// Session cleanup for the synchronous authentication paths: the session's opens are dropped at once and closed
+        /// through their file systems, and removed from the shared-state store, in the background.
         /// </summary>
         private void CleanupSessionRecord(ServerSessionRecord sessionRecord)
         {
             List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
+            List<Task> closes = new List<Task>(volatileFileIds.Count);
 
             for (int index = 0; index < volatileFileIds.Count; index++)
             {
-                ServerOpenRecord openRecord = sessionRecord.Opens[volatileFileIds[index]];
-                OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
-                QueueCancelledChangeNotifyResponsesForOpen(volatileFileIds[index]);
-                openRecord.State.Dispose();
-                sessionRecord.Opens.Remove(volatileFileIds[index]);
-
-                if (leaseRecord != null)
-                {
-                    leaseRecord.OpenCount = Math.Max(0, leaseRecord.OpenCount - 1);
-                    _SharedState.RemoveLeaseRecordIfUnused(leaseRecord);
-                }
-
-                if (openRecord.FileSystem != null && openRecord.Handle != null && openRecord.CallerContext != null)
-                {
-                    if (openRecord.DeleteOnClose && !openRecord.State.IsDeletePending)
-                    {
-                        SetDeletePendingForFile(openRecord, deletePending: true);
-                    }
-
-                    _SharedState.QueueHandleRelease(new OpenCifsServerDurableOpenRecord
-                    {
-                        ShareName = openRecord.ShareName,
-                        FileSystem = openRecord.FileSystem,
-                        Handle = openRecord.Handle,
-                        CallerContext = openRecord.CallerContext,
-                        FileId = openRecord.FileId,
-                        IsDirectory = openRecord.IsDirectory,
-                        ShareRelativePath = openRecord.RelativePath,
-                        FullPath = openRecord.FullPath,
-                        RelativePath = openRecord.State.Path,
-                        IsDeletePending = openRecord.State.IsDeletePending
-                    });
-                    openRecord.Handle = null;
-                }
+                closes.Add(CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], CancellationToken.None));
             }
 
             foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
@@ -686,6 +776,37 @@ namespace OpenCIFS.Server
 
             sessionRecord.Trees.Clear();
             sessionRecord.State.Dispose();
+
+            if (closes.Count != 0)
+            {
+                _ = ObserveBackgroundAsync(Task.WhenAll(closes));
+            }
+        }
+
+        private async Task ObserveBackgroundAsync(Task task)
+        {
+            try
+            {
+                await task.ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                WriteDiagnostic("Background open cleanup failed: " + exception.Message);
+            }
+        }
+
+        private static void CancelPendingLockWaits(ServerOpenRecord openRecord)
+        {
+            for (int index = 0; index < openRecord.PendingLockWaits.Count; index++)
+            {
+                try
+                {
+                    openRecord.PendingLockWaits[index].Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
         }
 
         private async Task CloseOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, CancellationToken cancellationToken)
@@ -695,55 +816,81 @@ namespace OpenCIFS.Server
                 return;
             }
 
-            if (openRecord.DeleteOnClose && openRecord.FileSystem != null && !openRecord.State.IsDeletePending)
+            // A request still running on the handle finishes before the handle goes away.
+            await openRecord.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+            try
             {
-                SetDeletePendingForFile(openRecord, deletePending: true);
+                if (!sessionRecord.Opens.TryRemove(volatileFileId, out _))
+                {
+                    return;
+                }
+
+                lock (openRecord.CachingSync)
+                {
+                    // [MS-FSA] 2.1.5.5: closing ends a break in progress and cancels waiting lock requests.
+                    openRecord.IsClosed = true;
+                    openRecord.OplockBreakCompletion?.TrySetResult(false);
+                    CancelPendingLockWaits(openRecord);
+                }
+
+                OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
+                QueueCancelledChangeNotifyResponsesForOpen(volatileFileId);
+                openRecord.State.Dispose();
+
+                if (leaseRecord != null)
+                {
+                    _SharedState.DetachLeaseOpen(leaseRecord);
+
+                    lock (leaseRecord)
+                    {
+                        if (leaseRecord.OpenCount == 0)
+                        {
+                            leaseRecord.BreakCompletion?.TrySetResult(false);
+                        }
+                    }
+                }
+
+                bool deleteNow = await RemoveSharedOpenAsync(openRecord.SharedOpenId, openRecord.FileKey, openRecord.DeleteOnClose).ConfigureAwait(false);
+
+                if (openRecord.FileSystem == null || openRecord.Handle == null)
+                {
+                    return;
+                }
+
+                IOpenCifsFileHandle handle = openRecord.Handle;
+                openRecord.Handle = null;
+                await ReleaseFileHandleAsync(
+                    openRecord.FileSystem,
+                    openRecord.CallerContext!,
+                    handle,
+                    openRecord.FileKey,
+                    openRecord.FullPath,
+                    openRecord.IsDirectory,
+                    deleteNow,
+                    cancellationToken).ConfigureAwait(false);
             }
-
-            bool deletePending = openRecord.State.IsDeletePending;
-            OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
-            QueueCancelledChangeNotifyResponsesForOpen(volatileFileId);
-            openRecord.State.Dispose();
-            sessionRecord.Opens.Remove(volatileFileId);
-
-            if (leaseRecord != null)
+            finally
             {
-                leaseRecord.OpenCount = Math.Max(0, leaseRecord.OpenCount - 1);
-                _SharedState.RemoveLeaseRecordIfUnused(leaseRecord);
+                openRecord.Gate.Release();
             }
-
-            if (openRecord.FileSystem == null || openRecord.Handle == null)
-            {
-                return;
-            }
-
-            IOpenCifsFileHandle handle = openRecord.Handle;
-            openRecord.Handle = null;
-            await ReleaseFileHandleAsync(
-                openRecord.FileSystem,
-                openRecord.CallerContext!,
-                handle,
-                openRecord.FileId,
-                openRecord.FullPath,
-                openRecord.IsDirectory,
-                deletePending,
-                cancellationToken).ConfigureAwait(false);
         }
 
         private async Task ReleaseFileHandleAsync(
             IOpenCifsFileSystem fileSystem,
             OpenCifsServerCallerContext callerContext,
             IOpenCifsFileHandle handle,
-            ulong fileId,
+            OpenCifsSharedFileKey? fileKey,
             string fullPath,
             bool isDirectory,
-            bool deletePending,
+            bool deleteNow,
             CancellationToken cancellationToken)
         {
-            // [MS-FSA] 2.1.5.4: the file is removed when the last open of a delete-pending file is closed.
+            // [MS-FSA] 2.1.5.5: the file is removed when the last open of a delete-pending file is closed. The store
+            // keeps the file delete-pending until the delete is done, so no open slips in between.
             bool deleted = false;
 
-            if (deletePending && !HasOpenRecordsForFile(fileSystem, fileId))
+            if (deleteNow)
             {
                 using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageDelete))
                 {
@@ -769,6 +916,11 @@ namespace OpenCIFS.Server
                 WriteDiagnostic("Closing a file-system handle failed: " + exception.Message);
             }
 
+            if (deleteNow && fileKey != null)
+            {
+                await ClearSharedDeletePendingAsync(fileKey).ConfigureAwait(false);
+            }
+
             if (deleted)
             {
                 PublishNameChangeNotification(fullPath, isDirectory, FileNotifyAction.Removed);
@@ -782,6 +934,8 @@ namespace OpenCIFS.Server
             for (int index = 0; index < expired.Count; index++)
             {
                 OpenCifsServerDurableOpenRecord durableOpenRecord = expired[index];
+                UnregisterLocalOpen(durableOpenRecord.SharedOpenId);
+                bool deleteNow = await RemoveSharedOpenAsync(durableOpenRecord.SharedOpenId, durableOpenRecord.FileKey, deleteOnClose: false).ConfigureAwait(false);
 
                 if (durableOpenRecord.Handle == null || durableOpenRecord.CallerContext == null)
                 {
@@ -794,53 +948,11 @@ namespace OpenCIFS.Server
                     durableOpenRecord.FileSystem,
                     durableOpenRecord.CallerContext,
                     handle,
-                    durableOpenRecord.FileId,
+                    durableOpenRecord.FileKey,
                     durableOpenRecord.FullPath,
                     durableOpenRecord.IsDirectory,
-                    durableOpenRecord.IsDeletePending,
+                    deleteNow,
                     cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        private IEnumerable<ServerByteRangeLock> EnumerateLocksForFile(ServerOpenRecord openRecord)
-        {
-            foreach (OpenCifsServerHost host in _SharedState.Hosts)
-            {
-                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
-                {
-                    foreach (ServerOpenRecord candidate in sessionRecord.Opens.Values)
-                    {
-                        if (!IsSameFile(candidate.FileSystem, candidate.FileId, openRecord.FileSystem, openRecord.FileId))
-                        {
-                            continue;
-                        }
-
-                        for (int index = 0; index < candidate.Locks.Count; index++)
-                        {
-                            yield return candidate.Locks[index];
-                        }
-                    }
-                }
-            }
-        }
-
-        private IEnumerable<OpenCifsServerDetachedByteRangeLock> EnumerateDetachedLocksForFile(ServerOpenRecord openRecord)
-        {
-            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
-
-            for (int index = 0; index < detachedDurableOpens.Length; index++)
-            {
-                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
-
-                if (!IsSameFile(durableOpenRecord.FileSystem, durableOpenRecord.FileId, openRecord.FileSystem, openRecord.FileId))
-                {
-                    continue;
-                }
-
-                for (int lockIndex = 0; lockIndex < durableOpenRecord.Locks.Count; lockIndex++)
-                {
-                    yield return durableOpenRecord.Locks[lockIndex];
-                }
             }
         }
 

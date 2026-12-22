@@ -1757,11 +1757,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     desiredAccess: 0x80000000U,
                                     shareAccess: 0x00000007U,
                                     createDisposition: Smb2CreateDisposition.Open);
-                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = server.HandleCreate(actorSessionId, actorTreeId, secondOpenRequest);
-                                OpenState actorOpen = actorClient.ApplyCreateResult(actorTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
-                                TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second loopback open not to receive an oplock grant.");
-
-                                TestAssertions.True(server.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? notificationResponse) && notificationResponse != null, "Expected the conflicting second open to queue an oplock-break notification.");
+                                // The conflicting open waits for the break acknowledgment, so it runs on another thread.
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> secondOpenTask = server.HandleCreateAsync(actorSessionId, actorTreeId, secondOpenRequest);
+                                OpenCifsServerAsyncResponse? notificationResponse = server.WaitForQueuedAsyncResponse();
                                 Smb2CompoundPacket notificationPacket = new Smb2CompoundPacket(new[]
                                 {
                                     new Smb2CompoundPacketEntry(notificationResponse!.Header, notificationResponse.Payload)
@@ -1774,7 +1772,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     watcherClient.ApplyOplockBreakNotification(watcherTreeId, notification);
                                 TestAssertions.Equal(watcherOpen.PersistentFileId, appliedOpenState.PersistentFileId, "Expected the loopback oplock-break notification to target the original open.");
                                 TestAssertions.Equal(Smb2OplockLevel.Exclusive, previousOplockLevel, "Expected the loopback oplock-break flow to preserve the previous exclusive oplock.");
-                                TestAssertions.Equal(Smb2OplockLevel.None, newOplockLevel, "Expected the loopback oplock-break flow to lower the oplock to none.");
+                                TestAssertions.Equal(Smb2OplockLevel.LevelII, newOplockLevel, "Expected an exclusive oplock to break to level II for a read open ([MS-FSA] 2.1.5.18.2).");
                                 TestAssertions.True(requiresAcknowledgment, "Expected exclusive loopback oplock breaks to require acknowledgment.");
 
                                 Smb2OplockBreakAcknowledgment acknowledgment = watcherClient.CreateOplockBreakAcknowledgmentRequest(
@@ -1800,6 +1798,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     parsedAcknowledgmentResponsePacket.Entries[0].Header.Status,
                                     Smb2OplockBreakResponse.ReadFrom(parsedAcknowledgmentResponsePacket.Entries[0].Payload));
                                 TestAssertions.Equal(Smb2OplockLevel.None, watcherOpen.OplockLevel, "Expected the loopback oplock-break acknowledgment to preserve the lowered oplock state.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = secondOpenTask.GetAwaiter().GetResult();
+                                OpenState actorOpen = actorClient.ApplyCreateResult(actorTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
+                                TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second loopback open not to receive an oplock grant.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> actorCloseResult = server.HandleClose(
                                     actorSessionId,
@@ -1969,11 +1970,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     desiredAccess: 0x80000000U,
                                     shareAccess: 0x00000007U,
                                     createDisposition: Smb2CreateDisposition.Open);
-                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = server.HandleCreate(actorSessionId, actorTreeId, secondOpenRequest);
-                                OpenState actorOpen = actorClient.ApplyCreateResult(actorTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
-                                TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second loopback open not to receive a lease grant.");
-
-                                TestAssertions.True(server.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? notificationResponse) && notificationResponse != null, "Expected the conflicting second open to queue a lease-break notification.");
+                                // The conflicting open waits for the break acknowledgment, so it runs on another thread.
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> secondOpenTask = server.HandleCreateAsync(actorSessionId, actorTreeId, secondOpenRequest);
+                                OpenCifsServerAsyncResponse? notificationResponse = server.WaitForQueuedAsyncResponse();
                                 Smb2CompoundPacket notificationPacket = new Smb2CompoundPacket(new[]
                                 {
                                     new Smb2CompoundPacketEntry(notificationResponse!.Header, notificationResponse.Payload)
@@ -1986,7 +1985,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     watcherClient.ApplyLeaseBreakNotification(watcherTreeId, notification);
                                 TestAssertions.Equal(watcherOpen.PersistentFileId, appliedOpenState.PersistentFileId, "Expected the loopback lease-break notification to target the original open.");
                                 TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching | Smb2LeaseState.WriteCaching, previousLeaseState, "Expected the loopback lease-break flow to preserve the previous read-write-handle lease.");
-                                TestAssertions.Equal(Smb2LeaseState.None, newLeaseState, "Expected the loopback lease-break flow to lower the lease state to none.");
+                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, newLeaseState, "Expected a read open to break write caching only ([MS-FSA] 2.1.4.12).");
                                 TestAssertions.True(requiresAcknowledgment, "Expected loopback lease breaks to require acknowledgment.");
 
                                 Smb2LeaseBreakAcknowledgment acknowledgment = watcherClient.CreateLeaseBreakAcknowledgmentRequest(
@@ -2010,7 +2009,10 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     watcherOpen.VolatileFileId,
                                     parsedAcknowledgmentResponsePacket.Entries[0].Header.Status,
                                     Smb2LeaseBreakResponse.ReadFrom(parsedAcknowledgmentResponsePacket.Entries[0].Payload));
-                                TestAssertions.Equal(Smb2LeaseState.None, watcherOpen.LeaseState, "Expected the loopback lease-break acknowledgment to preserve the lowered lease state.");
+                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, watcherOpen.LeaseState, "Expected the loopback lease-break acknowledgment to preserve the lowered lease state.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> secondOpenResult = secondOpenTask.GetAwaiter().GetResult();
+                                OpenState actorOpen = actorClient.ApplyCreateResult(actorTreeId, "shared.txt", secondOpenResult.Status, secondOpenResult.Response);
+                                TestAssertions.Equal(Smb2OplockLevel.None, actorOpen.OplockLevel, "Expected the conflicting second loopback open not to receive a lease grant.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> actorCloseResult = server.HandleClose(
                                     actorSessionId,
@@ -2743,28 +2745,9 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 uint secondTreeId = AuthenticateLoopbackSessionAndTree(secondHost, secondClient, credential);
                                 ulong secondSessionId = secondClient.SessionId!.Value;
 
-                                OpenCifsServerOperationResult<Smb2CreateResponse> competingOpenResult = secondHost.HandleCreate(
-                                    secondSessionId,
-                                    secondTreeId,
-                                    secondClient.CreateCreateRequest(
-                                        secondTreeId,
-                                        "shared.txt",
-                                        desiredAccess: 0xC0010000U,
-                                        shareAccess: 0x00000007U,
-                                        createDisposition: Smb2CreateDisposition.Open));
-                                OpenState competingOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", competingOpenResult.Status, competingOpenResult.Response);
-
-                                OpenCifsServerOperationResult<Smb2ReadResponse> detachedReadConflict = secondHost.HandleRead(
-                                    secondSessionId,
-                                    secondTreeId,
-                                    secondClient.CreateReadRequest(
-                                        competingOpen.PersistentFileId,
-                                        competingOpen.VolatileFileId,
-                                        length: 4,
-                                        offset: 0,
-                                        minimumCount: 1));
-                                TestAssertions.Equal(NtStatus.FileLockConflict, detachedReadConflict.Status, "Expected detached durable locks to block overlapping loopback reads.");
-
+                                // A competing data open would break the detached open's batch oplock, and a durable open
+                                // without a connection is closed on an oplock break ([MS-SMB2] 3.3.4.6). The owner
+                                // therefore reconnects first; its locks come back with the open.
                                 Smb2CreateRequest reconnectRequest = secondClient.CreateDurableReconnectCreateRequest(
                                     secondTreeId,
                                     "shared.txt",
@@ -2776,6 +2759,42 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> reconnectResult = secondHost.HandleCreate(secondSessionId, secondTreeId, reconnectRequest);
                                 OpenState reconnectedOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", reconnectResult.Status, reconnectResult.Response);
 
+                                Task<OpenCifsServerOperationResult<Smb2CreateResponse>> competingOpenTask = secondHost.HandleCreateAsync(
+                                    secondSessionId,
+                                    secondTreeId,
+                                    secondClient.CreateCreateRequest(
+                                        secondTreeId,
+                                        "shared.txt",
+                                        desiredAccess: 0xC0010000U,
+                                        shareAccess: 0x00000007U,
+                                        createDisposition: Smb2CreateDisposition.Open));
+                                secondHost.WaitForQueuedAsyncResponse();
+                                TestAssertions.Equal(
+                                    NtStatus.Success,
+                                    secondHost.HandleOplockBreakAcknowledgment(
+                                        secondSessionId,
+                                        secondTreeId,
+                                        new Smb2OplockBreakAcknowledgment
+                                        {
+                                            OplockLevel = Smb2OplockLevel.LevelII,
+                                            PersistentFileId = reconnectedOpen.PersistentFileId,
+                                            VolatileFileId = reconnectedOpen.VolatileFileId
+                                        }).Status,
+                                    "Expected the reconnected open to acknowledge the batch oplock break.");
+                                OpenCifsServerOperationResult<Smb2CreateResponse> competingOpenResult = competingOpenTask.GetAwaiter().GetResult();
+                                OpenState competingOpen = secondClient.ApplyCreateResult(secondTreeId, "shared.txt", competingOpenResult.Status, competingOpenResult.Response);
+
+                                OpenCifsServerOperationResult<Smb2ReadResponse> lockedReadConflict = secondHost.HandleRead(
+                                    secondSessionId,
+                                    secondTreeId,
+                                    secondClient.CreateReadRequest(
+                                        competingOpen.PersistentFileId,
+                                        competingOpen.VolatileFileId,
+                                        length: 4,
+                                        offset: 0,
+                                        minimumCount: 1));
+                                TestAssertions.Equal(NtStatus.FileLockConflict, lockedReadConflict.Status, "Expected the lock kept across the reconnect to block overlapping loopback reads.");
+
                                 OpenCifsServerOperationResult<Smb2LockResponse> reconnectedLockConflict = secondHost.HandleLock(
                                     secondSessionId,
                                     secondTreeId,
@@ -2786,7 +2805,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         {
                                             Offset = 0,
                                             Length = 4,
-                                            Flags = Smb2LockFlags.ExclusiveLock
+                                            Flags = Smb2LockFlags.ExclusiveLock | Smb2LockFlags.FailImmediately
                                         }));
                                 TestAssertions.Equal(NtStatus.LockNotGranted, reconnectedLockConflict.Status, "Expected the reconnected durable open to restore its byte-range lock ownership.");
 
@@ -2814,7 +2833,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         {
                                             Offset = 0,
                                             Length = 4,
-                                            Flags = Smb2LockFlags.ExclusiveLock
+                                            Flags = Smb2LockFlags.ExclusiveLock | Smb2LockFlags.FailImmediately
                                         }));
                                 secondClient.ApplyLockResult(competingOpen.PersistentFileId, competingOpen.VolatileFileId, postUnlockLockResult.Status, postUnlockLockResult.Response);
 

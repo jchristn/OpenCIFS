@@ -4,6 +4,7 @@ namespace OpenCIFS.Server
     using System.Collections.Generic;
     using System.IO;
     using System.Net;
+    using System.Threading;
     using OpenCIFS.Protocol;
 
     public sealed partial class OpenCifsServerHost
@@ -127,7 +128,7 @@ namespace OpenCIFS.Server
                 }
             }
 
-            uint treeId = _NextTreeId++;
+            uint treeId = (uint)Interlocked.Increment(ref _NextTreeId);
             ServerTreeRecord treeRecord = new ServerTreeRecord
             {
                 ShareName = shareRecord.ShareName,
@@ -224,8 +225,8 @@ namespace OpenCIFS.Server
                 identity?.IsAnonymous ?? string.IsNullOrEmpty(sessionRecord.UserName),
                 RemoteEndPoint,
                 _NegotiatedDialect,
-                _CurrentRequestSigned,
-                _CurrentRequestEncrypted,
+                CurrentRequest.Signed,
+                CurrentRequest.Encrypted,
                 identity?.AuthenticationMechanism,
                 identity);
         }

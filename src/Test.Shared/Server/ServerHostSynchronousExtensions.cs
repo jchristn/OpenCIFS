@@ -34,6 +34,34 @@ namespace OpenCIFS.Server
             return host.HandleFlushAsync(sessionId, treeId, request).GetAwaiter().GetResult();
         }
 
+        internal static OpenCifsServerOperationResult<Smb2LockResponse> HandleLock(this OpenCifsServerHost host, ulong sessionId, uint treeId, Smb2LockRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(host);
+            return host.HandleLockAsync(sessionId, treeId, request).GetAwaiter().GetResult();
+        }
+
+        /// <summary>
+        /// Wait until the host queues an unsolicited response, such as a break notification that a CREATE started on
+        /// another thread sends before it completes, and dequeue it.
+        /// </summary>
+        internal static OpenCifsServerAsyncResponse WaitForQueuedAsyncResponse(this OpenCifsServerHost host)
+        {
+            ArgumentNullException.ThrowIfNull(host);
+            System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+
+            while (watch.Elapsed < TimeSpan.FromSeconds(30))
+            {
+                if (host.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? response) && response != null)
+                {
+                    return response;
+                }
+
+                System.Threading.Thread.Sleep(5);
+            }
+
+            throw new InvalidOperationException("The host queued no unsolicited response within 30 seconds.");
+        }
+
         internal static OpenCifsServerOperationResult<Smb2IoctlResponse> HandleIoctl(this OpenCifsServerHost host, ulong sessionId, uint treeId, Smb2IoctlRequest request)
         {
             ArgumentNullException.ThrowIfNull(host);

@@ -32,6 +32,28 @@ namespace OpenCIFS.Server
 
         public int OpenCount { get; set; }
 
+        /// <summary>
+        /// Whether a CREATE response has told the client the lease state. Before that a break lowers the state
+        /// directly, because the client has nothing to acknowledge.
+        /// </summary>
+        public bool IsGranted { get; set; }
+
+        /// <summary>
+        /// Completed when the break in progress is acknowledged or times out. Guarded by locking the record.
+        /// </summary>
+        public System.Threading.Tasks.TaskCompletionSource<bool>? BreakCompletion { get; set; }
+
+        /// <summary>
+        /// Lease key as a GUID, the form the shared-state store uses.
+        /// </summary>
+        public Guid LeaseKeyGuid
+        {
+            get
+            {
+                return new Guid(_LeaseKey);
+            }
+        }
+
         private byte[] _LeaseKey = new byte[16];
     }
 }

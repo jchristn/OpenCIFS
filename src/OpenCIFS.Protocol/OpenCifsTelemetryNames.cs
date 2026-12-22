@@ -80,9 +80,22 @@ namespace OpenCIFS.Protocol
         public const string ServerPacketStageDuration = "opencifs.server.packet.stage.duration";
 
         /// <summary>
-        /// Up-down counter of inbound packets waiting for the server-wide state lock.
+        /// Up-down counter of inbound requests waiting for the request gate of their open: requests on one handle run
+        /// one at a time, requests on different handles, sessions, and connections run concurrently.
         /// </summary>
         public const string ServerLockWaiting = "opencifs.server.lock.waiting";
+
+        /// <summary>
+        /// Counter of oplock and lease breaks the server sent through its shared-state store, to its own opens or to
+        /// another instance's.
+        /// </summary>
+        public const string ServerSharedStateBreaks = "opencifs.server.shared_state.breaks";
+
+        /// <summary>
+        /// Counter of times a server instance found that its shared-state store had expired its lease, which closes
+        /// every connection of the instance.
+        /// </summary>
+        public const string ServerInstanceFenced = "opencifs.server.instance.fenced";
 
         /// <summary>
         /// Histogram of per-command server handling time in seconds, labeled by command, NT status, and outcome.

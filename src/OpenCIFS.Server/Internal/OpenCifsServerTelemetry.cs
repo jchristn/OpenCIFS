@@ -37,6 +37,7 @@ namespace OpenCIFS.Server
         internal const string AsyncKindLeaseBreak = "lease_break";
         internal const string AsyncKindChangeNotify = "change_notify";
         internal const string AsyncKindChangeNotifyCancelled = "change_notify_cancelled";
+        internal const string AsyncKindInterim = "interim";
         internal const string AsyncKindOther = "other";
 
         internal const string StorageOpen = "open";
@@ -77,7 +78,13 @@ namespace OpenCIFS.Server
             OpenCifsTelemetryNames.ServerPacketStageDuration, "s", "Inbound packet handling time per stage (queued, decode, dispatch, encode, send).");
 
         internal static UpDownCounter<long> LockWaiting { get; } = Meter.CreateUpDownCounter<long>(
-            OpenCifsTelemetryNames.ServerLockWaiting, "{packet}", "Inbound packets waiting for the server-wide state lock.");
+            OpenCifsTelemetryNames.ServerLockWaiting, "{request}", "Inbound requests waiting for the request gate of their open.");
+
+        internal static Counter<long> SharedStateBreaks { get; } = Meter.CreateCounter<long>(
+            OpenCifsTelemetryNames.ServerSharedStateBreaks, "{break}", "Oplock and lease breaks sent through the shared-state store.");
+
+        internal static Counter<long> InstanceFenced { get; } = Meter.CreateCounter<long>(
+            OpenCifsTelemetryNames.ServerInstanceFenced, "{event}", "Times the shared-state store expired the instance lease while the instance ran.");
 
         internal static Histogram<double> CommandDuration { get; } = Meter.CreateHistogram<double>(
             OpenCifsTelemetryNames.ServerCommandDuration, "s", "Per-command server handling time, by command, NT status, and outcome.");
@@ -380,6 +387,28 @@ namespace OpenCIFS.Server
             }
         }
 
+        internal static void RecordSharedBreaks(int count)
+        {
+            try
+            {
+                SharedStateBreaks.Add(count);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        internal static void RecordInstanceFenced()
+        {
+            try
+            {
+                InstanceFenced.Add(1);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
         internal static void RecordDurableReconnect(NtStatus status)
         {
             try
@@ -510,28 +539,10 @@ namespace OpenCIFS.Server
 
             try
             {
+                // The host collections are concurrent, so a scrape reads them without stalling any request.
                 foreach (KeyValuePair<OpenCifsServerSharedState, object> entry in _SharedStates)
                 {
-                    OpenCifsServerSharedState sharedState = entry.Key;
-                    bool gateTaken = false;
-
-                    try
-                    {
-                        // Never stall a scrape behind a long request, and never stall a request behind a scrape.
-                        gateTaken = sharedState.DispatchGate.Wait(_ObserveLockTimeout);
-
-                        if (gateTaken)
-                        {
-                            total += selector(sharedState);
-                        }
-                    }
-                    finally
-                    {
-                        if (gateTaken)
-                        {
-                            sharedState.DispatchGate.Release();
-                        }
-                    }
+                    total += selector(entry.Key);
                 }
             }
             catch (Exception)
@@ -607,7 +618,6 @@ namespace OpenCIFS.Server
         }
 
         private static readonly object _Marker = new object();
-        private static readonly TimeSpan _ObserveLockTimeout = TimeSpan.FromMilliseconds(250);
         private static readonly ConditionalWeakTable<OpenCifsServerSharedState, object> _SharedStates = new ConditionalWeakTable<OpenCifsServerSharedState, object>();
         private static readonly ConcurrentDictionary<object, KeyValuePair<string, object?>[]> _Listeners = new ConcurrentDictionary<object, KeyValuePair<string, object?>[]>();
 

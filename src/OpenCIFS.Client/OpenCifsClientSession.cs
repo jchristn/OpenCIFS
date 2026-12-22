@@ -1724,7 +1724,8 @@
             Smb2OplockLevel previousOplockLevel = openRecord.State.OplockLevel;
             bool requiresAcknowledgment;
 
-            if (previousOplockLevel == Smb2OplockLevel.Exclusive &&
+            // [MS-SMB2] 3.2.5.19.1: breaks of an exclusive or batch oplock are acknowledged, level II breaks are not.
+            if ((previousOplockLevel == Smb2OplockLevel.Exclusive || previousOplockLevel == Smb2OplockLevel.Batch) &&
                 (notification.OplockLevel == Smb2OplockLevel.None || notification.OplockLevel == Smb2OplockLevel.LevelII))
             {
                 requiresAcknowledgment = true;
