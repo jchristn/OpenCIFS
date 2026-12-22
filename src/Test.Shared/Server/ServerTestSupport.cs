@@ -30,12 +30,7 @@ namespace OpenCIFS.Server.Tests.Shared
             };
             options.RequestCallbacks = callbacks;
             OpenCifsServerHost host = new OpenCifsServerHost(options, sharedState);
-            host.RegisterShare(new OpenCifsServerFileSystemShare
-            {
-                ShareName = TestEnvironmentDefaults.DefaultShareName,
-                RootPath = sharePath ?? "SampleShare",
-                CreateRootIfMissing = true
-            });
+            host.RegisterShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, ServerTestBackend.CreateFileSystem(sharePath ?? "SampleShare", sharedState)));
             host.RegisterAccount(new OpenCifsServerAccount
             {
                 UserName = TestEnvironmentDefaults.DefaultUserName,
@@ -47,12 +42,7 @@ namespace OpenCIFS.Server.Tests.Shared
 
         internal static void RegisterDefaultShareAndAccount(OpenCifsServerHost host, string sharePath)
         {
-            host.RegisterShare(new OpenCifsServerFileSystemShare
-            {
-                ShareName = TestEnvironmentDefaults.DefaultShareName,
-                RootPath = sharePath,
-                CreateRootIfMissing = true
-            });
+            host.RegisterShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, ServerTestBackend.CreateFileSystem(sharePath, host.SharedState)));
             host.RegisterAccount(new OpenCifsServerAccount
             {
                 UserName = TestEnvironmentDefaults.DefaultUserName,

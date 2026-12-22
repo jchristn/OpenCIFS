@@ -9,20 +9,20 @@ namespace OpenCIFS.Server
     {
         internal OpenCifsServerShareInfo(
             string shareName,
-            string rootPath,
+            string? rootPath,
             bool createRootIfMissing,
             string backendKind,
             bool isImplicitOptionsShare,
-            OpenCifsServerShareCapabilities capabilities)
+            bool supportsFiles,
+            bool supportsDirectories,
+            bool supportsMetadata,
+            bool supportsLocking,
+            bool supportsNotifications,
+            bool supportsNamedStreams)
         {
             if (string.IsNullOrWhiteSpace(shareName))
             {
                 throw new ArgumentNullException(nameof(shareName), "ShareName cannot be null or whitespace.");
-            }
-
-            if (string.IsNullOrWhiteSpace(rootPath))
-            {
-                throw new ArgumentNullException(nameof(rootPath), "RootPath cannot be null or whitespace.");
             }
 
             if (string.IsNullOrWhiteSpace(backendKind))
@@ -30,22 +30,67 @@ namespace OpenCIFS.Server
                 throw new ArgumentNullException(nameof(backendKind), "BackendKind cannot be null or whitespace.");
             }
 
-            if (capabilities == null)
-            {
-                throw new ArgumentNullException(nameof(capabilities), "Capabilities cannot be null.");
-            }
-
             ShareName = shareName;
             RootPath = rootPath;
             CreateRootIfMissing = createRootIfMissing;
             BackendKind = backendKind;
             IsImplicitOptionsShare = isImplicitOptionsShare;
-            SupportsFiles = capabilities.SupportsFiles;
-            SupportsDirectories = capabilities.SupportsDirectories;
-            SupportsMetadata = capabilities.SupportsMetadata;
-            SupportsLocking = capabilities.SupportsLocking;
-            SupportsNotifications = capabilities.SupportsNotifications;
-            SupportsNamedStreams = capabilities.SupportsNamedStreams;
+            SupportsFiles = supportsFiles;
+            SupportsDirectories = supportsDirectories;
+            SupportsMetadata = supportsMetadata;
+            SupportsLocking = supportsLocking;
+            SupportsNotifications = supportsNotifications;
+            SupportsNamedStreams = supportsNamedStreams;
+        }
+
+        internal static OpenCifsServerShareInfo ForFileSystem(string shareName, IOpenCifsFileSystem fileSystem, bool isImplicitOptionsShare)
+        {
+            OpenCifsServerLocalFileSystem? localFileSystem = fileSystem as OpenCifsServerLocalFileSystem;
+            OpenCifsFileSystemCapabilities capabilities = fileSystem.Capabilities;
+            return new OpenCifsServerShareInfo(
+                shareName,
+                localFileSystem?.RootPath,
+                localFileSystem?.CreateRootIfMissing ?? false,
+                fileSystem.GetType().Name,
+                isImplicitOptionsShare,
+                supportsFiles: true,
+                supportsDirectories: true,
+                supportsMetadata: true,
+                capabilities.SupportsLocking,
+                capabilities.SupportsNotifications,
+                capabilities.SupportsNamedStreams);
+        }
+
+        internal static OpenCifsServerShareInfo ForLocalRoot(string shareName, string rootPath, bool createRootIfMissing, bool isImplicitOptionsShare)
+        {
+            return new OpenCifsServerShareInfo(
+                shareName,
+                rootPath,
+                createRootIfMissing,
+                nameof(OpenCifsServerLocalFileSystem),
+                isImplicitOptionsShare,
+                supportsFiles: true,
+                supportsDirectories: true,
+                supportsMetadata: true,
+                supportsLocking: true,
+                supportsNotifications: true,
+                supportsNamedStreams: false);
+        }
+
+        internal static OpenCifsServerShareInfo ForIpc()
+        {
+            return new OpenCifsServerShareInfo(
+                "IPC$",
+                rootPath: null,
+                createRootIfMissing: false,
+                nameof(OpenCifsServerNamedPipeEndpoint),
+                isImplicitOptionsShare: false,
+                supportsFiles: false,
+                supportsDirectories: false,
+                supportsMetadata: false,
+                supportsLocking: false,
+                supportsNotifications: false,
+                supportsNamedStreams: false);
         }
 
         /// <summary>
@@ -54,9 +99,10 @@ namespace OpenCIFS.Server
         public string ShareName { get; }
 
         /// <summary>
-        /// Resolved root path for the share.
+        /// Resolved local directory behind the share when its file system is an
+        /// <see cref="OpenCifsServerLocalFileSystem" />; otherwise <c>null</c>.
         /// </summary>
-        public string RootPath { get; }
+        public string? RootPath { get; }
 
         /// <summary>
         /// Whether the share root is created automatically when missing.
@@ -64,7 +110,8 @@ namespace OpenCIFS.Server
         public bool CreateRootIfMissing { get; }
 
         /// <summary>
-        /// Server-side backend type name for the share.
+        /// Type name of the share's <see cref="IOpenCifsFileSystem" />, or of <see cref="OpenCifsServerNamedPipeEndpoint" />
+        /// for <c>IPC$</c>.
         /// </summary>
         public string BackendKind { get; }
 

@@ -5,7 +5,7 @@
     using System.IO;
 
     /// <summary>
-    /// Bounded builder surface for listener creation, account registration, and share-backend registration.
+    /// Bounded builder surface for listener creation, account registration, and share registration.
     /// </summary>
     public sealed class OpenCifsServerHostBuilder
     {
@@ -41,38 +41,75 @@
         }
 
         /// <summary>
-        /// Add a generic share-backend registration.
-        /// </summary>
-        /// <param name="share">Share backend definition.</param>
-        /// <returns>The current builder.</returns>
-        public OpenCifsServerHostBuilder AddShare(OpenCifsServerShareBackend share)
-        {
-            if (share == null)
-            {
-                throw new ArgumentNullException(nameof(share), "Share cannot be null.");
-            }
-
-            share.Validate();
-
-            if (_RegisteredShareNames.Contains(share.ShareName))
-            {
-                throw new OpenCifsServerConfigurationException("A share backend with the same name is already registered.");
-            }
-
-            OpenCifsServerShareBackend clonedShare = share.Clone();
-            _Shares.Add(clonedShare);
-            _RegisteredShareNames.Add(clonedShare.ShareName);
-            return this;
-        }
-
-        /// <summary>
-        /// Add a local filesystem-backed share registration.
+        /// Add a share whose file system already exists. The instance is shared by every host the builder creates.
         /// </summary>
         /// <param name="share">Share definition.</param>
         /// <returns>The current builder.</returns>
-        public OpenCifsServerHostBuilder AddFileSystemShare(OpenCifsServerFileSystemShare share)
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="share" /> is null.</exception>
+        /// <exception cref="OpenCifsServerConfigurationException">Thrown when a share with the same name is already registered.</exception>
+        public OpenCifsServerHostBuilder AddShare(OpenCifsServerShare share)
         {
-            return AddShare(share);
+            ArgumentNullException.ThrowIfNull(share);
+            return AddRegistration(new OpenCifsServerShareRegistration(
+                share.ShareName,
+                () => share.FileSystem,
+                OpenCifsServerShareInfo.ForFileSystem(share.ShareName, share.FileSystem, isImplicitOptionsShare: false)));
+        }
+
+        /// <summary>
+        /// Add a share served by <paramref name="fileSystem" />.
+        /// </summary>
+        /// <param name="shareName">Share name.</param>
+        /// <param name="fileSystem">File system.</param>
+        /// <returns>The current builder.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="shareName" /> is not a valid share name.</exception>
+        /// <exception cref="OpenCifsServerConfigurationException">Thrown when a share with the same name is already registered.</exception>
+        public OpenCifsServerHostBuilder AddShare(string shareName, IOpenCifsFileSystem fileSystem)
+        {
+            return AddShare(new OpenCifsServerShare(shareName, fileSystem));
+        }
+
+        /// <summary>
+        /// Add a share served by an <see cref="OpenCifsServerLocalFileSystem" /> over <paramref name="rootPath" />. The
+        /// file system is created when the server definition is built.
+        /// </summary>
+        /// <param name="shareName">Share name.</param>
+        /// <param name="rootPath">Backing directory.</param>
+        /// <param name="createRootIfMissing">Whether the root should be created automatically. Default: <c>true</c>.</param>
+        /// <returns>The current builder.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null or whitespace.</exception>
+        /// <exception cref="OpenCifsServerConfigurationException">Thrown when a share with the same name is already registered.</exception>
+        public OpenCifsServerHostBuilder AddFileSystemShare(string shareName, string rootPath, bool createRootIfMissing = true)
+        {
+            OpenCifsServerShareBuilder shareBuilder = new OpenCifsServerShareBuilder(shareName);
+            shareBuilder.UseLocalFileSystem(rootPath, createRootIfMissing);
+            return AddRegistration(shareBuilder.Build());
+        }
+
+        /// <summary>
+        /// Add a share served by a new, empty <see cref="OpenCifsServerInMemoryFileSystem" />.
+        /// </summary>
+        /// <param name="shareName">Share name.</param>
+        /// <param name="isCaseSensitive">Whether names are case-sensitive. Default: <c>false</c>.</param>
+        /// <returns>The current builder.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="shareName" /> is null or whitespace.</exception>
+        /// <exception cref="OpenCifsServerConfigurationException">Thrown when a share with the same name is already registered.</exception>
+        public OpenCifsServerHostBuilder AddInMemoryShare(string shareName, bool isCaseSensitive = false)
+        {
+            return AddShare(shareName, new OpenCifsServerInMemoryFileSystem(isCaseSensitive));
+        }
+
+        internal OpenCifsServerHostBuilder AddRegistration(OpenCifsServerShareRegistration registration)
+        {
+            if (_RegisteredShareNames.Contains(registration.ShareName))
+            {
+                throw new OpenCifsServerConfigurationException("A share with the same name is already registered.");
+            }
+
+            _Shares.Add(registration);
+            _RegisteredShareNames.Add(registration.ShareName);
+            return this;
         }
 
         /// <summary>
@@ -201,64 +238,31 @@
             return CreateAvailableShares(Options, _Shares, _NamedPipeEndpoints.Values);
         }
 
-        internal static OpenCifsServerShareInfo[] CreateAvailableShares(OpenCifsServerOptions options, IReadOnlyList<OpenCifsServerShareBackend> shares)
+        internal static OpenCifsServerShareInfo[] CreateAvailableShares(OpenCifsServerOptions options, IReadOnlyList<OpenCifsServerShareRegistration> shares, IReadOnlyCollection<OpenCifsServerNamedPipeEndpoint> namedPipeEndpoints)
         {
-            return CreateAvailableShares(options, shares, Array.Empty<OpenCifsServerNamedPipeEndpoint>());
-        }
-
-        internal static OpenCifsServerShareInfo[] CreateAvailableShares(OpenCifsServerOptions options, IReadOnlyList<OpenCifsServerShareBackend> shares, IReadOnlyCollection<OpenCifsServerNamedPipeEndpoint> namedPipeEndpoints)
-        {
-            if (options == null)
-            {
-                throw new ArgumentNullException(nameof(options), "Options cannot be null.");
-            }
-
-            if (shares == null)
-            {
-                throw new ArgumentNullException(nameof(shares), "Shares cannot be null.");
-            }
-
-            if (namedPipeEndpoints == null)
-            {
-                throw new ArgumentNullException(nameof(namedPipeEndpoints), "NamedPipeEndpoints cannot be null.");
-            }
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(shares);
+            ArgumentNullException.ThrowIfNull(namedPipeEndpoints);
+            List<OpenCifsServerShareInfo> shareInfos = new List<OpenCifsServerShareInfo>();
 
             if (shares.Count == 0)
             {
-                List<OpenCifsServerShareInfo> implicitShareInfos = new List<OpenCifsServerShareInfo>
-                {
-                    CreateImplicitOptionsShareInfo(options)
-                };
-
-                if (namedPipeEndpoints.Count != 0)
-                {
-                    implicitShareInfos.Add(CreateImplicitIpcShareInfo());
-                }
-
-                return implicitShareInfos.ToArray();
+                shareInfos.Add(OpenCifsServerShareInfo.ForLocalRoot(options.ShareName, ResolveShareRootPath(options.SharePath), createRootIfMissing: true, isImplicitOptionsShare: true));
             }
-
-            OpenCifsServerShareInfo[] configuredShareInfos = new OpenCifsServerShareInfo[shares.Count + (namedPipeEndpoints.Count == 0 ? 0 : 1)];
-
-            for (int index = 0; index < shares.Count; index++)
+            else
             {
-                OpenCifsServerShareBackend share = shares[index];
-                share.Validate();
-                configuredShareInfos[index] = CreateShareInfo(
-                    share.ShareName,
-                    ResolveShareRootPath(share.RootPath),
-                    share.CreateRootIfMissing,
-                    share.GetType().Name,
-                    isImplicitOptionsShare: false,
-                    share.Capabilities);
+                for (int index = 0; index < shares.Count; index++)
+                {
+                    shareInfos.Add(shares[index].Info);
+                }
             }
 
             if (namedPipeEndpoints.Count != 0)
             {
-                configuredShareInfos[shares.Count] = CreateImplicitIpcShareInfo();
+                shareInfos.Add(OpenCifsServerShareInfo.ForIpc());
             }
 
-            return configuredShareInfos;
+            return shareInfos.ToArray();
         }
 
         internal static OpenCifsServerOptions CloneOptions(OpenCifsServerOptions options)
@@ -290,6 +294,7 @@
                 EncryptionCiphers = options.EncryptionCiphers,
                 SigningAlgorithms = options.SigningAlgorithms,
                 MaximumCredits = options.MaximumCredits,
+                DirectoryEnumerationPageSize = options.DirectoryEnumerationPageSize,
                 RequestCallbacks = options.RequestCallbacks,
                 DiagnosticLogger = options.DiagnosticLogger
             };
@@ -325,25 +330,6 @@
             for (int index = 0; index < accounts.Count; index++)
             {
                 clones[index] = CloneAccount(accounts[index] ?? throw new ArgumentException("Accounts cannot contain null entries.", nameof(accounts)));
-            }
-
-            return clones;
-        }
-
-        internal static OpenCifsServerShareBackend[] CloneShares(IReadOnlyList<OpenCifsServerShareBackend> shares)
-        {
-            if (shares == null)
-            {
-                throw new ArgumentNullException(nameof(shares), "Shares cannot be null.");
-            }
-
-            OpenCifsServerShareBackend[] clones = new OpenCifsServerShareBackend[shares.Count];
-
-            for (int index = 0; index < shares.Count; index++)
-            {
-                OpenCifsServerShareBackend share = shares[index] ?? throw new ArgumentException("Shares cannot contain null entries.", nameof(shares));
-                share.Validate();
-                clones[index] = share.Clone();
             }
 
             return clones;
@@ -399,61 +385,6 @@
             return copies;
         }
 
-        private static OpenCifsServerShareInfo CreateImplicitOptionsShareInfo(OpenCifsServerOptions options)
-        {
-            return CreateShareInfo(
-                options.ShareName,
-                ResolveShareRootPath(options.SharePath),
-                createRootIfMissing: true,
-                nameof(OpenCifsServerFileSystemShare),
-                isImplicitOptionsShare: true,
-                new OpenCifsServerShareCapabilities
-                {
-                    SupportsFiles = true,
-                    SupportsDirectories = true,
-                    SupportsMetadata = true,
-                    SupportsLocking = true,
-                    SupportsNotifications = true,
-                    SupportsNamedStreams = false
-                });
-        }
-
-        private static OpenCifsServerShareInfo CreateImplicitIpcShareInfo()
-        {
-            return CreateShareInfo(
-                "IPC$",
-                "[named-pipes]",
-                createRootIfMissing: false,
-                nameof(OpenCifsServerNamedPipeEndpoint),
-                isImplicitOptionsShare: false,
-                new OpenCifsServerShareCapabilities
-                {
-                    SupportsFiles = false,
-                    SupportsDirectories = false,
-                    SupportsMetadata = false,
-                    SupportsLocking = false,
-                    SupportsNotifications = false,
-                    SupportsNamedStreams = false
-                });
-        }
-
-        private static OpenCifsServerShareInfo CreateShareInfo(
-            string shareName,
-            string rootPath,
-            bool createRootIfMissing,
-            string backendKind,
-            bool isImplicitOptionsShare,
-            OpenCifsServerShareCapabilities capabilities)
-        {
-            return new OpenCifsServerShareInfo(
-                shareName,
-                rootPath,
-                createRootIfMissing,
-                backendKind,
-                isImplicitOptionsShare,
-                capabilities);
-        }
-
         private static string ResolveShareRootPath(string rootPath)
         {
             try
@@ -480,7 +411,7 @@
         private readonly Dictionary<string, OpenCifsServerNamedPipeEndpoint> _NamedPipeEndpoints = new Dictionary<string, OpenCifsServerNamedPipeEndpoint>(StringComparer.OrdinalIgnoreCase);
         private readonly List<OpenCifsServerDfsReferral> _DfsReferrals = new List<OpenCifsServerDfsReferral>();
         private readonly HashSet<string> _RegisteredShareNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private readonly List<OpenCifsServerShareBackend> _Shares = new List<OpenCifsServerShareBackend>();
+        private readonly List<OpenCifsServerShareRegistration> _Shares = new List<OpenCifsServerShareRegistration>();
     }
 }
 

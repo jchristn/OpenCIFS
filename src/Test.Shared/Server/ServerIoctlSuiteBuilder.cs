@@ -185,12 +185,7 @@
                                 {
                                     ServerName = TestEnvironmentDefaults.DefaultServerName
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = TestEnvironmentDefaults.DefaultShareName,
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = TestEnvironmentDefaults.DefaultUserName,
@@ -299,12 +294,7 @@
                                 {
                                     ServerName = TestEnvironmentDefaults.DefaultServerName
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = TestEnvironmentDefaults.DefaultShareName,
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = TestEnvironmentDefaults.DefaultUserName,
@@ -417,12 +407,7 @@
                                 {
                                     ServerName = TestEnvironmentDefaults.DefaultServerName
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = TestEnvironmentDefaults.DefaultShareName,
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = TestEnvironmentDefaults.DefaultUserName,
@@ -684,7 +669,7 @@
                                         {
                                             ioctlCallbackCount++;
                                             TestAssertions.Equal("public", context.ShareName, "Expected the IOCTL callback to observe the resolved share name.");
-                                            TestAssertions.Equal(Path.Combine(sharePath, "notes.txt"), context.FullPath, "Expected the IOCTL callback to observe the resolved file path.");
+                                            TestAssertions.Equal("notes.txt", context.Path, "Expected the IOCTL callback to observe the share-relative file path.");
 
                                             if (context.Request.CtlCode != (uint)FsctlCode.SrvEnumerateSnapshots)
                                             {

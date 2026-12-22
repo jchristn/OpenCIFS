@@ -194,7 +194,7 @@ namespace OpenCIFS.Server
 
             OpenCifsServerShareBuilder shareBuilder = new OpenCifsServerShareBuilder(shareName);
             configure(shareBuilder);
-            _HostBuilder.AddShare(shareBuilder.Build());
+            _HostBuilder.AddRegistration(shareBuilder.Build());
             return this;
         }
 
@@ -208,6 +208,33 @@ namespace OpenCIFS.Server
         public OpenCifsServerBuilder AddFileSystemShare(string shareName, string rootPath, bool createRootIfMissing = true)
         {
             return AddShare(shareName, share => share.UseLocalFileSystem(rootPath, createRootIfMissing));
+        }
+
+        /// <summary>
+        /// Add a share served by a new, empty <see cref="OpenCifsServerInMemoryFileSystem" />.
+        /// </summary>
+        /// <param name="shareName">Share name.</param>
+        /// <param name="isCaseSensitive">Whether names are case-sensitive. Default: <c>false</c>.</param>
+        /// <returns>The current builder.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="shareName" /> is null or whitespace.</exception>
+        /// <exception cref="OpenCifsServerConfigurationException">Thrown when a share with the same name is already registered.</exception>
+        public OpenCifsServerBuilder AddInMemoryShare(string shareName, bool isCaseSensitive = false)
+        {
+            return AddShare(shareName, share => share.UseInMemoryFileSystem(isCaseSensitive));
+        }
+
+        /// <summary>
+        /// Add a share served by a host-supplied file system.
+        /// </summary>
+        /// <param name="shareName">Share name.</param>
+        /// <param name="fileSystem">File system shared by every connection.</param>
+        /// <returns>The current builder.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when an argument is null.</exception>
+        /// <exception cref="OpenCifsServerConfigurationException">Thrown when a share with the same name is already registered.</exception>
+        public OpenCifsServerBuilder AddShare(string shareName, IOpenCifsFileSystem fileSystem)
+        {
+            ArgumentNullException.ThrowIfNull(fileSystem);
+            return AddShare(shareName, share => share.UseFileSystem(fileSystem));
         }
 
         /// <summary>

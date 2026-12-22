@@ -60,7 +60,7 @@ namespace OpenCIFS.Security.Tests.Shared
             options.DiagnosticLogger = message => diagnostics.Enqueue(message);
             configure(options);
             OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
-            builder.AddFileSystemShare(new OpenCifsServerFileSystemShare { ShareName = SecurityTestSupport.ShareName, RootPath = sharePath, CreateRootIfMissing = true });
+            builder.AddFileSystemShare(SecurityTestSupport.ShareName, sharePath, createRootIfMissing: true);
             builder.AddAccount(new OpenCifsServerAccount(SecurityTestSupport.UserName, SecurityTestSupport.Password, SecurityTestSupport.UserDomain));
             CancellationTokenSource cancellation = new CancellationTokenSource();
             Task serverTask = builder.BuildDirectTcpServer(exception => diagnostics.Enqueue("connection exception: " + exception)).RunAsync(cancellation.Token);

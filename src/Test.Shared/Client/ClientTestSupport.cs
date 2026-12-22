@@ -106,12 +106,7 @@ namespace OpenCIFS.Client.Tests.Shared
                 MaximumDialect = dialect,
                 RequireEncryptionForSmb3 = dialect < SmbDialect.Smb30
             });
-            builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-            {
-                ShareName = TestEnvironmentDefaults.DefaultShareName,
-                RootPath = "SampleShare",
-                CreateRootIfMissing = true
-            });
+            builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem("SampleShare", true)));
             builder.AddAccount(new OpenCifsServerAccount
             {
                 UserName = TestEnvironmentDefaults.DefaultUserName,
@@ -258,8 +253,8 @@ namespace OpenCIFS.Client.Tests.Shared
             bool enableUtf8EchoPipe = false,
             OpenCifsServerDfsReferral? dfsReferral = null,
             IReadOnlyCollection<OpenCifsServerDfsReferral>? dfsReferrals = null,
-            IReadOnlyCollection<OpenCifsServerFileSystemShare>? additionalShares = null,
-            OpenCifsServerShareBackend? primaryShareBackend = null)
+            IReadOnlyCollection<OpenCifsServerShare>? additionalShares = null,
+            IOpenCifsFileSystem? primaryShareBackend = null)
         {
             DirectTcpPortReservation reservation = GetDirectTcpPortReservation(port);
             OpenCifsServerOptions options = new OpenCifsServerOptions
@@ -288,23 +283,18 @@ namespace OpenCIFS.Client.Tests.Shared
             OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
             if (primaryShareBackend != null)
             {
-                builder.AddShare(primaryShareBackend);
+                builder.AddShare(TestEnvironmentDefaults.DefaultShareName, primaryShareBackend);
             }
             else
             {
-                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                {
-                    ShareName = TestEnvironmentDefaults.DefaultShareName,
-                    RootPath = sharePath,
-                    CreateRootIfMissing = true
-                });
+                builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
             }
 
             if (additionalShares != null)
             {
-                foreach (OpenCifsServerFileSystemShare additionalShare in additionalShares)
+                foreach (OpenCifsServerShare additionalShare in additionalShares)
                 {
-                    builder.AddFileSystemShare(additionalShare);
+                    builder.AddShare(additionalShare);
                 }
             }
 

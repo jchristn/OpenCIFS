@@ -1,0 +1,155 @@
+# Server storage seam
+
+`OpenCIFS.Server` keeps every piece of SMB protocol state itself and asks a share's file system only for the
+namespace and the bytes. The file system is an `IOpenCifsFileSystem`. Two implementations ship:
+
+| Type | Content kept in | Notes |
+| --- | --- | --- |
+| `OpenCifsServerLocalFileSystem(rootPath, createRootIfMissing = true, isCaseSensitive = null)` | A directory on the local disk | `null` probes the root once for case sensitivity. |
+| `OpenCifsServerInMemoryFileSystem(isCaseSensitive = false, capacityBytes = 1 GiB)` | Process memory | Starts empty; content is lost when the process ends. Growing a file past the maximum length fails with `STATUS_DISK_FULL`. |
+
+Register shares with the builders:
+
+```csharp
+OpenCifsServerBuilder builder = new OpenCifsServerBuilder(options);
+builder.AddFileSystemShare("data", "/srv/data");                 // local disk
+builder.AddInMemoryShare("scratch");                             // memory
+builder.AddShare("custom", new MyDatabaseFileSystem(connection)); // your own
+```
+
+`OpenCifsServerHostBuilder` has the same methods plus `AddShare(OpenCifsServerShare)`. `OpenCifsServerShareBuilder`
+has `UseLocalFileSystem`, `UseInMemoryFileSystem` and `UseFileSystem`. `OpenCifsServer` creates each share's file
+system once and gives the same instance to every listener, so all connections see one namespace.
+
+The sample server picks the storage with `--share-storage local-disk|in-memory` (configuration key `ShareStorage`,
+default `LocalDisk`).
+
+## What the server does and what the file system does
+
+The server, not the file system:
+
+- validates every CREATE, READ, WRITE, FLUSH, CLOSE, QUERY_INFO, SET_INFO and QUERY_DIRECTORY field and answers with
+  the status [MS-SMB2] 3.3.5.9 to 3.3.5.21 specify (the client-side request validators in `OpenCIFS.Protocol` are no
+  longer used on inbound requests, because they rejected some well-formed requests by dropping the connection);
+- answers the CREATE contexts `AlSi` (sets the allocation of a new or overwritten file), `MxAc` (maximal access),
+  `QFid` (the stable file ID as DiskFileId, the volume serial number as VolumeId) and `TWrp`
+  (`STATUS_OBJECT_NAME_NOT_FOUND`: no snapshots);
+- applies the [MS-FSA] 2.1.5.1 create checks: desired-access validity, `FILE_DIRECTORY_FILE` /
+  `FILE_NON_DIRECTORY_FILE` rules, the read-only and HIDDEN/SYSTEM overwrite rules, delete-on-close checks;
+- applies share access ([MS-FSA] 2.1.5.1.2.2; only FILE_READ_DATA, FILE_EXECUTE, FILE_WRITE_DATA, FILE_APPEND_DATA
+  and DELETE take part), oplocks, leases, byte-range locks and durable handles;
+- keeps the per-open FilePositionInformation and FileModeInformation values ([MS-FSA] 2.1.5.15.9, 2.1.5.15.10);
+- keeps delete-pending state and deletes on the last close ([MS-FSA] 2.1.5.4);
+- evaluates directory search patterns ([MS-FSA] 2.1.4.4) and pages QUERY_DIRECTORY results;
+- applies the FILE_BASIC_INFORMATION timestamp special values ([MS-FSCC] 2.4.7);
+- publishes change notifications.
+
+The file system resolves names, applies the create disposition, stores data and metadata, renames, deletes and
+enumerates. It reports namespace outcomes from `CreateAsync` and `LookupAsync` through their results and every other
+failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server returns that status unchanged.
+
+## Contract
+
+- **Paths** are share-relative, use `\`, have no leading separator; the empty string is the share root. The server
+  has already rejected empty, `.` and `..` components and characters [MS-FSCC] 2.1.5.2 forbids.
+- **File IDs.** `OpenCifsFileInformation.FileId` is a stable 64-bit identifier that survives renames. It is what
+  FileInternalInformation reports, and the server uses it to decide whether two opens refer to the same file. Two
+  files never share an identifier while either exists. Identifiers of the two shipped implementations are not kept
+  across a restart of the process.
+- **Caller.** Every call takes an `OpenCifsServerCallerContext` and a `CancellationToken`. The context carries the
+  session, tree and share, the client end point and dialect, and from the session's `OpenCifsServerSessionIdentity`
+  (see `docs/smb311-and-authentication.md`) the user, domain, guest and anonymous state, `AuthenticationMechanism`
+  and the identity itself (workstation, resolver principal). `IsSigned` and `IsEncrypted` describe the request being
+  served: whether it carried a verified signature ([MS-SMB2] 3.3.5.2.4) or arrived in a TRANSFORM_HEADER
+  ([MS-SMB2] 3.3.5.2.1.1). An encrypted request is not signed.
+- **Capabilities** (`OpenCifsFileSystemCapabilities`) are read on every request and must not change while the file
+  system is registered: `IsCaseSensitive`, `PreservesCase`, `SupportsUnicodeNames`, `SupportsNamedStreams`,
+  `SupportsPersistentAcls`, `SupportsOpenByFileId`, `SupportsLocking`, `SupportsNotifications`. They drive
+  FileFsAttributeInformation and the server's name comparison.
+- **Timestamps.** Read, write and set-end-of-file take an `OpenCifsFileTimestampUpdates` value saying which times the
+  operation updates; the server clears the ones a client froze with -1 and restores them with -2.
+- **Directory enumeration** is paged: `EnumerateDirectoryAsync` returns at most
+  `OpenCifsDirectoryEnumerationRequest.MaximumEntries` entries and an opaque resume token, or `null` when the
+  directory is exhausted. The server never asks for a whole directory. `OpenCifsServerOptions.DirectoryEnumerationPageSize`
+  (default 256, 1 to 65536) sets the page size.
+- **Thread safety.** One instance serves every connection. The server serializes requests through one gate per
+  server today (`OpenCifsDirectTcpServer`), but implementations must be safe for concurrent calls on different
+  handles; the server never makes two concurrent calls on the same handle.
+
+## Interpretations
+
+Where the specifications leave room, the server does the following.
+
+- **"." and ".."** ([MS-FSA] 2.1.5.6.3) lead a fresh scan of a subdirectory and are then filtered by the pattern
+  like any other entry. They are left out for the share root and for the pattern `.`. The text also leaves them out
+  for "a wildcard pattern that `.` matches", which would drop them for `*`; Windows and Samba return them for `*`,
+  and smbtorture (`smb2.dir.find`) and clients expect them, so the server applies that exception to wildcard
+  patterns that `.` does not match. `OpenCifsClient` listings skip both entries.
+- **Empty results.** The first query of a scan, and the first query after `SMB2_RESTART_SCANS` or `SMB2_REOPEN`, that
+  matches nothing is `STATUS_NO_SUCH_FILE`; a later query of an exhausted scan is `STATUS_NO_MORE_FILES`.
+- **`SMB2_INDEX_SPECIFIED`** continues the scan; the file index is not used (as on Windows).
+- **Buffers.** QUERY_DIRECTORY and QUERY_INFO buffers smaller than the fixed part of one entry or class are
+  `STATUS_INFO_LENGTH_MISMATCH`. A first directory entry whose name does not fit, and a variable-length information
+  class that does not fit, are returned truncated with `STATUS_BUFFER_OVERFLOW`.
+- **Classes.** A QUERY_DIRECTORY class listed in [MS-SMB2] 2.2.33 that the server does not encode, and a settable
+  [MS-FSCC] 2.4 class the server does not apply (for example FileLinkInformation, FileDispositionInformationEx), are
+  `STATUS_NOT_SUPPORTED`; any other class is `STATUS_INVALID_INFO_CLASS`. Security and quota information are
+  `STATUS_NOT_SUPPORTED`.
+- **Rename** ([MS-SMB2] 3.3.5.21.1): `RootDirectory` must be zero (otherwise `STATUS_INVALID_PARAMETER`) and
+  `FileName` is a full share-relative path. The destination directory is checked for sharing as if opened for
+  FILE_ADD_FILE (FILE_ADD_SUBDIRECTORY for a directory) sharing read and write, as Windows does ([MS-FSA] 2.1.5.15.12
+  and its note <185>), so an open of it holding DELETE is `STATUS_SHARING_VIOLATION`. A stream rename (`:name`) on a file system without named streams is
+  `STATUS_NOT_SUPPORTED`. Renaming a directory with open files beneath it is `STATUS_ACCESS_DENIED`.
+- **FILE_DELETE_ON_CLOSE** is recorded on the open ([MS-FSA] 2.1.5.1 `Open.Mode`) and makes the file delete-pending
+  when that open closes. Other opens succeed until then. The delete checks (read-only, non-empty directory, share root)
+  are made at create time.
+- **The share root** cannot be created, overwritten, superseded or deleted (`STATUS_ACCESS_DENIED`,
+  `STATUS_CANNOT_DELETE`).
+- **CREATE fields.** Reserved CreateOptions bits (0xFF000000), FILE_ATTRIBUTE_VOLUME, FILE_ATTRIBUTE_DEVICE and
+  attribute bits from 0x8000 up, and a name with a leading separator are `STATUS_INVALID_PARAMETER`;
+  FILE_RESERVE_OPFILTER, FILE_OPEN_BY_FILE_ID and FILE_CREATE_TREE_CONNECTION are `STATUS_NOT_SUPPORTED`. The
+  desired-access check comes before the attribute check, as on Windows. Creating, overwriting or superseding needs no
+  write access in the request: [MS-FSA] 2.1.5.1.1 and 2.1.5.1.2 check that against the file's security descriptor,
+  which the seam does not have.
+- **READ and WRITE.** A directory is `STATUS_INVALID_DEVICE_REQUEST` ([MS-FSA] 2.1.5.2, 2.1.5.3). FILE_EXECUTE allows
+  reads. A read returning fewer bytes than `MinimumCount`, or no bytes when `Length` is non-zero, is
+  `STATUS_END_OF_FILE`; a zero-length read succeeds. A non-zero `Channel` is `STATUS_INVALID_PARAMETER` (no RDMA).
+  FilePositionInformation is not advanced by READ or WRITE, as on Windows.
+- **Information classes without a backing feature.** FileAlternateNameInformation is `STATUS_OBJECT_NAME_NOT_FOUND`
+  (no short names). FileStreamInformation lists `::$DATA` for a data file and nothing for a directory.
+  FileCompressionInformation reports COMPRESSION_FORMAT_NONE. FileNormalizedNameInformation is `STATUS_NOT_SUPPORTED`
+  unless SMB 3.1.1 was negotiated ([MS-SMB2] 3.3.5.20.1); otherwise it is the share-relative path (empty for the share
+  root), with each component in the case the file was opened with, because the seam reports no stored-case names. FileFsControlInformation and FileFsObjectIdInformation are
+  `STATUS_INFO_LENGTH_MISMATCH` below their size and `STATUS_INVALID_PARAMETER` otherwise ([MS-FSA] 2.1.5.13.6,
+  2.1.5.13.8). The QUERY_INFO minimum sizes of variable-length classes are the Windows structure sizes (for example
+  24 for FileFsVolumeInformation, 104 for FileAllInformation).
+
+## Local disk specifics
+
+- **DOS attributes on Linux and macOS** are kept in the `user.DOSATTRIB` extended attribute, in the format Samba
+  writes (`0x<hex>` text), and Samba-written values are read. Where the file system does not support user extended
+  attributes (`ENOTSUP`), the attributes are kept in memory for the life of the process instead. Read-only is also
+  reflected in the file's write permission bits. The server enforces FILE_ATTRIBUTE_READONLY itself ([MS-FSA]
+  2.1.5.1.2.1), so the result does not depend on the operating-system rights of the server process (root included).
+- **Creation time on Linux** of a file the server created is kept in `user.opencifs.creationtime` (a little-endian
+  FILETIME), because Linux file systems without a birth time derive the reported creation time from times later
+  writes change.
+- **Missing root.** With `createRootIfMissing: false` the constructor does not throw when the root is missing, so a
+  share can be registered before its storage is mounted; operations fail as the missing directory dictates (for
+  example `STATUS_OBJECT_PATH_NOT_FOUND`).
+- **Free space.** FileFsFullSizeInformation reports the space this process can allocate as both caller and actual
+  availability.
+
+## Tests
+
+- `Server-FileSystemSeam` (and every `Server-*` and `Interop-Loopback*` suite) runs against the local disk; the
+  `-InMemory` copies run the same cases against the in-memory file system. Cases that inspect the share directory on
+  disk are skipped there with the reason recorded in `ServerInMemoryBackendExclusions`.
+- `eng/run-linux-touchstone.ps1` runs the whole suite on Linux in Docker, as root and as an unprivileged user.
+- `eng/run-smbtorture.ps1` runs Samba's smbtorture `smb2.create`, `smb2.read`, `smb2.rename`, `smb2.dir`,
+  `smb2.getinfo`, `smb2.setinfo` and `smb2.delete-on-close-perms` against the sample server with an in-memory share,
+  both in Linux containers. Every expected failure is listed with its reason in `eng/smbtorture/expected-failures.txt`
+  (security descriptors, short names, named streams, quotas, and two Samba-only expectations); the script fails when
+  the results differ from the list in either direction. The `Interop-Smbtorture` Touchstone suite runs it when
+  `OPENCIFS_SMBTORTURE_DOCKER=1` (`OPENCIFS_SMBTORTURE_PREFIX` sets the Docker name prefix) and otherwise skips with
+  that reason; it always checks that every expected-failures entry has a reason.

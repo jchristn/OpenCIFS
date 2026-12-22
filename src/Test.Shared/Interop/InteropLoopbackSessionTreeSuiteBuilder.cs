@@ -340,18 +340,8 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     ShareName = "legacy",
                                     SharePath = legacyPath
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = publicPath,
-                                    CreateRootIfMissing = true
-                                });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "archive",
-                                    RootPath = archivePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(publicPath, true)));
+                                builder.AddShare(new OpenCifsServerShare("archive", new OpenCifsServerLocalFileSystem(archivePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",
@@ -416,12 +406,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     ShareName = "legacy",
                                     SharePath = legacyPath
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = publicPath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(publicPath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",

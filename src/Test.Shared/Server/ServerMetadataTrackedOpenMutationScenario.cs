@@ -187,7 +187,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 CreateQueryInfoRequest(createResponse, Smb2InfoType.File, FileInformationClass.InternalInformation, outputBufferLength: 8));
             TestAssertions.Equal(NtStatus.Success, internalInformationResult.Status, "Expected FILE_INTERNAL_INFORMATION query to succeed.");
             FileInternalInformation internalInformation = FileInternalInformation.ReadFrom(internalInformationResult.Response.OutputBuffer);
-            TestAssertions.Equal(createResponse.PersistentFileId, internalInformation.IndexNumber, "Expected FILE_INTERNAL_INFORMATION to return the stable open index number.");
+            TestAssertions.True(internalInformation.IndexNumber != 0UL, "Expected FILE_INTERNAL_INFORMATION to return a non-zero file reference ([MS-FSCC] 2.4.26).");
 
             OpenCifsServerOperationResult<Smb2QueryInfoResponse> allInformationResult = host.HandleQueryInfo(
                 sessionId,
@@ -230,7 +230,7 @@ namespace OpenCIFS.Server.Tests.Shared
             FileFsAttributeInformation fileSystemAttributeInformation = FileFsAttributeInformation.ReadFrom(fileSystemAttributeResult.Response.OutputBuffer);
             TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.CasePreservedNames) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to preserve filename casing.");
             TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.UnicodeOnDisk) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise Unicode support.");
-            TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.PersistentAcls) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise persistent ACL support.");
+            TestAssertions.Equal(ServerTestBackend.Current == ServerTestBackendKind.LocalDisk, (fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.PersistentAcls) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise persistent ACL support exactly when the file system declares it.");
             TestAssertions.True(fileSystemAttributeInformation.MaximumComponentNameLength > 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION maximum component lengths to be positive.");
             TestAssertions.True(fileSystemAttributeInformation.FileSystemName.Length != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION filesystem names to be non-empty.");
 

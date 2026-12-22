@@ -155,7 +155,7 @@ namespace OpenCIFS.Security.Tests.Shared
             OpenCifsServerOptions options = CreateServerOptions(port);
             configureServer(options);
             OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
-            builder.AddFileSystemShare(new OpenCifsServerFileSystemShare { ShareName = SecurityTestSupport.ShareName, RootPath = sharePath, CreateRootIfMissing = true });
+            builder.AddFileSystemShare(SecurityTestSupport.ShareName, sharePath, createRootIfMissing: true);
 
             if (registerAccount != false)
             {

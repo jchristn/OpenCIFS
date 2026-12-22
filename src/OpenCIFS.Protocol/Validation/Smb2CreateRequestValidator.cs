@@ -90,8 +90,19 @@ namespace OpenCIFS.Protocol
             ValidateCreateContexts(request);
         }
 
-        private static void ValidateCreateContexts(Smb2CreateRequest request)
+        /// <summary>
+        /// Validate only the create-context buffer of a create request: that it decodes and that it does not repeat or
+        /// mix durable-handle and lease contexts ([MS-SMB2] 2.2.13.2, 3.3.5.9). A server uses this on its own, then
+        /// applies the remaining [MS-SMB2] and [MS-FSA] checks itself so it can answer with the specified status
+        /// instead of rejecting the message.
+        /// </summary>
+        /// <param name="request">Request whose create contexts are validated.</param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="ProtocolValidationException">Thrown when the create-context buffer is malformed or inconsistent.</exception>
+        public static void ValidateCreateContexts(Smb2CreateRequest request)
         {
+            ArgumentNullException.ThrowIfNull(request);
+
             Smb2CreateContext[] contexts;
 
             try

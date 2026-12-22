@@ -131,20 +131,10 @@ namespace OpenCIFS.Server.Tests.Shared
                             {
                                 ServerName = "LAB-SERVER"
                             });
-                            duplicateShareBuilder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                            {
-                                ShareName = "public",
-                                RootPath = Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_public"),
-                                CreateRootIfMissing = true
-                            });
+                            duplicateShareBuilder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_public"), true)));
 
                             TestAssertions.Throws<OpenCifsServerConfigurationException>(
-                                () => duplicateShareBuilder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "PUBLIC",
-                                    RootPath = Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_public_2"),
-                                    CreateRootIfMissing = true
-                                }),
+                                () => duplicateShareBuilder.AddShare(new OpenCifsServerShare("PUBLIC", new OpenCifsServerLocalFileSystem(Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_public_2"), true))),
                                 "Expected duplicate share registration to raise a typed server-configuration exception.");
 
                             OpenCifsServerBuilder serverBuilder = new OpenCifsServerBuilder();
@@ -154,20 +144,10 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             string sharePath = Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_direct_host");
                             OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions());
-                            host.RegisterShare(new OpenCifsServerFileSystemShare
-                            {
-                                ShareName = "public",
-                                RootPath = sharePath,
-                                CreateRootIfMissing = true
-                            });
+                            host.RegisterShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(sharePath, true)));
 
                             TestAssertions.Throws<OpenCifsServerConfigurationException>(
-                                () => host.RegisterShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "PUBLIC",
-                                    RootPath = sharePath + "_2",
-                                    CreateRootIfMissing = true
-                                }),
+                                () => host.RegisterShare(new OpenCifsServerShare("PUBLIC", new OpenCifsServerLocalFileSystem(sharePath + "_2", true))),
                                 "Expected duplicate direct host share registration to raise a typed server-configuration exception.");
                             return Task.CompletedTask;
                         }),

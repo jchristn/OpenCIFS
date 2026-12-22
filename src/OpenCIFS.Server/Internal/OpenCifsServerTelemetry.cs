@@ -513,23 +513,23 @@ namespace OpenCIFS.Server
                 foreach (KeyValuePair<OpenCifsServerSharedState, object> entry in _SharedStates)
                 {
                     OpenCifsServerSharedState sharedState = entry.Key;
-                    bool lockTaken = false;
+                    bool gateTaken = false;
 
                     try
                     {
                         // Never stall a scrape behind a long request, and never stall a request behind a scrape.
-                        Monitor.TryEnter(sharedState.SyncRoot, _ObserveLockTimeout, ref lockTaken);
+                        gateTaken = sharedState.DispatchGate.Wait(_ObserveLockTimeout);
 
-                        if (lockTaken)
+                        if (gateTaken)
                         {
                             total += selector(sharedState);
                         }
                     }
                     finally
                     {
-                        if (lockTaken)
+                        if (gateTaken)
                         {
-                            Monitor.Exit(sharedState.SyncRoot);
+                            sharedState.DispatchGate.Release();
                         }
                     }
                 }

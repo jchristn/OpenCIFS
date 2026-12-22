@@ -294,7 +294,7 @@ namespace OpenCIFS.Security.Tests.Shared
                             try
                             {
                                 OpenCifsServerHost host = SecurityTestSupport.CreateHost(options);
-                                host.RegisterShare(new OpenCifsServerFileSystemShare { ShareName = SecurityTestSupport.ShareName, RootPath = sharePath, CreateRootIfMissing = true });
+                                host.RegisterShare(new OpenCifsServerShare(SecurityTestSupport.ShareName, new OpenCifsServerLocalFileSystem(sharePath, createRootIfMissing: true)));
                                 SecuritySessionSetupOutcome outcome = NegotiateAndAuthenticate(host, SecurityTestSupport.UserName, SecurityTestSupport.Password, SecurityNtlmResponseKind.NtlmV2, Smb2SecurityMode.SigningEnabled);
                                 TestAssertions.Equal(NtStatus.Success, outcome.Status, "Expected STATUS_SUCCESS.");
                                 OpenCifsServerTreeConnectResult tree = host.HandleTreeConnect(outcome.SessionId, new Smb2TreeConnectRequest { Path = "\\\\" + options.ServerName + "\\" + SecurityTestSupport.ShareName });

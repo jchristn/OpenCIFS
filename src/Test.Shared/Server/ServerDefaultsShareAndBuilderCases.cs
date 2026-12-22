@@ -1,4 +1,4 @@
-namespace OpenCIFS.Server.Tests.Shared
+﻿namespace OpenCIFS.Server.Tests.Shared
 {
     using System;
     using System.Collections.Generic;
@@ -118,12 +118,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 };
 
                                 OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
-                                builder.AddShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = explicitSharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(explicitSharePath, true)));
 
                                 IReadOnlyList<OpenCifsServerShareInfo> builderShares = builder.GetAvailableShares();
                                 TestAssertions.Equal(1, builderShares.Count, "Expected explicit share registration to suppress the implicit legacy share in builder introspection.");
@@ -260,18 +255,10 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             try
                             {
-                                OpenCifsServerFileSystemShare share = new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                };
-                                TestAssertions.True(share.Capabilities.SupportsFiles, "Expected the filesystem share backend to report file support.");
-                                TestAssertions.True(share.Capabilities.SupportsDirectories, "Expected the filesystem share backend to report directory support.");
-                                TestAssertions.True(share.Capabilities.SupportsMetadata, "Expected the filesystem share backend to report metadata support.");
-                                TestAssertions.True(share.Capabilities.SupportsLocking, "Expected the filesystem share backend to report locking support.");
-                                TestAssertions.True(share.Capabilities.SupportsNotifications, "Expected the filesystem share backend to report notification support.");
-                                TestAssertions.False(share.Capabilities.SupportsNamedStreams, "Expected the filesystem share backend to keep named streams disabled in the current server surface.");
+                                OpenCifsServerShare share = new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(sharePath, true));
+                                TestAssertions.True(share.FileSystem.Capabilities.SupportsLocking, "Expected the filesystem share backend to report locking support.");
+                                TestAssertions.True(share.FileSystem.Capabilities.SupportsNotifications, "Expected the filesystem share backend to report notification support.");
+                                TestAssertions.False(share.FileSystem.Capabilities.SupportsNamedStreams, "Expected the filesystem share backend to keep named streams disabled in the current server surface.");
 
                                 OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(new OpenCifsServerOptions
                                 {

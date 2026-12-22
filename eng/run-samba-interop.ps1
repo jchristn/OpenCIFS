@@ -6,10 +6,19 @@ param(
     [string]$SambaImageName = "opencifs-samba-interop:bookworm",
     [string]$DockerContext = "",
     [string]$Dockerfile = "",
-    [string]$PeerLabel = "debian-bookworm"
+    [string]$PeerLabel = "debian-bookworm",
+    [int]$PortRangeStart = 0,
+    [int]$PortRangeLength = 100
 )
 
 $ErrorActionPreference = "Stop"
+
+# Start-Process accepts -WindowStyle only on Windows.
+$hiddenWindow = @{}
+
+if ($IsWindows -or $PSVersionTable.PSEdition -eq "Desktop") {
+    $hiddenWindow["WindowStyle"] = "Hidden"
+}
 
 if ($LargePayloadLength -lt 65536) {
     throw "LargePayloadLength must be at least 65536 bytes so the deeper Samba interop path exercises bounded large-I/O behavior."
@@ -50,7 +59,31 @@ function Wait-ForTcpPort {
     throw "Timed out waiting for ${HostName}:$Port to accept connections."
 }
 
+$script:NextPortInRange = $PortRangeStart
+
 function Get-FreeTcpPort {
+    # With -PortRangeStart, ports come from [PortRangeStart, PortRangeStart + PortRangeLength) in order, so parallel
+    # runs on one machine can be kept apart; otherwise the operating system picks a free port.
+    if ($PortRangeStart -gt 0) {
+        while ($script:NextPortInRange -lt ($PortRangeStart + $PortRangeLength)) {
+            $candidate = $script:NextPortInRange
+            $script:NextPortInRange++
+            $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $candidate)
+
+            try {
+                $probe.Start()
+                return $candidate
+            }
+            catch {
+            }
+            finally {
+                $probe.Stop()
+            }
+        }
+
+        throw "No free TCP port left in $PortRangeStart..$($PortRangeStart + $PortRangeLength - 1)."
+    }
+
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 
     try {
@@ -103,7 +136,8 @@ function Get-DialectMetadata {
                 Label = "SMB 3.1.1"
                 RequireEncryptionForSmb3 = $true
                 SmbClientProtectionArgument = "--client-protection=encrypt"
-                SmbClientMaxProtocolArgument = "--option=client max protocol=SMB3_11"
+                # Quoted for the bash command line the argument is pasted into: unquoted, smbclient sees "--option=client".
+                SmbClientMaxProtocolArgument = '"--option=client max protocol=SMB3_11"'
             }
         }
         default {
@@ -254,7 +288,7 @@ try {
         }
     }
     finally {
-        cmd /c "docker logs $sambaServerContainerName >> `"$combinedSambaServerLogPath`" 2>&1"
+        & docker logs $sambaServerContainerName 2>&1 | ForEach-Object { "$_" } | Out-File -Append -FilePath $combinedSambaServerLogPath -Encoding utf8
 
         try {
             & docker rm -f $sambaServerContainerName | Out-Null
@@ -328,7 +362,7 @@ try {
             -FilePath "dotnet" `
             -ArgumentList $serverArguments `
             -WorkingDirectory $repositoryRoot `
-            -WindowStyle Hidden `
+            @hiddenWindow `
             -RedirectStandardOutput $dialectSampleServerLogPath `
             -RedirectStandardError $dialectSampleServerErrorPath `
             -PassThru
@@ -497,7 +531,9 @@ smbclient {5} {6} //host.docker.internal/share -W WORKGROUP -U 'alice%Password12
         }
         finally {
             if (-not $serverProcess.HasExited) {
-                Stop-Process -Id $serverProcess.Id -Force
+                # Kill the whole tree: "dotnet run" starts the server as a child, and on Linux and macOS killing only the
+                # parent leaves the server running and holding the redirected output open.
+                $serverProcess.Kill($true)
                 $serverProcess.WaitForExit()
             }
         }

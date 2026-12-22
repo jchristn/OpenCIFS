@@ -18,9 +18,11 @@ namespace OpenCIFS.Server
         public string ShareName { get; set; } = string.Empty;
 
         /// <summary>
-        /// Resolved share root path.
+        /// Local directory behind the share when it is served by an <see cref="OpenCifsServerLocalFileSystem" />;
+        /// otherwise <c>null</c>.
+        /// Default value: <c>null</c>.
         /// </summary>
-        public string ShareRootPath { get; set; } = string.Empty;
+        public string? ShareRootPath { get; set; }
 
         /// <summary>
         /// Parsed SMB2 tree-connect request body.

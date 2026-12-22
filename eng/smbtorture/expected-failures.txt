@@ -1,0 +1,39 @@
+# smbtorture subtests that fail against Sample.OpenCifsServer with an in-memory share (eng/run-smbtorture.ps1).
+# Format: <suite>.<subtest>  # reason
+# Every entry is a feature the storage seam does not provide or a place where smbtorture expects Samba-specific
+# behavior; none is a protocol error the server could fix without adding the feature. eng/run-smbtorture.ps1 fails
+# when a subtest not listed here fails, and when a listed subtest passes.
+
+# Security descriptors: the seam keeps no ACLs, so SMB2_CREATE_SD_BUFFER and QUERY_INFO/SET_INFO with
+# SMB2_0_INFO_SECURITY are STATUS_NOT_SUPPORTED ([MS-SMB2] 3.3.5.20.3, 3.3.5.21.3).
+smb2.create.aclfile  # creates with an SMB2_CREATE_SD_BUFFER context; security descriptors are not supported
+smb2.create.acldir  # same as aclfile, for a directory
+smb2.create.nulldacl  # sets and queries a NULL DACL; security descriptors are not supported
+smb2.getinfo.qsec_buffercheck  # queries SMB2_0_INFO_SECURITY; security descriptors are not supported
+smb2.setinfo.setinfo  # every level up to SEC_DESC passes; SEC_DESC needs security descriptors
+smb2.delete-on-close-perms.OVERWRITE_IF  # setup sets a directory DACL; without it the setup open stays and the directory remains delete-pending
+smb2.delete-on-close-perms.OVERWRITE_IF Existing  # same setup as OVERWRITE_IF; also expects ACCESS_DENIED from a DACL that denies DELETE
+smb2.delete-on-close-perms.CREATE  # same setup as OVERWRITE_IF
+smb2.delete-on-close-perms.CREATE Existing  # same setup as OVERWRITE_IF
+smb2.delete-on-close-perms.CREATE_IF  # same setup as OVERWRITE_IF
+smb2.delete-on-close-perms.CREATE_IF Existing  # same setup as OVERWRITE_IF; also expects ACCESS_DENIED from a DACL that denies DELETE
+smb2.delete-on-close-perms.FIND_and_set_DOC  # same setup as OVERWRITE_IF
+smb2.create.gentest  # single-bit desired access table: expects ACCESS_SYSTEM_SECURITY (privilege) and SYNCHRONIZE alone to be denied by Windows security checks the seam does not have
+
+# Short (8.3) names: the seam has none, so FileAlternateNameInformation is STATUS_OBJECT_NAME_NOT_FOUND ([MS-FSA] 2.1.5.12.3).
+smb2.dir.one  # queries RAW_FILEINFO_ALT_NAME_INFO
+smb2.getinfo.qfile_buffercheck  # every queryable level passes except FileAlternateNameInformation (level 21)
+smb2.getinfo.getinfo_access  # every level passes except RAW_FILEINFO_ALT_NAME_INFORMATION
+
+# Named streams: the in-memory file system does not support them (FILE_NAMED_STREAMS is not reported).
+smb2.getinfo.complex  # creates testsmb2_file.dat:streamtwo
+smb2.getinfo.normalized  # the share root and plain names pass on SMB 3.1.1; the test then creates named streams (dir3nam:sTrEaM3) and expects stored-case names for opens made in other case
+
+# Quotas: FileFsControlInformation is optional and STATUS_INVALID_PARAMETER without quota support ([MS-FSA] 2.1.5.13.6).
+smb2.getinfo.fsinfo  # expects RAW_QFS_QUOTA_INFORMATION to succeed
+smb2.getinfo.qfs_buffercheck  # every volume level passes except FileFsControlInformation (level 6)
+smb2.create.quota-fake-file  # opens $Extend\$Quota:$Q:$INDEX_ALLOCATION, an NTFS quota stream
+
+# Samba-specific expectations.
+smb2.read.position  # expects FilePositionInformation to advance after READ, which only Samba does; Windows (and this server) report 0
+smb2.read.bug14607  # needs FSCTL_SMBTORTURE_GLOBAL_READ_RESPONSE_BODY_PADDING8, a Samba-only test IOCTL

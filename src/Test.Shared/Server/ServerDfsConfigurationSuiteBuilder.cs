@@ -132,12 +132,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 {
                                     ServerName = TestEnvironmentDefaults.DefaultServerName
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = TestEnvironmentDefaults.DefaultShareName,
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = TestEnvironmentDefaults.DefaultUserName,

@@ -717,14 +717,9 @@ namespace OpenCIFS.Client.Tests.Shared
                                 port,
                                 token,
                                 dfsReferral: referral,
-                                additionalShares: new OpenCifsServerFileSystemShare[]
+                                additionalShares: new OpenCifsServerShare[]
                                 {
-                                    new OpenCifsServerFileSystemShare
-                                    {
-                                        ShareName = "resolved",
-                                        RootPath = resolvedSharePath,
-                                        CreateRootIfMissing = true
-                                    }
+                                    new OpenCifsServerShare("resolved", new OpenCifsServerLocalFileSystem(resolvedSharePath, true))
                                 }).ConfigureAwait(false);
                             CancellationTokenSource serverCancellationTokenSource = serverHandle.CancellationTokenSource;
                             Task serverTask = serverHandle.ServerTask;

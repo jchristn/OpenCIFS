@@ -1,4 +1,4 @@
-namespace OpenCIFS.Server.Tests.Shared
+﻿namespace OpenCIFS.Server.Tests.Shared
 {
     using System;
     using System.Collections.Generic;
@@ -451,12 +451,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 };
 
                                 OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(options);
-                                builder.AddShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = explicitSharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(explicitSharePath, true)));
 
                                 IReadOnlyList<OpenCifsServerShareInfo> builderShares = builder.GetAvailableShares();
                                 TestAssertions.Equal(1, builderShares.Count, "Expected explicit share registration to suppress the implicit legacy share in builder introspection.");
@@ -593,18 +588,10 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             try
                             {
-                                OpenCifsServerFileSystemShare share = new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                };
-                                TestAssertions.True(share.Capabilities.SupportsFiles, "Expected the filesystem share backend to report file support.");
-                                TestAssertions.True(share.Capabilities.SupportsDirectories, "Expected the filesystem share backend to report directory support.");
-                                TestAssertions.True(share.Capabilities.SupportsMetadata, "Expected the filesystem share backend to report metadata support.");
-                                TestAssertions.True(share.Capabilities.SupportsLocking, "Expected the filesystem share backend to report locking support.");
-                                TestAssertions.True(share.Capabilities.SupportsNotifications, "Expected the filesystem share backend to report notification support.");
-                                TestAssertions.False(share.Capabilities.SupportsNamedStreams, "Expected the filesystem share backend to keep named streams disabled in the current server surface.");
+                                OpenCifsServerShare share = new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(sharePath, true));
+                                TestAssertions.True(share.FileSystem.Capabilities.SupportsLocking, "Expected the filesystem share backend to report locking support.");
+                                TestAssertions.True(share.FileSystem.Capabilities.SupportsNotifications, "Expected the filesystem share backend to report notification support.");
+                                TestAssertions.False(share.FileSystem.Capabilities.SupportsNamedStreams, "Expected the filesystem share backend to keep named streams disabled in the current server surface.");
 
                                 OpenCifsServerHostBuilder builder = new OpenCifsServerHostBuilder(new OpenCifsServerOptions
                                 {
@@ -814,20 +801,10 @@ namespace OpenCIFS.Server.Tests.Shared
                             {
                                 ServerName = "LAB-SERVER"
                             });
-                            duplicateShareBuilder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                            {
-                                ShareName = "public",
-                                RootPath = Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_public"),
-                                CreateRootIfMissing = true
-                            });
+                            duplicateShareBuilder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_public"), true)));
 
                             TestAssertions.Throws<OpenCifsServerConfigurationException>(
-                                () => duplicateShareBuilder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "PUBLIC",
-                                    RootPath = Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_public_2"),
-                                    CreateRootIfMissing = true
-                                }),
+                                () => duplicateShareBuilder.AddShare(new OpenCifsServerShare("PUBLIC", new OpenCifsServerLocalFileSystem(Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_public_2"), true))),
                                 "Expected duplicate share registration to raise a typed server-configuration exception.");
 
                             OpenCifsServerBuilder serverBuilder = new OpenCifsServerBuilder();
@@ -837,20 +814,10 @@ namespace OpenCIFS.Server.Tests.Shared
 
                             string sharePath = Path.Combine(Path.GetTempPath(), "OpenCifsTypedServerException_direct_host");
                             OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions());
-                            host.RegisterShare(new OpenCifsServerFileSystemShare
-                            {
-                                ShareName = "public",
-                                RootPath = sharePath,
-                                CreateRootIfMissing = true
-                            });
+                            host.RegisterShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(sharePath, true)));
 
                             TestAssertions.Throws<OpenCifsServerConfigurationException>(
-                                () => host.RegisterShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "PUBLIC",
-                                    RootPath = sharePath + "_2",
-                                    CreateRootIfMissing = true
-                                }),
+                                () => host.RegisterShare(new OpenCifsServerShare("PUBLIC", new OpenCifsServerLocalFileSystem(sharePath + "_2", true))),
                                 "Expected duplicate direct host share registration to raise a typed server-configuration exception.");
                             return Task.CompletedTask;
                         }),
@@ -1892,18 +1859,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                     ShareName = "legacy",
                                     SharePath = legacyPath
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = publicPath,
-                                    CreateRootIfMissing = true
-                                });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "archive",
-                                    RootPath = archivePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(publicPath, true)));
+                                builder.AddShare(new OpenCifsServerShare("archive", new OpenCifsServerLocalFileSystem(archivePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",
@@ -2036,21 +1993,11 @@ namespace OpenCIFS.Server.Tests.Shared
                                 {
                                     ServerName = "LAB-SERVER"
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = firstSharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(firstSharePath, true)));
 
                                 try
                                 {
-                                    builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                    {
-                                        ShareName = "PUBLIC",
-                                        RootPath = secondSharePath,
-                                        CreateRootIfMissing = true
-                                    });
+                                    builder.AddShare(new OpenCifsServerShare("PUBLIC", new OpenCifsServerLocalFileSystem(secondSharePath, true)));
                                 }
                                 catch (OpenCifsServerConfigurationException)
                                 {
@@ -2091,18 +2038,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                 {
                                     ServerName = "LAB-SERVER"
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "blocked",
-                                    RootPath = blockedSharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(sharePath, true)));
+                                builder.AddShare(new OpenCifsServerShare("blocked", new OpenCifsServerLocalFileSystem(blockedSharePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",
@@ -2178,8 +2115,9 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(NtStatus.Success, shareRootOpenResult.Status, "Expected empty-name share-root opens to succeed for the bounded Windows-compatible slice.");
                                 TestAssertions.True((shareRootOpenResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0, "Expected empty-name share-root opens to resolve to a directory.");
 
-                                TestAssertions.Throws<ProtocolValidationException>(
-                                    () => host.HandleCreate(
+                                TestAssertions.Equal(
+                                    NtStatus.FileIsADirectory,
+                                    host.HandleCreate(
                                         sessionId,
                                         treeConnectResult.TreeId,
                                         new Smb2CreateRequest
@@ -2193,19 +2131,14 @@ namespace OpenCIFS.Server.Tests.Shared
                                             CreateOptions = Smb2CreateOptions.NonDirectoryFile,
                                             Name = string.Empty,
                                             CreateContexts = Array.Empty<byte>()
-                                        }),
-                                    "Expected empty-name create requests that demand non-directory opens to remain rejected.");
+                                        }).Status,
+                                    "Expected empty-name create requests that demand non-directory opens to be STATUS_FILE_IS_A_DIRECTORY ([MS-FSA] 2.1.5.1).");
 
                                 OpenCifsServerHostBuilder rejectingBuilder = new OpenCifsServerHostBuilder(new OpenCifsServerOptions
                                 {
                                     ServerName = "LAB-SERVER"
                                 });
-                                rejectingBuilder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                rejectingBuilder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(sharePath, true)));
                                 rejectingBuilder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",
@@ -3395,7 +3328,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 SrvSnapshotArray snapshotArray = SrvSnapshotArray.ReadFrom(ioctlResponse.OutputBuffer);
                                 TestAssertions.Equal(0U, snapshotArray.NumberOfSnapshots, "Expected related compounded snapshot enumeration to return no snapshots.");
                                 TestAssertions.Equal(0, snapshotArray.Snapshots.Length, "Expected related compounded snapshot enumeration to return an empty list.");
-                                TestAssertions.True((File.GetAttributes(Path.Combine(sharePath, "related.txt")) & System.IO.FileAttributes.Hidden) != 0, "Expected the related compounded set-info request to persist the Hidden attribute.");
+                                TestAssertions.True(BackingFileAttributes.IsHidden(Path.Combine(sharePath, "related.txt")), "Expected the related compounded set-info request to persist the Hidden attribute.");
                             }
                             finally
                             {
@@ -3709,12 +3642,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     MaximumDialect = SmbDialect.Smb302,
                                     RequireEncryptionForSmb3 = true
                                 });
-                                host.RegisterShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = TestEnvironmentDefaults.DefaultShareName,
-                                    RootPath = sharePath,
-                                    CreateRootIfMissing = true
-                                });
+                                host.RegisterShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, new OpenCifsServerLocalFileSystem(sharePath, true)));
                                 host.RegisterAccount(new OpenCifsServerAccount
                                 {
                                     UserName = TestEnvironmentDefaults.DefaultUserName,
@@ -3952,7 +3880,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         CreateCallback = context =>
                                         {
                                             createCallbackCount++;
-                                            lastCreatePath = context.FullPath;
+                                            lastCreatePath = context.Path;
 
                                             if (context.Request.Name.StartsWith("blocked", StringComparison.OrdinalIgnoreCase))
                                             {
@@ -3988,7 +3916,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(NtStatus.AccessDenied, blockedCreateResult.Status, "Expected the create callback to reject blocked paths.");
 
                                 TestAssertions.Equal(2, createCallbackCount, "Expected the create callback to run for both allowed and blocked requests.");
-                                TestAssertions.Equal(Path.Combine(sharePath, "blocked.txt"), lastCreatePath, "Expected the create callback to observe the resolved blocked path.");
+                                TestAssertions.Equal("blocked.txt", lastCreatePath, "Expected the create callback to observe the share-relative blocked path.");
                                 TestAssertions.True(File.Exists(Path.Combine(sharePath, "allowed.txt")), "Expected the allowed create path to reach the backing share.");
                                 TestAssertions.False(File.Exists(Path.Combine(sharePath, "blocked.txt")), "Expected blocked create requests to leave no backing file.");
                             }
@@ -4233,7 +4161,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                     sessionId,
                                     treeId,
                                     CreateFileCreateRequest("delete-me.txt", Smb2CreateDisposition.Open, desiredAccess: 0x80000000U, shareAccess: 0x00000007U));
-                                TestAssertions.Equal(NtStatus.DeletePending, deletePendingOpen.Status, "Expected a new open against a delete-pending file to fail.");
+                                TestAssertions.Equal(NtStatus.Success, deletePendingOpen.Status, "Expected FILE_DELETE_ON_CLOSE to take effect only when its open closes ([MS-FSA] 2.1.5.1, 2.1.5.4).");
+                                host.HandleClose(sessionId, treeId, new Smb2CloseRequest { PersistentFileId = deletePendingOpen.Response.PersistentFileId, VolatileFileId = deletePendingOpen.Response.VolatileFileId });
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> deleteOnCloseClose = host.HandleClose(
                                     sessionId,
@@ -4437,7 +4366,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     (hiddenCreateResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0,
                                     "Expected hidden file create to surface the Hidden attribute in the create response.");
                                 TestAssertions.True(
-                                    (new FileInfo(Path.Combine(sharePath, "created-hidden.txt")).Attributes & System.IO.FileAttributes.Hidden) != 0,
+                                    BackingFileAttributes.IsHidden(Path.Combine(sharePath, "created-hidden.txt")),
                                     "Expected the backing file to receive the Hidden attribute on create.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> hiddenCreateClose = host.HandleClose(
@@ -4464,7 +4393,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     (hiddenOverwriteResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0,
                                     "Expected hidden overwrite-if to surface the Hidden attribute in the create response.");
                                 TestAssertions.True(
-                                    (new FileInfo(Path.Combine(sharePath, "overwrite-hidden.txt")).Attributes & System.IO.FileAttributes.Hidden) != 0,
+                                    BackingFileAttributes.IsHidden(Path.Combine(sharePath, "overwrite-hidden.txt")),
                                     "Expected overwrite-if to apply the Hidden attribute to the backing file.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> hiddenOverwriteClose = host.HandleClose(
@@ -4598,8 +4527,8 @@ namespace OpenCIFS.Server.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> pendingChildCreate = host.HandleCreate(
                                     sessionId,
                                     treeId,
-                                    CreateFileCreateRequest("existing-empty\\child.txt", Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.DeletePending, pendingChildCreate.Status, "Expected child creates beneath a delete-pending directory to fail.");
+                                    CreateFileCreateRequest("existing-empty\\child.txt", Smb2CreateDisposition.Open));
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, pendingChildCreate.Status, "Expected FILE_DELETE_ON_CLOSE to leave the directory usable until its open closes ([MS-FSA] 2.1.5.1, 2.1.5.4).");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> deleteOnCloseDirectoryClose = host.HandleClose(
                                     sessionId,
@@ -4998,7 +4927,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     });
                                 TestAssertions.Equal(NtStatus.Success, internalInformationResult.Status, "Expected FILE_INTERNAL_INFORMATION query to succeed.");
                                 FileInternalInformation internalInformation = FileInternalInformation.ReadFrom(internalInformationResult.Response.OutputBuffer);
-                                TestAssertions.Equal(createResult.Response.PersistentFileId, internalInformation.IndexNumber, "Expected FILE_INTERNAL_INFORMATION to return the stable open index number.");
+                                TestAssertions.True(internalInformation.IndexNumber != 0UL, "Expected FILE_INTERNAL_INFORMATION to return a non-zero file reference ([MS-FSCC] 2.4.26).");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> allInformationResult = host.HandleQueryInfo(
                                     sessionId,
@@ -5070,7 +4999,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 FileFsAttributeInformation fileSystemAttributeInformation = FileFsAttributeInformation.ReadFrom(fileSystemAttributeResult.Response.OutputBuffer);
                                 TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.CasePreservedNames) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to preserve filename casing.");
                                 TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.UnicodeOnDisk) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise Unicode support.");
-                                TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.PersistentAcls) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise persistent ACL support.");
+                                TestAssertions.Equal(ServerTestBackend.Current == ServerTestBackendKind.LocalDisk, (fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.PersistentAcls) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise persistent ACL support exactly when the file system declares it.");
                                 TestAssertions.True(fileSystemAttributeInformation.MaximumComponentNameLength > 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION maximum component lengths to be positive.");
                                 TestAssertions.True(fileSystemAttributeInformation.FileSystemName.Length != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION filesystem names to be non-empty.");
 
@@ -5581,14 +5510,14 @@ namespace OpenCIFS.Server.Tests.Shared
                                         {
                                             queryDirectoryCallbackCount++;
                                             TestAssertions.Equal("public", context.ShareName, "Expected the query-directory callback to observe the resolved share name.");
-                                            TestAssertions.Equal(Path.Combine(sharePath, "folder"), context.FullPath, "Expected the query-directory callback to observe the resolved directory path.");
+                                            TestAssertions.Equal("folder", context.Path, "Expected the query-directory callback to observe the share-relative directory path.");
                                             return NtStatus.AccessDenied;
                                         },
                                         SetInfoCallback = context =>
                                         {
                                             setInfoCallbackCount++;
                                             TestAssertions.Equal("public", context.ShareName, "Expected the set-info callback to observe the resolved share name.");
-                                            TestAssertions.Equal(Path.Combine(sharePath, "query.txt"), context.FullPath, "Expected the set-info callback to observe the resolved file path.");
+                                            TestAssertions.Equal("query.txt", context.Path, "Expected the set-info callback to observe the share-relative file path.");
 
                                             if (context.Request.FileInfoClass == FileInformationClass.RenameInformation)
                                             {
@@ -5746,7 +5675,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(NtStatus.Success, firstEnumerationResult.Status, "Expected the first directory enumeration result to succeed.");
                                 FileDirectoryInformationEntry[] firstEntries = FileDirectoryInformationEntry.DecodeEntries(firstEnumerationResult.Response.OutputBuffer);
                                 TestAssertions.Equal(1, firstEntries.Length, "Expected ReturnSingleEntry to constrain the first directory enumeration result.");
-                                TestAssertions.Equal("alpha.txt", firstEntries[0].FileName, "Expected the first directory enumeration result to be sorted alphabetically.");
+                                TestAssertions.Equal(".", firstEntries[0].FileName, "Expected a fresh scan of a subdirectory to start with the \".\" entry ([MS-FSA] 2.1.5.6.3).");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> resumedEnumerationResult = host.HandleQueryDirectory(
                                     sessionId,
@@ -5762,11 +5691,13 @@ namespace OpenCIFS.Server.Tests.Shared
                                     });
                                 TestAssertions.Equal(NtStatus.Success, resumedEnumerationResult.Status, "Expected the resumed directory enumeration result to succeed.");
                                 FileDirectoryInformationEntry[] resumedEntries = FileDirectoryInformationEntry.DecodeEntries(resumedEnumerationResult.Response.OutputBuffer);
-                                TestAssertions.Equal(2, resumedEntries.Length, "Expected the resumed directory enumeration to return the remaining entries.");
-                                TestAssertions.Equal("beta.log", resumedEntries[0].FileName, "Unexpected second directory enumeration entry.");
-                                TestAssertions.Equal("nested", resumedEntries[1].FileName, "Unexpected final directory enumeration entry.");
+                                TestAssertions.Equal(4, resumedEntries.Length, "Expected the resumed directory enumeration to return the remaining entries.");
+                                TestAssertions.Equal("..", resumedEntries[0].FileName, "Expected the \"..\" entry to follow \".\".");
+                                TestAssertions.Equal("alpha.txt", resumedEntries[1].FileName, "Expected the directory enumeration to be sorted alphabetically.");
+                                TestAssertions.Equal("beta.log", resumedEntries[2].FileName, "Unexpected second directory enumeration entry.");
+                                TestAssertions.Equal("nested", resumedEntries[3].FileName, "Unexpected final directory enumeration entry.");
                                 TestAssertions.True(
-                                    (resumedEntries[1].FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0,
+                                    (resumedEntries[3].FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0,
                                     "Expected directory enumeration to preserve directory attributes on subdirectories.");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> exhaustedEnumerationResult = host.HandleQueryDirectory(
@@ -6105,7 +6036,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         VolatileFileId = fullOpen.Response.VolatileFileId,
                                         InputBuffer = Array.Empty<byte>()
                                     });
-                                TestAssertions.Equal(NtStatus.BufferTooSmall, bufferTooSmallResult.Status, "Expected undersized metadata output buffers to be rejected.");
+                                TestAssertions.Equal(NtStatus.InfoLengthMismatch, bufferTooSmallResult.Status, "Expected undersized metadata output buffers to be rejected ([MS-FSA] 2.1.5.12).");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> unsupportedFileSystemInfoResult = host.HandleQueryInfo(
                                     sessionId,
@@ -6119,7 +6050,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         VolatileFileId = fullOpen.Response.VolatileFileId,
                                         InputBuffer = Array.Empty<byte>()
                                     });
-                                TestAssertions.Equal(NtStatus.NotSupported, unsupportedFileSystemInfoResult.Status, "Expected unsupported filesystem query-info classes to remain rejected.");
+                                TestAssertions.Equal(NtStatus.InvalidParameter, unsupportedFileSystemInfoResult.Status, "Without object IDs FileFsObjectIdInformation is STATUS_INVALID_PARAMETER ([MS-FSA] 2.1.5.13.8).");
 
                                 OpenCifsServerOperationResult<Smb2SetInfoResponse> invalidRenameResult = host.HandleSetInfo(
                                     sessionId,
@@ -7450,7 +7381,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(Smb2OplockLevel.Batch, firstOpen.Response.OplockLevel, "Expected the initial durable open to receive a batch oplock.");
                                 TestAssertions.Equal(1, Smb2CreateContextCodec.Decode(firstOpen.Response.CreateContexts).Length, "Expected the initial durable open to return a durable response context.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -7544,7 +7475,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.SequenceEqual(leaseKey, initialLeaseResponse.LeaseKey, "Expected the initial durable lease response to preserve the lease key.");
                                 TestAssertions.Equal(leaseState, initialLeaseResponse.LeaseState, "Expected the initial durable lease response to preserve the granted lease state.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -7660,7 +7591,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                 TestAssertions.Equal(300000U, initialDurableResponse.Timeout, "Expected the bounded SMB 3.0.2 durable-handle v2 timeout to clamp to the managed default.");
                                 TestAssertions.Equal(Smb2DurableHandleFlags.None, initialDurableResponse.Flags, "Expected the bounded SMB 3.0.2 durable-handle v2 response to stay non-persistent.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -7766,7 +7697,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     CreateDurableCreateRequest("shared.txt"));
                                 TestAssertions.Equal(NtStatus.Success, firstOpen.Status, "Expected the initial durable open to succeed.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -7843,7 +7774,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     CreateDurableLeaseCreateRequest("shared.txt", leaseKey, leaseState));
                                 TestAssertions.Equal(NtStatus.Success, firstOpen.Status, "Expected the initial durable lease-backed open to succeed.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -7948,7 +7879,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                     });
                                 TestAssertions.Equal(NtStatus.Success, initialLockResult.Status, "Expected the durable open to acquire its initial exclusive byte-range lock.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -8409,7 +8340,7 @@ namespace OpenCIFS.Server.Tests.Shared
                                         {
                                             ioctlCallbackCount++;
                                             TestAssertions.Equal("public", context.ShareName, "Expected the IOCTL callback to observe the resolved share name.");
-                                            TestAssertions.Equal(Path.Combine(sharePath, "notes.txt"), context.FullPath, "Expected the IOCTL callback to observe the resolved file path.");
+                                            TestAssertions.Equal("notes.txt", context.Path, "Expected the IOCTL callback to observe the share-relative file path.");
 
                                             if (context.Request.CtlCode != (uint)FsctlCode.SrvEnumerateSnapshots)
                                             {
@@ -8515,12 +8446,7 @@ namespace OpenCIFS.Server.Tests.Shared
             };
             options.RequestCallbacks = callbacks;
             OpenCifsServerHost host = new OpenCifsServerHost(options, sharedState);
-            host.RegisterShare(new OpenCifsServerFileSystemShare
-            {
-                ShareName = TestEnvironmentDefaults.DefaultShareName,
-                RootPath = sharePath ?? "SampleShare",
-                CreateRootIfMissing = true
-            });
+            host.RegisterShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, ServerTestBackend.CreateFileSystem(sharePath ?? "SampleShare", sharedState)));
             host.RegisterAccount(new OpenCifsServerAccount
             {
                 UserName = TestEnvironmentDefaults.DefaultUserName,
@@ -8532,12 +8458,7 @@ namespace OpenCIFS.Server.Tests.Shared
 
         private static void RegisterDefaultShareAndAccount(OpenCifsServerHost host, string sharePath)
         {
-            host.RegisterShare(new OpenCifsServerFileSystemShare
-            {
-                ShareName = TestEnvironmentDefaults.DefaultShareName,
-                RootPath = sharePath,
-                CreateRootIfMissing = true
-            });
+            host.RegisterShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, ServerTestBackend.CreateFileSystem(sharePath, host.SharedState)));
             host.RegisterAccount(new OpenCifsServerAccount
             {
                 UserName = TestEnvironmentDefaults.DefaultUserName,

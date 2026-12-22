@@ -11,16 +11,24 @@ namespace OpenCIFS.Server
         internal OpenCifsServer(
             OpenCifsServerOptions options,
             IReadOnlyList<OpenCifsServerAccount> accounts,
-            IReadOnlyList<OpenCifsServerShareBackend> shares,
+            IReadOnlyList<OpenCifsServerShareRegistration> shares,
             IReadOnlyCollection<OpenCifsServerNamedPipeEndpoint> namedPipeEndpoints,
             IReadOnlyCollection<OpenCifsServerDfsReferral> dfsReferrals)
         {
             _Options = OpenCifsServerHostBuilder.CloneOptions(options ?? throw new ArgumentNullException(nameof(options), "Options cannot be null."));
             _Accounts = OpenCifsServerHostBuilder.CloneAccounts(accounts);
-            _Shares = OpenCifsServerHostBuilder.CloneShares(shares);
+            ArgumentNullException.ThrowIfNull(shares);
+            _Shares = new OpenCifsServerShare[shares.Count];
+
+            for (int index = 0; index < shares.Count; index++)
+            {
+                // Each file system is created once here and shared by every host this definition builds.
+                _Shares[index] = new OpenCifsServerShare(shares[index].ShareName, shares[index].Factory());
+            }
+
             _NamedPipeEndpoints = OpenCifsServerHostBuilder.CloneNamedPipeEndpoints(namedPipeEndpoints ?? throw new ArgumentNullException(nameof(namedPipeEndpoints), "NamedPipeEndpoints cannot be null."));
             _DfsReferrals = OpenCifsServerHostBuilder.CloneDfsReferrals(dfsReferrals ?? throw new ArgumentNullException(nameof(dfsReferrals), "DfsReferrals cannot be null."));
-            _AvailableShares = OpenCifsServerHostBuilder.CopyAvailableShares(OpenCifsServerHostBuilder.CreateAvailableShares(_Options, _Shares, _NamedPipeEndpoints));
+            _AvailableShares = OpenCifsServerHostBuilder.CopyAvailableShares(OpenCifsServerHostBuilder.CreateAvailableShares(_Options, shares, _NamedPipeEndpoints));
             Settings = OpenCifsServerSettings.FromOptions(_Options);
         }
 
@@ -85,7 +93,7 @@ namespace OpenCIFS.Server
 
             for (int shareIndex = 0; shareIndex < _Shares.Length; shareIndex++)
             {
-                host.RegisterShare(_Shares[shareIndex].Clone());
+                host.RegisterShare(_Shares[shareIndex]);
             }
 
             for (int endpointIndex = 0; endpointIndex < _NamedPipeEndpoints.Length; endpointIndex++)
@@ -111,6 +119,6 @@ namespace OpenCIFS.Server
         private readonly OpenCifsServerNamedPipeEndpoint[] _NamedPipeEndpoints;
         private readonly OpenCifsServerOptions _Options;
         private readonly OpenCifsServerShareInfo[] _AvailableShares;
-        private readonly OpenCifsServerShareBackend[] _Shares;
+        private readonly OpenCifsServerShare[] _Shares;
     }
 }

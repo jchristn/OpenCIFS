@@ -127,7 +127,7 @@ namespace OpenCIFS.Server
                             Permissions = 0,
                             MaximumUses = UInt32.MaxValue,
                             CurrentUses = 0,
-                            Path = share.RootPath,
+                            Path = share.RootPath ?? string.Empty,
                             Password = string.Empty
                         },
                         SrvsvcNetrShareGetInfoResponse.ErrorSuccess);

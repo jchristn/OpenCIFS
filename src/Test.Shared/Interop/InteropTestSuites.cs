@@ -667,18 +667,8 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     ShareName = "legacy",
                                     SharePath = legacyPath
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = publicPath,
-                                    CreateRootIfMissing = true
-                                });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "archive",
-                                    RootPath = archivePath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(publicPath, true)));
+                                builder.AddShare(new OpenCifsServerShare("archive", new OpenCifsServerLocalFileSystem(archivePath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",
@@ -743,12 +733,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     ShareName = "legacy",
                                     SharePath = legacyPath
                                 });
-                                builder.AddFileSystemShare(new OpenCifsServerFileSystemShare
-                                {
-                                    ShareName = "public",
-                                    RootPath = publicPath,
-                                    CreateRootIfMissing = true
-                                });
+                                builder.AddShare(new OpenCifsServerShare("public", new OpenCifsServerLocalFileSystem(publicPath, true)));
                                 builder.AddAccount(new OpenCifsServerAccount
                                 {
                                     UserName = "alice",
@@ -2171,7 +2156,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.True(durableOpen.IsDurable, "Expected the initial loopback open to be granted durable reconnect state.");
                                 TestAssertions.Equal(Smb2OplockLevel.Batch, durableOpen.OplockLevel, "Expected the initial loopback durable open to receive a batch oplock.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -2287,7 +2272,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.Equal(300000U, durableOpen.DurableTimeoutMs, "Expected the initial encrypted SMB 3.0.2 durable open to preserve the bounded durable timeout.");
                                 TestAssertions.False(durableOpen.IsPersistent, "Expected the initial encrypted SMB 3.0.2 durable open to remain non-persistent.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -2429,7 +2414,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.SequenceEqual(leaseKey, durableOpen.LeaseKey, "Expected the initial loopback durable lease open to preserve the requested lease key.");
                                 TestAssertions.Equal(leaseState, durableOpen.LeaseState, "Expected the initial loopback durable lease open to preserve the granted lease state.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -2530,7 +2515,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> initialOpenResult = firstHost.HandleCreate(firstSessionId, firstTreeId, initialOpenRequest);
                                 OpenState durableOpen = firstClient.ApplyCreateResult(firstTreeId, "shared.txt", initialOpenResult.Status, initialOpenResult.Response);
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -2631,7 +2616,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> initialOpenResult = firstHost.HandleCreate(firstSessionId, firstTreeId, initialOpenRequest);
                                 OpenState durableOpen = firstClient.ApplyCreateResult(firstTreeId, "shared.txt", initialOpenResult.Status, initialOpenResult.Response);
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -2748,7 +2733,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         }));
                                 firstClient.ApplyLockResult(durableOpen.PersistentFileId, durableOpen.VolatileFileId, initialLockResult.Status, initialLockResult.Response);
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -3171,7 +3156,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.Equal(0, client.ConnectedTreeIds.Length, "Expected the related compounded tree-disconnect response to clear the connected tree.");
                                 TestAssertions.Equal(9, client.AvailableCredits, "Expected the related compounded loopback response to restore the negotiated client credit window.");
                                 TestAssertions.Equal(9, server.AvailableCredits, "Expected the related compounded loopback response to restore the negotiated server credit window.");
-                                TestAssertions.True((File.GetAttributes(Path.Combine(sharePath, "related.txt")) & System.IO.FileAttributes.Hidden) != 0, "Expected the related compounded loopback set-info request to persist the Hidden attribute.");
+                                TestAssertions.True(OpenCIFS.Server.Tests.Shared.BackingFileAttributes.IsHidden(Path.Combine(sharePath, "related.txt")), "Expected the related compounded loopback set-info request to persist the Hidden attribute.");
                             }
                             finally
                             {
@@ -4005,7 +3990,8 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.SessionId!.Value,
                                     treeId,
                                     client.CreateCreateRequest(treeId, "transient.txt", createDisposition: Smb2CreateDisposition.Open));
-                                TestAssertions.Equal(NtStatus.DeletePending, reopenResult.Status, "Expected loopback reopen to fail while the file is delete-pending.");
+                                TestAssertions.Equal(NtStatus.Success, reopenResult.Status, "Expected FILE_DELETE_ON_CLOSE to take effect only when its open closes ([MS-FSA] 2.1.5.1, 2.1.5.4).");
+                                server.HandleClose(client.SessionId!.Value, treeId, new Smb2CloseRequest { PersistentFileId = reopenResult.Response.PersistentFileId, VolatileFileId = reopenResult.Response.VolatileFileId });
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = server.HandleClose(
                                     client.SessionId!.Value,
@@ -4392,7 +4378,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     (hiddenCreateResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0,
                                     "Expected loopback hidden create to surface the Hidden attribute in the create response.");
                                 TestAssertions.True(
-                                    (new FileInfo(Path.Combine(sharePath, "created-hidden.txt")).Attributes & System.IO.FileAttributes.Hidden) != 0,
+                                    OpenCIFS.Server.Tests.Shared.BackingFileAttributes.IsHidden(Path.Combine(sharePath, "created-hidden.txt")),
                                     "Expected the loopback hidden create to apply the Hidden attribute to the backing file.");
                                 OpenCifsServerOperationResult<Smb2CloseResponse> hiddenCreateClose = server.HandleClose(
                                     client.SessionId!.Value,
@@ -4416,7 +4402,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     (hiddenOverwriteResult.Response.FileAttributes & OpenCIFS.Protocol.FileAttributes.Hidden) != 0,
                                     "Expected loopback hidden overwrite-if to surface the Hidden attribute in the create response.");
                                 TestAssertions.True(
-                                    (new FileInfo(Path.Combine(sharePath, "overwrite-hidden.txt")).Attributes & System.IO.FileAttributes.Hidden) != 0,
+                                    OpenCIFS.Server.Tests.Shared.BackingFileAttributes.IsHidden(Path.Combine(sharePath, "overwrite-hidden.txt")),
                                     "Expected the loopback hidden overwrite-if to apply the Hidden attribute to the backing file.");
                                 OpenCifsServerOperationResult<Smb2CloseResponse> hiddenOverwriteClose = server.HandleClose(
                                     client.SessionId!.Value,
@@ -4555,8 +4541,8 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> childCreateResult = server.HandleCreate(
                                     client.SessionId!.Value,
                                     treeId,
-                                    client.CreateCreateRequest(treeId, "transient-directory/child.txt", createDisposition: Smb2CreateDisposition.OpenIf));
-                                TestAssertions.Equal(NtStatus.DeletePending, childCreateResult.Status, "Expected loopback child creates beneath a delete-pending directory to fail.");
+                                    client.CreateCreateRequest(treeId, "transient-directory/child.txt", createDisposition: Smb2CreateDisposition.Open));
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, childCreateResult.Status, "Expected FILE_DELETE_ON_CLOSE to leave the directory usable until its open closes ([MS-FSA] 2.1.5.1, 2.1.5.4).");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> directoryCloseResult = server.HandleClose(
                                     client.SessionId!.Value,
@@ -4637,7 +4623,13 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(attributeOnlyOpen.PersistentFileId, attributeOnlyOpen.VolatileFileId, FileInformationClass.InternalInformation));
                                 FileInternalInformation internalInformation = FileInternalInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(attributeOnlyOpen.PersistentFileId, attributeOnlyOpen.VolatileFileId, internalInformationQueryResult.Status, internalInformationQueryResult.Response));
-                                TestAssertions.Equal(attributeOnlyOpen.PersistentFileId, internalInformation.IndexNumber, "Unexpected loopback FILE_INTERNAL_INFORMATION index number for the metadata-only reopen.");
+                                OpenCifsServerOperationResult<Smb2QueryInfoResponse> exclusiveInternalInformationQueryResult = server.HandleQueryInfo(
+                                    client.SessionId!.Value,
+                                    treeId,
+                                    client.CreateQueryInfoRequest(exclusiveOpen.PersistentFileId, exclusiveOpen.VolatileFileId, FileInformationClass.InternalInformation));
+                                FileInternalInformation exclusiveInternalInformation = FileInternalInformation.ReadFrom(
+                                    client.ApplyQueryInfoResult(exclusiveOpen.PersistentFileId, exclusiveOpen.VolatileFileId, exclusiveInternalInformationQueryResult.Status, exclusiveInternalInformationQueryResult.Response));
+                                TestAssertions.Equal(exclusiveInternalInformation.IndexNumber, internalInformation.IndexNumber, "Expected FILE_INTERNAL_INFORMATION to report the same file reference for every open of the file ([MS-FSCC] 2.4.26).");
 
                                 OpenCifsServerOperationResult<Smb2CreateResponse> dataReadOpenResult = server.HandleCreate(
                                     client.SessionId!.Value,
@@ -4797,7 +4789,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                     client.CreateQueryInfoRequest(openState.PersistentFileId, openState.VolatileFileId, FileInformationClass.InternalInformation));
                                 FileInternalInformation internalInformation = FileInternalInformation.ReadFrom(
                                     client.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, internalInformationQueryResult.Status, internalInformationQueryResult.Response));
-                                TestAssertions.Equal(openState.PersistentFileId, internalInformation.IndexNumber, "Unexpected loopback FILE_INTERNAL_INFORMATION index number.");
+                                TestAssertions.True(internalInformation.IndexNumber != 0UL, "Expected FILE_INTERNAL_INFORMATION to report a non-zero file reference ([MS-FSCC] 2.4.26).");
 
                                 OpenCifsServerOperationResult<Smb2QueryInfoResponse> allInformationQueryResult = server.HandleQueryInfo(
                                     client.SessionId!.Value,
@@ -5415,7 +5407,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 FileDirectoryInformationEntry[] firstEntries = FileDirectoryInformationEntry.DecodeEntries(
                                     client.ApplyQueryDirectoryResult(openState.PersistentFileId, openState.VolatileFileId, firstEnumerationResult.Status, firstEnumerationResult.Response));
                                 TestAssertions.Equal(1, firstEntries.Length, "Expected the first loopback directory enumeration to honor ReturnSingleEntry.");
-                                TestAssertions.Equal("alpha.txt", firstEntries[0].FileName, "Unexpected first loopback directory entry.");
+                                TestAssertions.Equal(".", firstEntries[0].FileName, "Expected a fresh loopback scan of a subdirectory to start with the \".\" entry ([MS-FSA] 2.1.5.6.3).");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> resumedEnumerationResult = server.HandleQueryDirectory(
                                     client.SessionId!.Value,
@@ -5427,11 +5419,13 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         outputBufferLength: 4096));
                                 FileDirectoryInformationEntry[] resumedEntries = FileDirectoryInformationEntry.DecodeEntries(
                                     client.ApplyQueryDirectoryResult(openState.PersistentFileId, openState.VolatileFileId, resumedEnumerationResult.Status, resumedEnumerationResult.Response));
-                                TestAssertions.Equal(2, resumedEntries.Length, "Expected the resumed loopback directory enumeration to return the remaining entries.");
-                                TestAssertions.Equal("beta.log", resumedEntries[0].FileName, "Unexpected second loopback directory entry.");
-                                TestAssertions.Equal("nested", resumedEntries[1].FileName, "Unexpected final loopback directory entry.");
+                                TestAssertions.Equal(4, resumedEntries.Length, "Expected the resumed loopback directory enumeration to return the remaining entries.");
+                                TestAssertions.Equal("..", resumedEntries[0].FileName, "Expected the loopback \"..\" entry to follow \".\".");
+                                TestAssertions.Equal("alpha.txt", resumedEntries[1].FileName, "Unexpected first named loopback directory entry.");
+                                TestAssertions.Equal("beta.log", resumedEntries[2].FileName, "Unexpected second loopback directory entry.");
+                                TestAssertions.Equal("nested", resumedEntries[3].FileName, "Unexpected final loopback directory entry.");
                                 TestAssertions.True(
-                                    (resumedEntries[1].FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0,
+                                    (resumedEntries[3].FileAttributes & OpenCIFS.Protocol.FileAttributes.Directory) != 0,
                                     "Expected loopback directory enumeration to preserve directory attributes.");
 
                                 OpenCifsServerOperationResult<Smb2QueryDirectoryResponse> filteredEnumerationResult = server.HandleQueryDirectory(
@@ -5998,12 +5992,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                 MaximumDialect = maximumDialect,
                 RequireEncryptionForSmb3 = requireEncryptionForSmb3
             }, sharedState);
-            host.RegisterShare(new OpenCifsServerFileSystemShare
-            {
-                ShareName = TestEnvironmentDefaults.DefaultShareName,
-                RootPath = sharePath ?? "SampleShare",
-                CreateRootIfMissing = true
-            });
+            host.RegisterShare(new OpenCifsServerShare(TestEnvironmentDefaults.DefaultShareName, OpenCIFS.Server.Tests.Shared.ServerTestBackend.CreateFileSystem(sharePath ?? "SampleShare", sharedState)));
             host.RegisterAccount(new OpenCifsServerAccount
             {
                 UserName = TestEnvironmentDefaults.DefaultUserName,

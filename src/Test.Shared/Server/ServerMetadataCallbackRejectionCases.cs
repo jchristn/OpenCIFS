@@ -50,14 +50,14 @@
                                         {
                                             queryDirectoryCallbackCount++;
                                             TestAssertions.Equal("public", context.ShareName, "Expected the query-directory callback to observe the resolved share name.");
-                                            TestAssertions.Equal(Path.Combine(sharePath, "folder"), context.FullPath, "Expected the query-directory callback to observe the resolved directory path.");
+                                            TestAssertions.Equal("folder", context.Path, "Expected the query-directory callback to observe the share-relative directory path.");
                                             return NtStatus.AccessDenied;
                                         },
                                         SetInfoCallback = context =>
                                         {
                                             setInfoCallbackCount++;
                                             TestAssertions.Equal("public", context.ShareName, "Expected the set-info callback to observe the resolved share name.");
-                                            TestAssertions.Equal(Path.Combine(sharePath, "query.txt"), context.FullPath, "Expected the set-info callback to observe the resolved file path.");
+                                            TestAssertions.Equal("query.txt", context.Path, "Expected the set-info callback to observe the share-relative file path.");
 
                                             if (context.Request.FileInfoClass == FileInformationClass.RenameInformation)
                                             {

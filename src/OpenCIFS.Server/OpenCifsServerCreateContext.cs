@@ -23,9 +23,10 @@ namespace OpenCIFS.Server
         public string ShareName { get; set; } = string.Empty;
 
         /// <summary>
-        /// Resolved backing filesystem path.
+        /// Share-relative path of the target, using backslash separators; empty for the share root.
+        /// Default value: empty.
         /// </summary>
-        public string FullPath { get; set; } = string.Empty;
+        public string Path { get; set; } = string.Empty;
 
         /// <summary>
         /// Parsed SMB2 create request body.

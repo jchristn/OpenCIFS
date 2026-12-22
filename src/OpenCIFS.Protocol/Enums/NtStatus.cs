@@ -96,6 +96,21 @@ namespace OpenCIFS.Protocol
         RangeNotLocked = 0xC000007E,
 
         /// <summary>
+        /// Internal error ([MS-ERREF] 2.3.1 STATUS_INTERNAL_ERROR).
+        /// </summary>
+        InternalError = 0xC00000E5,
+
+        /// <summary>
+        /// The file has been deleted ([MS-ERREF] 2.3.1 STATUS_FILE_DELETED).
+        /// </summary>
+        FileDeleted = 0xC0000123,
+
+        /// <summary>
+        /// Object name invalid ([MS-ERREF] 2.3.1 STATUS_OBJECT_NAME_INVALID).
+        /// </summary>
+        ObjectNameInvalid = 0xC0000033,
+
+        /// <summary>
         /// Object name not found.
         /// </summary>
         ObjectNameNotFound = 0xC0000034,
@@ -204,6 +219,11 @@ namespace OpenCIFS.Protocol
         /// Bad network name (share not found). <c>STATUS_BAD_NETWORK_NAME</c>.
         /// </summary>
         BadNetworkName = 0xC00000CC,
+
+        /// <summary>
+        /// The impersonation level is not valid ([MS-SMB2] 3.3.5.9).
+        /// </summary>
+        BadImpersonationLevel = 0xC00000A5,
 
         /// <summary>
         /// Too many open files. <c>STATUS_TOO_MANY_OPENED_FILES</c>.

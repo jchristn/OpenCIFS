@@ -133,6 +133,7 @@
                 using NetworkStream networkStream = client.GetStream();
                 FramedPipeConnection connection = FramedPipeConnection.Create(networkStream, new DirectTcpFrameProtocol());
                 OpenCifsServerHost host = _HostFactory();
+                host.RemoteEndPoint = peerEndPoint;
                 bool connectionFaultHandled = false;
                 connection.Start();
 
@@ -191,9 +192,15 @@
 
                                 // Host credential lookups (IOpenCifsCredentialResolver) may be slow or remote, so they
                                 // run before the state lock is taken and their results are handed to the dispatch.
-                                lock (host.SyncRoot)
+                                await host.DispatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                                try
                                 {
                                     credentialRequests = host.CollectSessionSetupCredentialRequests(requestPayload);
+                                }
+                                finally
+                                {
+                                    host.DispatchGate.Release();
                                 }
 
                                 if (credentialRequests != null)
@@ -206,17 +213,23 @@
                                 packetScope.BeginStage(OpenCifsServerTelemetry.StageQueued);
                                 OpenCifsServerTelemetry.LockWaiting.Add(1);
 
-                                lock (host.SyncRoot)
+                                await host.DispatchGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+                                try
                                 {
                                     OpenCifsServerTelemetry.LockWaiting.Add(-1);
                                     try
                                     {
-                                        responsePayload = DispatchRequest(host, requestPayload, packetScope);
+                                        responsePayload = await DispatchRequestAsync(host, requestPayload, packetScope, cancellationToken).ConfigureAwait(false);
                                     }
                                     finally
                                     {
                                         host.ClearPrefetchedCredentials();
                                     }
+                                }
+                                finally
+                                {
+                                    host.DispatchGate.Release();
                                 }
 
                                 if (responsePayload != null)
@@ -277,9 +290,20 @@
                         closeReason = OpenCifsServerTelemetry.CloseReasonShutdown;
                     }
 
-                    lock (host.SyncRoot)
+                    // Cleanup runs to completion even when the listener is stopping, so it does not observe the token.
+                    await host.DispatchGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                    try
                     {
-                        host.HandleTransportDisconnect();
+                        await host.HandleTransportDisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (exception is not OutOfMemoryException)
+                    {
+                        _ExceptionHandler(exception);
+                    }
+                    finally
+                    {
+                        host.DispatchGate.Release();
                     }
 
                     host.UnregisterFromSharedState();
@@ -374,7 +398,7 @@
             }
         }
 
-        private static byte[]? DispatchRequest(OpenCifsServerHost host, ReadOnlyMemory<byte> requestPayload, OpenCifsServerPacketScope packetScope)
+        private static async Task<byte[]?> DispatchRequestAsync(OpenCifsServerHost host, ReadOnlyMemory<byte> requestPayload, OpenCifsServerPacketScope packetScope, CancellationToken cancellationToken)
         {
             try
             {
@@ -382,7 +406,7 @@
 
                 if (LooksLikeSmb1Packet(requestPayload.Span))
                 {
-                    return DispatchSmb1MultiProtocolNegotiate(host, requestPayload, packetScope);
+                    return await DispatchSmb1MultiProtocolNegotiateAsync(host, requestPayload, packetScope, cancellationToken).ConfigureAwait(false);
                 }
 
                 byte[] plainRequestPayload = host.UnwrapRequestPacket(requestPayload, out bool wasEncrypted);
@@ -422,7 +446,7 @@
                     }
                 }
 
-                Smb2CompoundPacket responsePacket = host.HandleCompoundRequestPacket(requestPacket);
+                Smb2CompoundPacket responsePacket = await host.HandleCompoundRequestPacketAsync(requestPacket, cancellationToken).ConfigureAwait(false);
                 packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
                 return host.FinalizeResponsePacket(responsePacket);
             }
@@ -499,7 +523,7 @@
             }
         }
 
-        private static byte[] DispatchSmb1MultiProtocolNegotiate(OpenCifsServerHost host, ReadOnlyMemory<byte> requestPayload, OpenCifsServerPacketScope packetScope)
+        private static async Task<byte[]> DispatchSmb1MultiProtocolNegotiateAsync(OpenCifsServerHost host, ReadOnlyMemory<byte> requestPayload, OpenCifsServerPacketScope packetScope, CancellationToken cancellationToken)
         {
             Smb1NegotiateRequest smb1Request = Smb1NegotiateRequest.ReadFrom(requestPayload);
             packetScope.Describe(OpenCifsServerTelemetry.PacketKindSmb1Negotiate, null, 1, wasEncrypted: false);
@@ -541,10 +565,12 @@
                 SessionId = 0,
                 Signature = new byte[16]
             };
-            Smb2CompoundPacket responsePacket = host.HandleCompoundRequestPacket(new Smb2CompoundPacket(new Smb2CompoundPacketEntry[]
-            {
-                new Smb2CompoundPacketEntry(syntheticHeader, bridgedRequest.ToByteArray())
-            }));
+            Smb2CompoundPacket responsePacket = await host.HandleCompoundRequestPacketAsync(
+                new Smb2CompoundPacket(new Smb2CompoundPacketEntry[]
+                {
+                    new Smb2CompoundPacketEntry(syntheticHeader, bridgedRequest.ToByteArray())
+                }),
+                cancellationToken).ConfigureAwait(false);
             host.ResetNegotiateCompletedForSmb1Bridge();
             packetScope.BeginStage(OpenCifsServerTelemetry.StageEncode);
             return host.FinalizeResponsePacket(responsePacket);

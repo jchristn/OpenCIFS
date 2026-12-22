@@ -1,0 +1,881 @@
+namespace OpenCIFS.Server
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Threading;
+    using System.Threading.Tasks;
+    using OpenCIFS.Protocol;
+
+    public sealed partial class OpenCifsServerHost
+    {
+        /// <summary>
+        /// Handle an SMB2 read request ([MS-SMB2] 3.3.5.12).
+        /// </summary>
+        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
+        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
+        /// <param name="request">Read request body.</param>
+        /// <param name="cancellationToken">Cancellation token passed to the share's file system.</param>
+        /// <returns>Read result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<OpenCifsServerOperationResult<Smb2ReadResponse>> HandleReadAsync(ulong sessionId, uint treeId, Smb2ReadRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2ReadResponse());
+            }
+
+            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
+            {
+                return CreateOperationResult(NtStatus.FileClosed, new Smb2ReadResponse());
+            }
+
+            if (openRecord.IsNamedPipeEndpoint)
+            {
+                return CreateOperationResult(NtStatus.NotSupported, new Smb2ReadResponse());
+            }
+
+            if (openRecord.IsDirectory)
+            {
+                // [MS-FSA] 2.1.5.2: a read of a directory stream is STATUS_INVALID_DEVICE_REQUEST.
+                return CreateOperationResult(NtStatus.InvalidDeviceRequest, new Smb2ReadResponse());
+            }
+
+            // [MS-SMB2] 3.3.5.12: FILE_EXECUTE also allows reading the data.
+            if (!openRecord.CanReadData && (openRecord.DesiredAccess & (FileExecute | GenericExecute)) == 0)
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2ReadResponse());
+            }
+
+            if (openRecord.Handle == null)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
+            }
+
+            // [MS-SMB2] 3.3.5.12: RDMA channels are not offered, so a non-zero Channel or channel information is invalid.
+            if (request.Channel != 0 || request.ReadChannelInfo.Length != 0 || request.Length > Int32.MaxValue || request.Offset > Int64.MaxValue)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
+            }
+
+            if (request.Length > GetImplementedReadWriteSizeForCurrentDialect())
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2ReadResponse());
+            }
+
+            if (HasConflictingReadLock(openRecord, request.Offset, request.Length))
+            {
+                return CreateOperationResult(NtStatus.FileLockConflict, new Smb2ReadResponse());
+            }
+
+            byte[] buffer = new byte[(int)request.Length];
+            OpenCifsFileTimestampUpdates timestampUpdates = openRecord.SuppressAccessTimeUpdates ? OpenCifsFileTimestampUpdates.None : OpenCifsFileTimestampUpdates.LastAccess;
+            int bytesRead;
+
+            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageRead))
+            {
+                try
+                {
+                    bytesRead = await openRecord.FileSystem!.ReadAsync(openRecord.CallerContext!, openRecord.Handle, (long)request.Offset, buffer, timestampUpdates, cancellationToken).ConfigureAwait(false);
+                    storage.Succeed();
+                }
+                catch (Exception exception) when (IsStorageException(exception))
+                {
+                    storage.Fail(exception);
+                    return CreateOperationResult(MapStorageException(exception), new Smb2ReadResponse());
+                }
+            }
+
+            OpenCifsServerTelemetry.RecordIoBytes(bytesRead, write: false);
+
+            // [MS-SMB2] 3.3.5.12: fewer bytes than MinimumCount, or none for a non-empty request, is STATUS_END_OF_FILE.
+            if ((bytesRead == 0 && request.Length != 0) || (uint)bytesRead < request.MinimumCount)
+            {
+                return CreateOperationResult(NtStatus.EndOfFile, new Smb2ReadResponse());
+            }
+
+            if (bytesRead != buffer.Length)
+            {
+                Array.Resize(ref buffer, bytesRead);
+            }
+
+            if (timestampUpdates != OpenCifsFileTimestampUpdates.None)
+            {
+                PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.LastAccess);
+            }
+
+            Smb2ReadResponse response = new Smb2ReadResponse
+            {
+                DataBuffer = buffer,
+                DataRemaining = 0,
+                Flags = 0
+            };
+
+            if (response.DataBuffer.Length != 0)
+            {
+                Smb2ReadResponseValidator.Validate(response);
+            }
+            return CreateOperationResult(NtStatus.Success, response);
+        }
+
+        /// <summary>
+        /// Handle an SMB2 write request ([MS-SMB2] 3.3.5.13).
+        /// </summary>
+        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
+        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
+        /// <param name="request">Write request body.</param>
+        /// <param name="cancellationToken">Cancellation token passed to the share's file system.</param>
+        /// <returns>Write result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<OpenCifsServerOperationResult<Smb2WriteResponse>> HandleWriteAsync(ulong sessionId, uint treeId, Smb2WriteRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2WriteResponse());
+            }
+
+            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
+            {
+                return CreateOperationResult(NtStatus.FileClosed, new Smb2WriteResponse());
+            }
+
+            if (openRecord.IsNamedPipeEndpoint)
+            {
+                return CreateOperationResult(NtStatus.NotSupported, new Smb2WriteResponse());
+            }
+
+            if (openRecord.IsDirectory)
+            {
+                // [MS-FSA] 2.1.5.3: a write to a directory stream is STATUS_INVALID_DEVICE_REQUEST.
+                return CreateOperationResult(NtStatus.InvalidDeviceRequest, new Smb2WriteResponse());
+            }
+
+            if (!openRecord.CanWriteData)
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2WriteResponse());
+            }
+
+            if (openRecord.Handle == null)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
+            }
+
+            // [MS-SMB2] 3.3.5.13: RDMA channels are not offered, so a non-zero Channel or channel information is invalid.
+            if (request.Channel != 0 || request.WriteChannelInfo.Length != 0 || request.DataBuffer.Length > GetImplementedReadWriteSizeForCurrentDialect() || request.Offset > Int64.MaxValue)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
+            }
+
+            if (HasConflictingWriteLock(openRecord, request.Offset, (ulong)request.DataBuffer.Length))
+            {
+                return CreateOperationResult(NtStatus.FileLockConflict, new Smb2WriteResponse());
+            }
+
+            OpenCifsFileTimestampUpdates timestampUpdates = GetModificationTimestampUpdates(openRecord, updateLastWrite: true);
+
+            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageWrite))
+            {
+                try
+                {
+                    await openRecord.FileSystem!.WriteAsync(openRecord.CallerContext!, openRecord.Handle, (long)request.Offset, request.DataBuffer, timestampUpdates, cancellationToken).ConfigureAwait(false);
+                    storage.Succeed();
+                }
+                catch (Exception exception) when (IsStorageException(exception))
+                {
+                    storage.Fail(exception);
+                    return CreateOperationResult(MapStorageException(exception), new Smb2WriteResponse());
+                }
+            }
+
+            OpenCifsServerTelemetry.RecordIoBytes(request.DataBuffer.Length, write: true);
+            PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size | ToChangeNotifyFilter(timestampUpdates));
+            Smb2WriteResponse response = new Smb2WriteResponse
+            {
+                Count = (uint)request.DataBuffer.Length
+            };
+
+            Smb2WriteResponseValidator.Validate(response);
+            return CreateOperationResult(NtStatus.Success, response);
+        }
+
+        /// <summary>
+        /// Handle an SMB2 flush request ([MS-SMB2] 3.3.5.11).
+        /// </summary>
+        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
+        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
+        /// <param name="request">Flush request body.</param>
+        /// <param name="cancellationToken">Cancellation token passed to the share's file system.</param>
+        /// <returns>Flush result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<OpenCifsServerOperationResult<Smb2FlushResponse>> HandleFlushAsync(ulong sessionId, uint treeId, Smb2FlushRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2FlushResponse());
+            }
+
+            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
+            {
+                return CreateOperationResult(NtStatus.FileClosed, new Smb2FlushResponse());
+            }
+
+            if (openRecord.IsNamedPipeEndpoint)
+            {
+                return CreateOperationResult(NtStatus.NotSupported, new Smb2FlushResponse());
+            }
+
+            if (openRecord.IsDirectory || openRecord.Handle == null)
+            {
+                return CreateOperationResult(NtStatus.InvalidParameter, new Smb2FlushResponse());
+            }
+
+            using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageFlush))
+            {
+                try
+                {
+                    await openRecord.FileSystem!.FlushAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false);
+                    storage.Succeed();
+                }
+                catch (Exception exception) when (IsStorageException(exception))
+                {
+                    storage.Fail(exception);
+                    return CreateOperationResult(MapStorageException(exception), new Smb2FlushResponse());
+                }
+            }
+
+            Smb2FlushResponse response = new Smb2FlushResponse();
+            Smb2FlushResponseValidator.Validate(response);
+            return CreateOperationResult(NtStatus.Success, response);
+        }
+
+        /// <summary>
+        /// Handle an SMB2 IOCTL request ([MS-SMB2] 3.3.5.15).
+        /// </summary>
+        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
+        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
+        /// <param name="request">IOCTL request body.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>IOCTL result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public Task<OpenCifsServerOperationResult<Smb2IoctlResponse>> HandleIoctlAsync(ulong sessionId, uint treeId, Smb2IoctlRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+            Smb2IoctlRequestValidator.Validate(request);
+            Smb2IoctlResponse defaultResponse = CreateIoctlResponse(request);
+
+            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
+            {
+                return Task.FromResult(CreateOperationResult(NtStatus.AccessDenied, defaultResponse));
+            }
+
+            if (request.Flags != Smb2IoctlFlags.IsFsctl)
+            {
+                return Task.FromResult(CreateOperationResult(NtStatus.NotSupported, defaultResponse));
+            }
+
+            bool wildcardFileId = IsWildcardIoctlFileId(request.PersistentFileId, request.VolatileFileId);
+            bool connectionScopedFsctl = IsConnectionScopedFsctl(request.CtlCode);
+
+            if (connectionScopedFsctl && !wildcardFileId)
+            {
+                return Task.FromResult(CreateOperationResult(NtStatus.InvalidParameter, defaultResponse));
+            }
+
+            ServerOpenRecord? openRecord = null;
+
+            if (!connectionScopedFsctl &&
+                (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out openRecord) || openRecord == null))
+            {
+                return Task.FromResult(CreateOperationResult(NtStatus.FileClosed, defaultResponse));
+            }
+
+            if (request.InputBuffer.Length > ImplementedMaxTransactSize ||
+                request.MaxInputResponse > ImplementedMaxTransactSize ||
+                request.MaxOutputResponse > ImplementedMaxTransactSize)
+            {
+                return Task.FromResult(CreateOperationResult(NtStatus.InvalidParameter, defaultResponse));
+            }
+
+            if (Options.RequestCallbacks?.IoctlCallback != null)
+            {
+                OpenCifsServerIoctlCallbackResult? callbackResult = Options.RequestCallbacks.IoctlCallback(new OpenCifsServerIoctlContext
+                {
+                    SessionId = sessionId,
+                    TreeId = treeId,
+                    ShareName = openRecord?.ShareName,
+                    Path = openRecord?.RelativePath,
+                    Request = request
+                });
+
+                if (callbackResult != null)
+                {
+                    Smb2IoctlResponse callbackResponse = callbackResult.Response ?? CreateIoctlResponse(request);
+                    callbackResponse.CtlCode = request.CtlCode;
+                    callbackResponse.PersistentFileId = request.PersistentFileId;
+                    callbackResponse.VolatileFileId = request.VolatileFileId;
+                    Smb2IoctlResponseValidator.Validate(callbackResponse);
+                    return Task.FromResult(CreateOperationResult(callbackResult.Status, callbackResponse));
+                }
+            }
+
+            WriteDiagnostic(
+                "IOCTL request received for session " +
+                sessionId.ToString() +
+                ", tree " +
+                treeId.ToString() +
+                ", ctlCode=0x" +
+                request.CtlCode.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) +
+                ", wildcardFileId=" +
+                wildcardFileId +
+                ".");
+
+            switch ((FsctlCode)request.CtlCode)
+            {
+                case FsctlCode.DfsGetReferrals:
+                    return Task.FromResult(HandleDfsGetReferralsIoctl(request));
+                case FsctlCode.ValidateNegotiateInfo:
+                    return Task.FromResult(HandleValidateNegotiateInfoIoctl(request));
+                case FsctlCode.SrvEnumerateSnapshots:
+                    return Task.FromResult(HandleEnumerateSnapshotsIoctl(request, openRecord!));
+                case FsctlCode.PipeTransceive:
+                    return Task.FromResult(HandlePipeTransceiveIoctl(sessionRecord, treeId, request, openRecord));
+                default:
+                    return Task.FromResult(CreateOperationResult(NtStatus.NotSupported, defaultResponse));
+            }
+        }
+
+        /// <summary>
+        /// Handle an SMB2 close request ([MS-SMB2] 3.3.5.10).
+        /// </summary>
+        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
+        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
+        /// <param name="request">Close request body.</param>
+        /// <param name="cancellationToken">Cancellation token passed to the share's file system.</param>
+        /// <returns>Close result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<OpenCifsServerOperationResult<Smb2CloseResponse>> HandleCloseAsync(ulong sessionId, uint treeId, Smb2CloseRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
+            {
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2CloseResponse());
+            }
+
+            if (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out ServerOpenRecord? openRecord) || openRecord == null)
+            {
+                return CreateOperationResult(NtStatus.FileClosed, new Smb2CloseResponse());
+            }
+
+            FileMetadata metadata = default;
+
+            if ((request.Flags & Smb2CloseFlags.PostQueryAttributes) != 0 && !openRecord.IsNamedPipeEndpoint && openRecord.Handle != null)
+            {
+                try
+                {
+                    metadata = ToFileMetadata(await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle, cancellationToken).ConfigureAwait(false));
+                }
+                catch (Exception exception) when (IsStorageException(exception))
+                {
+                    metadata = default;
+                }
+            }
+
+            await CloseOpenRecordAsync(sessionRecord, request.VolatileFileId, cancellationToken).ConfigureAwait(false);
+            Smb2CloseResponse response = new Smb2CloseResponse
+            {
+                Flags = request.Flags,
+                CreationTime = metadata.CreationTime,
+                LastAccessTime = metadata.LastAccessTime,
+                LastWriteTime = metadata.LastWriteTime,
+                ChangeTime = metadata.ChangeTime,
+                AllocationSize = metadata.AllocationSize,
+                EndOfFile = metadata.EndOfFile,
+                FileAttributes = metadata.FileAttributes
+            };
+
+            Smb2CloseResponseValidator.Validate(response);
+            return CreateOperationResult(NtStatus.Success, response);
+        }
+
+        /// <summary>
+        /// Handle an SMB2 logoff request ([MS-SMB2] 3.3.5.6). Every open of the session is closed.
+        /// </summary>
+        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
+        /// <param name="request">Logoff request body.</param>
+        /// <param name="cancellationToken">Cancellation token passed to the share's file system.</param>
+        /// <returns>Operation result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<OpenCifsServerOperationResult<Smb2LogoffResponse>> HandleLogoffAsync(ulong sessionId, Smb2LogoffRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+            Smb2LogoffRequestValidator.Validate(request);
+
+            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
+            {
+                return new OpenCifsServerOperationResult<Smb2LogoffResponse>
+                {
+                    Status = NtStatus.AccessDenied,
+                    Response = new Smb2LogoffResponse()
+                };
+            }
+
+            RetainResponseSigningKey(sessionId, sessionRecord);
+            RetainResponseEncryptionKey(sessionId, sessionRecord);
+            await CleanupSessionRecordAsync(sessionRecord, cancellationToken).ConfigureAwait(false);
+            _Sessions.Remove(sessionId);
+
+            Smb2LogoffResponse response = new Smb2LogoffResponse();
+            Smb2LogoffResponseValidator.Validate(response);
+            return new OpenCifsServerOperationResult<Smb2LogoffResponse>
+            {
+                Status = NtStatus.Success,
+                Response = response
+            };
+        }
+
+        /// <summary>
+        /// Handle an SMB2 tree-disconnect request ([MS-SMB2] 3.3.5.8). Every open of the tree connect is closed.
+        /// </summary>
+        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
+        /// <param name="treeId">Tree identifier from the SMB2 header.</param>
+        /// <param name="request">Tree-disconnect request body.</param>
+        /// <param name="cancellationToken">Cancellation token passed to the share's file system.</param>
+        /// <returns>Operation result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>> HandleTreeDisconnectAsync(ulong sessionId, uint treeId, Smb2TreeDisconnectRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+            Smb2TreeDisconnectRequestValidator.Validate(request);
+
+            if (!_Sessions.TryGetValue(sessionId, out ServerSessionRecord? sessionRecord) || !sessionRecord.State.IsAuthenticated)
+            {
+                return new OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>
+                {
+                    Status = NtStatus.AccessDenied,
+                    Response = new Smb2TreeDisconnectResponse()
+                };
+            }
+
+            if (!sessionRecord.Trees.TryGetValue(treeId, out ServerTreeRecord? treeRecord) || treeRecord == null)
+            {
+                return new OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>
+                {
+                    Status = NtStatus.ObjectNameNotFound,
+                    Response = new Smb2TreeDisconnectResponse()
+                };
+            }
+
+            List<ulong> volatileFileIds = new List<ulong>();
+
+            foreach (KeyValuePair<ulong, ServerOpenRecord> entry in sessionRecord.Opens)
+            {
+                if (entry.Value.TreeId == treeId)
+                {
+                    volatileFileIds.Add(entry.Key);
+                }
+            }
+
+            for (int index = 0; index < volatileFileIds.Count; index++)
+            {
+                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken).ConfigureAwait(false);
+            }
+
+            treeRecord.State.Disconnect();
+            treeRecord.State.Dispose();
+            sessionRecord.Trees.Remove(treeId);
+
+            Smb2TreeDisconnectResponse response = new Smb2TreeDisconnectResponse();
+            Smb2TreeDisconnectResponseValidator.Validate(response);
+            return new OpenCifsServerOperationResult<Smb2TreeDisconnectResponse>
+            {
+                Status = NtStatus.Success,
+                Response = response
+            };
+        }
+
+        /// <summary>
+        /// Release every session of the connection after the transport closed. Durable opens are detached so that a
+        /// reconnect can reclaim them; other opens are closed through their file systems.
+        /// </summary>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Task.</returns>
+        internal async Task HandleTransportDisconnectAsync(CancellationToken cancellationToken)
+        {
+            List<ServerSessionRecord> sessionRecords = new List<ServerSessionRecord>(_Sessions.Values);
+
+            for (int index = 0; index < sessionRecords.Count; index++)
+            {
+                ServerSessionRecord sessionRecord = sessionRecords[index];
+                List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
+
+                for (int openIndex = 0; openIndex < volatileFileIds.Count; openIndex++)
+                {
+                    ulong volatileFileId = volatileFileIds[openIndex];
+
+                    if (sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord) &&
+                        openRecord != null &&
+                        CanDetachDurableOpen(openRecord))
+                    {
+                        DetachDurableOpenRecord(sessionRecord, volatileFileId, openRecord);
+                        continue;
+                    }
+
+                    await CloseOpenRecordAsync(sessionRecord, volatileFileId, cancellationToken).ConfigureAwait(false);
+                }
+
+                foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
+                {
+                    treeRecord.State.Dispose();
+                }
+
+                sessionRecord.Trees.Clear();
+                sessionRecord.State.Dispose();
+            }
+
+            _Sessions.Clear();
+            _PendingRequests.Clear();
+            _PendingChangeNotifySubscriptions.Clear();
+
+            while (_ReadyAsyncResponses.TryDequeue(out _))
+            {
+            }
+
+            await ReleaseExpiredDurableOpensAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private void DetachDurableOpenRecord(ServerSessionRecord sessionRecord, ulong volatileFileId, ServerOpenRecord openRecord)
+        {
+            OpenCifsServerDurableOpenRecord durableOpenRecord = new OpenCifsServerDurableOpenRecord
+            {
+                PersistentFileId = openRecord.State.PersistentFileId,
+                UsesDurableHandleV2 = openRecord.State.UsesDurableHandleV2,
+                DurableCreateGuid = openRecord.State.DurableCreateGuid,
+                DurableTimeoutMs = openRecord.State.DurableTimeoutMs,
+                IsPersistent = openRecord.State.IsPersistent,
+                DurableOwnerUserName = sessionRecord.UserName,
+                DurableOwnerUserDomain = sessionRecord.UserDomain,
+                ShareName = openRecord.ShareName,
+                FileSystem = openRecord.FileSystem!,
+                Handle = openRecord.Handle,
+                CallerContext = openRecord.CallerContext,
+                FileId = openRecord.FileId,
+                IsDirectory = openRecord.IsDirectory,
+                ShareRelativePath = openRecord.RelativePath,
+                FullPath = openRecord.FullPath,
+                RelativePath = openRecord.State.Path,
+                DesiredAccess = openRecord.DesiredAccess,
+                ShareAccess = openRecord.ShareAccess,
+                CanRead = openRecord.CanRead,
+                CanWrite = openRecord.CanWrite,
+                CanReadData = openRecord.CanReadData,
+                CanWriteData = openRecord.CanWriteData,
+                CanDelete = openRecord.CanDelete,
+                GrantedOplockLevel = openRecord.GrantedOplockLevel,
+                LeaseRecord = openRecord.LeaseRecord,
+                IsDeletePending = openRecord.State.IsDeletePending || openRecord.DeleteOnClose,
+                SuppressAccessTimeUpdates = openRecord.SuppressAccessTimeUpdates,
+                SuppressModificationTimeUpdates = openRecord.SuppressModificationTimeUpdates,
+                SuppressChangeTimeUpdates = openRecord.SuppressChangeTimeUpdates
+            };
+
+            for (int index = 0; index < openRecord.Locks.Count; index++)
+            {
+                ServerByteRangeLock byteRangeLock = openRecord.Locks[index];
+                durableOpenRecord.Locks.Add(new OpenCifsServerDetachedByteRangeLock
+                {
+                    Offset = byteRangeLock.Offset,
+                    Length = byteRangeLock.Length,
+                    IsShared = byteRangeLock.IsShared
+                });
+            }
+
+            openRecord.Handle = null;
+            openRecord.State.Dispose();
+            sessionRecord.Opens.Remove(volatileFileId);
+            _SharedState.PutDetachedDurableOpen(durableOpenRecord);
+        }
+
+        private async Task CleanupSessionRecordAsync(ServerSessionRecord sessionRecord, CancellationToken cancellationToken)
+        {
+            List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
+
+            for (int index = 0; index < volatileFileIds.Count; index++)
+            {
+                await CloseOpenRecordAsync(sessionRecord, volatileFileIds[index], cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
+            {
+                treeRecord.State.Dispose();
+            }
+
+            sessionRecord.Trees.Clear();
+            sessionRecord.State.Dispose();
+        }
+
+        /// <summary>
+        /// Synchronous session cleanup for the authentication paths: the session's opens are dropped at once and their
+        /// file-system handles are released by the next asynchronous request or transport disconnect.
+        /// </summary>
+        private void CleanupSessionRecord(ServerSessionRecord sessionRecord)
+        {
+            List<ulong> volatileFileIds = new List<ulong>(sessionRecord.Opens.Keys);
+
+            for (int index = 0; index < volatileFileIds.Count; index++)
+            {
+                ServerOpenRecord openRecord = sessionRecord.Opens[volatileFileIds[index]];
+                OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
+                QueueCancelledChangeNotifyResponsesForOpen(volatileFileIds[index]);
+                openRecord.State.Dispose();
+                sessionRecord.Opens.Remove(volatileFileIds[index]);
+
+                if (leaseRecord != null)
+                {
+                    leaseRecord.OpenCount = Math.Max(0, leaseRecord.OpenCount - 1);
+                    _SharedState.RemoveLeaseRecordIfUnused(leaseRecord);
+                }
+
+                if (openRecord.FileSystem != null && openRecord.Handle != null && openRecord.CallerContext != null)
+                {
+                    if (openRecord.DeleteOnClose && !openRecord.State.IsDeletePending)
+                    {
+                        SetDeletePendingForFile(openRecord, deletePending: true);
+                    }
+
+                    _SharedState.QueueHandleRelease(new OpenCifsServerDurableOpenRecord
+                    {
+                        ShareName = openRecord.ShareName,
+                        FileSystem = openRecord.FileSystem,
+                        Handle = openRecord.Handle,
+                        CallerContext = openRecord.CallerContext,
+                        FileId = openRecord.FileId,
+                        IsDirectory = openRecord.IsDirectory,
+                        ShareRelativePath = openRecord.RelativePath,
+                        FullPath = openRecord.FullPath,
+                        RelativePath = openRecord.State.Path,
+                        IsDeletePending = openRecord.State.IsDeletePending
+                    });
+                    openRecord.Handle = null;
+                }
+            }
+
+            foreach (ServerTreeRecord treeRecord in sessionRecord.Trees.Values)
+            {
+                treeRecord.State.Dispose();
+            }
+
+            sessionRecord.Trees.Clear();
+            sessionRecord.State.Dispose();
+        }
+
+        private async Task CloseOpenRecordAsync(ServerSessionRecord sessionRecord, ulong volatileFileId, CancellationToken cancellationToken)
+        {
+            if (!sessionRecord.Opens.TryGetValue(volatileFileId, out ServerOpenRecord? openRecord))
+            {
+                return;
+            }
+
+            if (openRecord.DeleteOnClose && openRecord.FileSystem != null && !openRecord.State.IsDeletePending)
+            {
+                SetDeletePendingForFile(openRecord, deletePending: true);
+            }
+
+            bool deletePending = openRecord.State.IsDeletePending;
+            OpenCifsServerLeaseRecord? leaseRecord = openRecord.LeaseRecord;
+            QueueCancelledChangeNotifyResponsesForOpen(volatileFileId);
+            openRecord.State.Dispose();
+            sessionRecord.Opens.Remove(volatileFileId);
+
+            if (leaseRecord != null)
+            {
+                leaseRecord.OpenCount = Math.Max(0, leaseRecord.OpenCount - 1);
+                _SharedState.RemoveLeaseRecordIfUnused(leaseRecord);
+            }
+
+            if (openRecord.FileSystem == null || openRecord.Handle == null)
+            {
+                return;
+            }
+
+            IOpenCifsFileHandle handle = openRecord.Handle;
+            openRecord.Handle = null;
+            await ReleaseFileHandleAsync(
+                openRecord.FileSystem,
+                openRecord.CallerContext!,
+                handle,
+                openRecord.FileId,
+                openRecord.FullPath,
+                openRecord.IsDirectory,
+                deletePending,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task ReleaseFileHandleAsync(
+            IOpenCifsFileSystem fileSystem,
+            OpenCifsServerCallerContext callerContext,
+            IOpenCifsFileHandle handle,
+            ulong fileId,
+            string fullPath,
+            bool isDirectory,
+            bool deletePending,
+            CancellationToken cancellationToken)
+        {
+            // [MS-FSA] 2.1.5.4: the file is removed when the last open of a delete-pending file is closed.
+            bool deleted = false;
+
+            if (deletePending && !HasOpenRecordsForFile(fileSystem, fileId))
+            {
+                using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageDelete))
+                {
+                    try
+                    {
+                        await fileSystem.DeleteAsync(callerContext, handle, cancellationToken).ConfigureAwait(false);
+                        storage.Succeed();
+                        deleted = true;
+                    }
+                    catch (Exception exception) when (IsStorageException(exception))
+                    {
+                        storage.Fail(exception);
+                    }
+                }
+            }
+
+            try
+            {
+                await fileSystem.CloseAsync(callerContext, handle, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (IsStorageException(exception))
+            {
+                WriteDiagnostic("Closing a file-system handle failed: " + exception.Message);
+            }
+
+            if (deleted)
+            {
+                PublishNameChangeNotification(fullPath, isDirectory, FileNotifyAction.Removed);
+            }
+        }
+
+        private async Task ReleaseExpiredDurableOpensAsync(CancellationToken cancellationToken)
+        {
+            List<OpenCifsServerDurableOpenRecord> expired = _SharedState.TakeExpiredDetachedDurableOpens();
+
+            for (int index = 0; index < expired.Count; index++)
+            {
+                OpenCifsServerDurableOpenRecord durableOpenRecord = expired[index];
+
+                if (durableOpenRecord.Handle == null || durableOpenRecord.CallerContext == null)
+                {
+                    continue;
+                }
+
+                IOpenCifsFileHandle handle = durableOpenRecord.Handle;
+                durableOpenRecord.Handle = null;
+                await ReleaseFileHandleAsync(
+                    durableOpenRecord.FileSystem,
+                    durableOpenRecord.CallerContext,
+                    handle,
+                    durableOpenRecord.FileId,
+                    durableOpenRecord.FullPath,
+                    durableOpenRecord.IsDirectory,
+                    durableOpenRecord.IsDeletePending,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private IEnumerable<ServerByteRangeLock> EnumerateLocksForFile(ServerOpenRecord openRecord)
+        {
+            foreach (OpenCifsServerHost host in _SharedState.Hosts)
+            {
+                foreach (ServerSessionRecord sessionRecord in host._Sessions.Values)
+                {
+                    foreach (ServerOpenRecord candidate in sessionRecord.Opens.Values)
+                    {
+                        if (!IsSameFile(candidate.FileSystem, candidate.FileId, openRecord.FileSystem, openRecord.FileId))
+                        {
+                            continue;
+                        }
+
+                        for (int index = 0; index < candidate.Locks.Count; index++)
+                        {
+                            yield return candidate.Locks[index];
+                        }
+                    }
+                }
+            }
+        }
+
+        private IEnumerable<OpenCifsServerDetachedByteRangeLock> EnumerateDetachedLocksForFile(ServerOpenRecord openRecord)
+        {
+            OpenCifsServerDurableOpenRecord[] detachedDurableOpens = _SharedState.DetachedDurableOpensSnapshot;
+
+            for (int index = 0; index < detachedDurableOpens.Length; index++)
+            {
+                OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
+
+                if (!IsSameFile(durableOpenRecord.FileSystem, durableOpenRecord.FileId, openRecord.FileSystem, openRecord.FileId))
+                {
+                    continue;
+                }
+
+                for (int lockIndex = 0; lockIndex < durableOpenRecord.Locks.Count; lockIndex++)
+                {
+                    yield return durableOpenRecord.Locks[lockIndex];
+                }
+            }
+        }
+
+        private static OpenCifsFileTimestampUpdates GetModificationTimestampUpdates(ServerOpenRecord openRecord, bool updateLastWrite)
+        {
+            OpenCifsFileTimestampUpdates updates = OpenCifsFileTimestampUpdates.None;
+
+            if (updateLastWrite && !openRecord.SuppressModificationTimeUpdates)
+            {
+                updates |= OpenCifsFileTimestampUpdates.LastWrite;
+            }
+
+            if (!openRecord.SuppressChangeTimeUpdates)
+            {
+                updates |= OpenCifsFileTimestampUpdates.Change;
+            }
+
+            return updates;
+        }
+
+        private static FileNotifyChangeFilter ToChangeNotifyFilter(OpenCifsFileTimestampUpdates updates)
+        {
+            FileNotifyChangeFilter filter = FileNotifyChangeFilter.None;
+
+            if ((updates & OpenCifsFileTimestampUpdates.LastAccess) != 0)
+            {
+                filter |= FileNotifyChangeFilter.LastAccess;
+            }
+
+            if ((updates & OpenCifsFileTimestampUpdates.LastWrite) != 0)
+            {
+                filter |= FileNotifyChangeFilter.LastWrite;
+            }
+
+            return filter;
+        }
+    }
+}

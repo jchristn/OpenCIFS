@@ -73,7 +73,7 @@ namespace Sample.OpenCifsServer
 
             try
             {
-                OpenCifsServerBuilder builder = CreateServerBuilder(options, configuration.ToServerAccount());
+                OpenCifsServerBuilder builder = CreateServerBuilder(options, configuration.ShareStorage, configuration.ToServerAccount());
                 OpenCifsServer serverDefinition = builder.Build();
                 OpenCifsServerApplication server = serverDefinition.BuildApplication(
                     exception => Console.Error.WriteLine("[sample-server] " + FormatExceptionForConsole(exception)));
@@ -112,7 +112,7 @@ namespace Sample.OpenCifsServer
             File.WriteAllText(configurationPath, json);
         }
 
-        private static OpenCifsServerBuilder CreateServerBuilder(OpenCifsServerOptions options, OpenCifsServerAccount account)
+        private static OpenCifsServerBuilder CreateServerBuilder(OpenCifsServerOptions options, SampleServerShareStorage shareStorage, OpenCifsServerAccount account)
         {
             options.DiagnosticLogger = message =>
             {
@@ -120,7 +120,15 @@ namespace Sample.OpenCifsServer
                 Console.Error.Flush();
             };
             OpenCifsServerBuilder builder = new OpenCifsServerBuilder(options);
-            builder.AddFileSystemShare(options.ShareName, options.SharePath, createRootIfMissing: true);
+            if (shareStorage == SampleServerShareStorage.InMemory)
+            {
+                builder.AddInMemoryShare(options.ShareName);
+            }
+            else
+            {
+                builder.AddFileSystemShare(options.ShareName, options.SharePath, createRootIfMissing: true);
+            }
+
             builder.AddAccount(account);
             builder.AddSrvsvcShareEnumerationEndpoint();
             return builder;

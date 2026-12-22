@@ -312,7 +312,7 @@
                                 SrvSnapshotArray snapshotArray = SrvSnapshotArray.ReadFrom(ioctlResponse.OutputBuffer);
                                 TestAssertions.Equal(0U, snapshotArray.NumberOfSnapshots, "Expected related compounded snapshot enumeration to return no snapshots.");
                                 TestAssertions.Equal(0, snapshotArray.Snapshots.Length, "Expected related compounded snapshot enumeration to return an empty list.");
-                                TestAssertions.True((File.GetAttributes(Path.Combine(sharePath, "related.txt")) & System.IO.FileAttributes.Hidden) != 0, "Expected the related compounded set-info request to persist the Hidden attribute.");
+                                TestAssertions.True(BackingFileAttributes.IsHidden(Path.Combine(sharePath, "related.txt")), "Expected the related compounded set-info request to persist the Hidden attribute.");
                             }
                             finally
                             {

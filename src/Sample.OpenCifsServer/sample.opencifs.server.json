@@ -4,6 +4,7 @@
   "BindPort": 4450,
   "ShareName": "share",
   "SharePath": "SampleShare",
+  "ShareStorage": "LocalDisk",
   "MinimumDialect": "Smb2002",
   "MaximumDialect": "Smb311",
   "RequireSigning": true,

@@ -55,7 +55,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.True(durableOpen.IsDurable, "Expected the initial loopback open to be granted durable reconnect state.");
                                 TestAssertions.Equal(Smb2OplockLevel.Batch, durableOpen.OplockLevel, "Expected the initial loopback durable open to receive a batch oplock.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -171,7 +171,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.Equal(300000U, durableOpen.DurableTimeoutMs, "Expected the initial encrypted SMB 3.0.2 durable open to preserve the bounded durable timeout.");
                                 TestAssertions.False(durableOpen.IsPersistent, "Expected the initial encrypted SMB 3.0.2 durable open to remain non-persistent.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -313,7 +313,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 TestAssertions.SequenceEqual(leaseKey, durableOpen.LeaseKey, "Expected the initial loopback durable lease open to preserve the requested lease key.");
                                 TestAssertions.Equal(leaseState, durableOpen.LeaseState, "Expected the initial loopback durable lease open to preserve the granted lease state.");
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -414,7 +414,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> initialOpenResult = firstHost.HandleCreate(firstSessionId, firstTreeId, initialOpenRequest);
                                 OpenState durableOpen = firstClient.ApplyCreateResult(firstTreeId, "shared.txt", initialOpenResult.Status, initialOpenResult.Response);
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -515,7 +515,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                 OpenCifsServerOperationResult<Smb2CreateResponse> initialOpenResult = firstHost.HandleCreate(firstSessionId, firstTreeId, initialOpenRequest);
                                 OpenState durableOpen = firstClient.ApplyCreateResult(firstTreeId, "shared.txt", initialOpenResult.Status, initialOpenResult.Response);
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
@@ -632,7 +632,7 @@ namespace OpenCIFS.Interop.Tests.Shared
                                         }));
                                 firstClient.ApplyLockResult(durableOpen.PersistentFileId, durableOpen.VolatileFileId, initialLockResult.Status, initialLockResult.Response);
 
-                                lock (firstHost.SyncRoot)
+                                lock (firstHost)
                                 {
                                     firstHost.HandleTransportDisconnect();
                                     firstHost.UnregisterFromSharedState();
