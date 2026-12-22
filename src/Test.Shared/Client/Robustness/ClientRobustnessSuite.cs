@@ -75,6 +75,7 @@ namespace OpenCIFS.Client.Tests.Shared
             cases.Add(new TestCaseDescriptor(SuiteId, "NegotiateTwoCiphersFails", "3.2.5.2: an encryption context with CipherCount 2 fails the connect", token => NegotiateContextsAsync(new List<ComplianceNegotiateContext> { ComplianceClientResponses.PreauthContext(), new ComplianceNegotiateContext(ComplianceClientResponses.ContextEncryption, new byte[] { 2, 0, 2, 0, 1, 0 }) }, token)));
             cases.Add(new TestCaseDescriptor(SuiteId, "NegotiateUnofferedHashFails", "3.2.5.2: a preauth context naming a hash the client did not offer fails the connect", token => NegotiateContextsAsync(new List<ComplianceNegotiateContext> { new ComplianceNegotiateContext(ComplianceClientResponses.ContextPreauth, new byte[] { 1, 0, 0, 0, 0x99, 0 }) }, token)));
             cases.Add(new TestCaseDescriptor(SuiteId, "NegotiateContextOffsetPastBufferFails", "3.2.5.1.7: a NegotiateContextOffset past the end of the message fails the connect", NegotiateContextOffsetPastBufferAsync));
+            cases.Add(new TestCaseDescriptor(SuiteId, "MalformedNtlmChallengeFails", "3.2.5.1.7: a SESSION_SETUP challenge whose NTLM token does not decode fails the connect with a client exception (fuzz seed 403694)", MalformedNtlmChallengeAsync));
             cases.Add(new TestCaseDescriptor(SuiteId, "ZeroCreditsForeverFails", "3.2.5.1.4: a server that never grants a credit fails the client's operations instead of stalling them", ZeroCreditsForeverAsync));
             cases.Add(new TestCaseDescriptor(SuiteId, "CreditWindowIsBounded", "3.2.5.1.4: a server granting 65535 credits on every response cannot grow the window without bound", CreditWindowIsBoundedAsync));
             cases.Add(new TestCaseDescriptor(SuiteId, "StallAfterConnectTimesOut", "A server that accepts and never answers NEGOTIATE fails the connect within ConnectTimeoutMs", StallAfterConnectAsync));
@@ -303,6 +304,25 @@ namespace OpenCIFS.Client.Tests.Shared
                 await ClientRobustnessAssert.FailsWithAsync<OpenCifsClientProtocolException>("ConnectAsync with NegotiateContextOffset past the message", ClientRobustnessSession.StepTimeout, cancellation => client.ConnectAsync(ComplianceClientSupport.Credential(), cancellation), token).ConfigureAwait(false);
                 trigger.RequireFired("NEGOTIATE");
                 RequireClientDisconnected(client, "a NegotiateContextOffset past the message");
+            }
+            finally
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        private static async Task MalformedNtlmChallengeAsync(CancellationToken token)
+        {
+            // The mutation the fuzz found: a 32-bit field inside the challenge's security buffer set to 0x0000FFFF.
+            HostileServerTrigger trigger = new HostileServerTrigger(Smb2Command.SessionSetup, true, true, Sync((server, response) =>
+                BinaryPrimitives.WriteUInt32LittleEndian(response.Message.AsSpan(HeaderSize + 44, 4), 0x0000FFFFU)));
+            await using HostileServer server = HostileServer.Start(SmbDialect.Smb302, trigger.HookAsync, token);
+            OpenCifsClient client = ClientRobustnessSession.Build(SmbDialect.Smb302, server.Port, false, ShortRequestTimeoutMs, 5000);
+
+            try
+            {
+                await ClientRobustnessAssert.FailsWithAsync<OpenCifsClientException>("ConnectAsync with a malformed NTLM challenge", ClientRobustnessSession.StepTimeout, cancellation => client.ConnectAsync(ComplianceClientSupport.Credential(), cancellation), token).ConfigureAwait(false);
+                trigger.RequireFired("SESSION_SETUP");
             }
             finally
             {

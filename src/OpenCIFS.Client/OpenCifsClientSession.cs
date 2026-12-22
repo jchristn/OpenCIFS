@@ -1256,7 +1256,7 @@
             {
                 legacyChallengeToken = OpenCifsNtlmChallengeToken.ReadFrom(responseToken.ResponseToken);
             }
-            catch (ProtocolEncodingException exception)
+            catch (Exception exception) when (exception is ProtocolEncodingException || exception is ArgumentException)
             {
                 throw new OpenCifsClientProtocolException("The server challenge token is not a valid OpenCIFS NTLM challenge token.", exception);
             }
