@@ -8,11 +8,11 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 305 | 267 | 36 | 2 | 303 |
-| Compliance-SMB2-1 | 315 | 275 | 36 | 4 | 311 |
-| Compliance-SMB3-0 | 333 | 289 | 38 | 6 | 327 |
-| Compliance-SMB3-0-2 | 333 | 289 | 38 | 6 | 327 |
-| Compliance-SMB3-1-1 | 347 | 301 | 40 | 6 | 341 |
+| Compliance-SMB2-0-2 | 310 | 272 | 36 | 2 | 308 |
+| Compliance-SMB2-1 | 320 | 280 | 36 | 4 | 316 |
+| Compliance-SMB3-0 | 340 | 296 | 38 | 6 | 334 |
+| Compliance-SMB3-0-2 | 340 | 296 | 38 | 6 | 334 |
+| Compliance-SMB3-1-1 | 354 | 308 | 40 | 6 | 348 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
@@ -209,6 +209,13 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.RDMA_TRANSFORM` | SMB2_RDMA_TRANSFORM_CAPABILITIES | 2.2.3.1.6, 3.3.5.4 | - | - | - | - | x |  | Declined: No RDMA transport. |
 | `FEAT.NEGOTIATE.NETNAME` | SMB2_NETNAME_NEGOTIATE_CONTEXT_ID is accepted and not answered | 2.2.3.1.4, 3.3.5.4 | - | - | - | - | x |  | Implemented |
 | `FEAT.SIGNING.CONTEXT_AES_GMAC` | AES-GMAC signing through SMB2_SIGNING_CAPABILITIES | 2.2.3.1.7, 3.3.5.4 | - | - | - | - | x |  | Implemented |
+| `CONF.SMBTORTURE` | Samba smbtorture smb2 suites pinned to the dialect match the expected-failures list | 3.3 | x | x | x | x | x |  | Implemented: eng/run-smbtorture.ps1 -Dialect; eng/smbtorture/expected-failures-<dialect>.txt |
+| `CONF.SMBCLIENT` | smbclient pinned to the dialect: connect, ls, put, get, mkdir, rename, rm, rmdir, content compare | 3.3.5 | x | x | x | x | x |  | Implemented: eng/run-samba-interop.ps1 -Conformance |
+| `CONF.SMBCLIENT.SIGN` | smbclient with signing required on both ends | 3.3.4.1.1, 3.3.5.2.4 | x | x | x | x | x |  | Implemented: eng/run-samba-interop.ps1 -Conformance -Variants sign |
+| `CONF.SMBCLIENT.SEAL` | smbclient with SMB 3.x encryption required on both ends | 3.3.4.1.4, 3.3.5.2.9 | - | - | x | x | x |  | Implemented: eng/run-samba-interop.ps1 -Conformance -Variants seal |
+| `CONF.MOUNT_CIFS` | Linux mount.cifs with vers= the dialect: write, read, stat, rename, delete, unmount | 3.3.5 | x | x | x | x | x |  | Implemented: eng/run-linux-cifs-interop.ps1 -Conformance; skipped where the Docker kernel refuses the dialect |
+| `CONF.MOUNT_CIFS.SIGN` | Linux mount.cifs with sign against a server that requires signing | 3.3.4.1.1, 3.3.5.2.4 | x | x | x | x | x |  | Implemented: eng/run-linux-cifs-interop.ps1 -Conformance -Variants sign |
+| `CONF.MOUNT_CIFS.SEAL` | Linux mount.cifs with seal against a server that requires SMB 3.x encryption | 3.3.4.1.4, 3.3.5.2.9 | - | - | x | x | x |  | Implemented: eng/run-linux-cifs-interop.ps1 -Conformance -Variants seal |
 
 ## FSCTL and IOCTL codes
 
