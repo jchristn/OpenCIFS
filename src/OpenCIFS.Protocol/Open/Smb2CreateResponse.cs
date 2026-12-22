@@ -159,7 +159,9 @@ namespace OpenCIFS.Protocol
 
             if (createContextsLength == 0)
             {
-                if (reader.RemainingBytes != 0)
+                // [MS-SMB2] 2.2.14: StructureSize 89 counts a one-byte Buffer, so an empty response may carry that single
+                // pad byte (Samba sends it, and so does a 9-byte ERROR body read in its place); more is malformed.
+                if (reader.RemainingBytes > 1)
                 {
                     throw new ProtocolEncodingException("The SMB2 create response contains trailing bytes without create contexts.");
                 }

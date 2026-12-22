@@ -67,7 +67,9 @@ namespace OpenCIFS.Security
             Encoding encoding = NtlmMessageUtilities.GetTextEncoding(effectiveFlags);
             byte[] targetNameBytes = string.IsNullOrEmpty(TargetName) ? Array.Empty<byte>() : encoding.GetBytes(TargetName);
             byte[] targetInfoBytes = SerializeTargetInfo(TargetInfo);
-            byte[] versionBytes = Version ?? Array.Empty<byte>();
+            // [MS-NLMP] 2.2.1.2: the 8-byte Version field is always present (all zero unless NTLMSSP_NEGOTIATE_VERSION
+            // is set), so the payload starts at offset 56.
+            byte[] versionBytes = Version == null || Version.Length == 0 ? new byte[8] : Version;
 
             if (targetNameBytes.Length > 0)
             {
@@ -79,7 +81,7 @@ namespace OpenCIFS.Security
                 effectiveFlags |= NtlmNegotiateFlags.TargetInfo;
             }
 
-            uint payloadOffset = versionBytes.Length == 0 ? 48U : 56U;
+            uint payloadOffset = 56U;
             uint currentOffset = payloadOffset;
 
             LittleEndianWriter payloadWriter = new LittleEndianWriter();
@@ -120,7 +122,7 @@ namespace OpenCIFS.Security
                 ServerChallenge = buffer.Slice(24, 8).ToArray(),
                 TargetName = NtlmMessageUtilities.ReadTextPayload(buffer, targetNameDescriptor, encoding),
                 TargetInfo = ReadTargetInfo(NtlmMessageUtilities.ReadPayload(buffer, targetInfoDescriptor)),
-                Version = payloadOffset >= 56 && buffer.Length >= 56 ? buffer.Slice(48, 8).ToArray() : null
+                Version = (flags & NtlmNegotiateFlags.Version) != 0 && payloadOffset >= 56 && buffer.Length >= 56 ? buffer.Slice(48, 8).ToArray() : null
             };
         }
 

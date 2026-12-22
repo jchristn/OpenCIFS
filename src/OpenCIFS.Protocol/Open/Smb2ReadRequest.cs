@@ -16,6 +16,13 @@ namespace OpenCIFS.Protocol
         public uint Length { get; set; }
 
         /// <summary>
+        /// Read flags ([MS-SMB2] 2.2.19): <c>SMB2_READFLAG_READ_UNBUFFERED</c> (0x01, SMB 3.0.2 and later) and
+        /// <c>SMB2_READFLAG_REQUEST_COMPRESSED</c> (0x02, SMB 3.1.1). Below SMB 3.0.2 the byte is reserved and MUST be
+        /// zero. Default value: <c>0</c>.
+        /// </summary>
+        public byte Flags { get; set; }
+
+        /// <summary>
         /// Byte offset within the file.
         /// </summary>
         public ulong Offset { get; set; }
@@ -73,7 +80,7 @@ namespace OpenCIFS.Protocol
             LittleEndianWriter writer = new LittleEndianWriter();
             writer.WriteUInt16(StructureSize);
             writer.WriteByte(0x50);
-            writer.WriteByte(0);
+            writer.WriteByte(Flags);
             writer.WriteUInt32(Length);
             writer.WriteUInt64(Offset);
             writer.WriteUInt64(PersistentFileId);
@@ -114,9 +121,12 @@ namespace OpenCIFS.Protocol
             }
 
             reader.Skip(1);
-            reader.Skip(1);
+
+            // [MS-SMB2] 2.2.19: the byte after Padding is the Flags field from SMB 3.0.2 on; it is kept, not dropped.
+            byte flags = reader.ReadByte();
             Smb2ReadRequest request = new Smb2ReadRequest
             {
+                Flags = flags,
                 Length = reader.ReadUInt32(),
                 Offset = reader.ReadUInt64(),
                 PersistentFileId = reader.ReadUInt64(),
