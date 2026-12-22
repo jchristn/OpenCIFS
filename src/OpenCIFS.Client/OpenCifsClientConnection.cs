@@ -1062,7 +1062,10 @@
 
                 try
                 {
-                    outputBuffer = _Session.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, queryEntry.Header.Status, queryResponse);
+                    outputBuffer = EnsureWithinRequestedLength(
+                        _Session.ApplyQueryInfoResult(openState.PersistentFileId, openState.VolatileFileId, queryEntry.Header.Status, queryResponse),
+                        outputBufferLength,
+                        Smb2Command.QueryInfo);
                 }
                 catch (Exception exception)
                 {
@@ -1225,7 +1228,11 @@
 
                 try
                 {
-                    data = _Session.ApplyReadResult(openState.PersistentFileId, openState.VolatileFileId, readEntry.Header.Status, readResponse);
+                    EnsureReadFlags(readEntry.Header.Status, readResponse);
+                    data = EnsureWithinRequestedLength(
+                        _Session.ApplyReadResult(openState.PersistentFileId, openState.VolatileFileId, readEntry.Header.Status, readResponse),
+                        length,
+                        Smb2Command.Read);
                 }
                 catch (Exception exception)
                 {
@@ -2021,11 +2028,12 @@
                 sessionId: _Session.SessionId!.Value,
                 creditCharge: creditCharge);
             (Smb2Header responseHeader, byte[] responsePayload) = await SendSingleRequestAsync(requestHeader, request.ToByteArray(), cancellationToken).ConfigureAwait(false);
-            byte[] readData = _Session.ApplyReadResult(
-                openHandle.PersistentFileId,
-                openHandle.VolatileFileId,
-                responseHeader.Status,
-                ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2ReadResponse.ReadFrom));
+            Smb2ReadResponse readResponse = ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2ReadResponse.ReadFrom);
+            EnsureReadFlags(responseHeader.Status, readResponse);
+            byte[] readData = EnsureWithinRequestedLength(
+                _Session.ApplyReadResult(openHandle.PersistentFileId, openHandle.VolatileFileId, responseHeader.Status, readResponse),
+                length,
+                Smb2Command.Read);
             OpenCifsClientTelemetry.RecordIoBytes(readData.Length, write: false);
             return readData;
         }
@@ -2212,11 +2220,14 @@
                 outputBufferLength);
             Smb2Header requestHeader = _Session.CreateRequestHeader(Smb2Command.QueryInfo, openHandle.TreeId, sessionId: _Session.SessionId!.Value);
             (Smb2Header responseHeader, byte[] responsePayload) = await SendSingleRequestAsync(requestHeader, request.ToByteArray(), cancellationToken).ConfigureAwait(false);
-            return _Session.ApplyQueryInfoResult(
-                openHandle.PersistentFileId,
-                openHandle.VolatileFileId,
-                responseHeader.Status,
-                ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2QueryInfoResponse.ReadFrom));
+            return EnsureWithinRequestedLength(
+                _Session.ApplyQueryInfoResult(
+                    openHandle.PersistentFileId,
+                    openHandle.VolatileFileId,
+                    responseHeader.Status,
+                    ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2QueryInfoResponse.ReadFrom)),
+                outputBufferLength,
+                Smb2Command.QueryInfo);
         }
 
         /// <summary>
@@ -2275,11 +2286,14 @@
                 flags);
             Smb2Header requestHeader = _Session.CreateRequestHeader(Smb2Command.QueryDirectory, openHandle.TreeId, sessionId: _Session.SessionId!.Value);
             (Smb2Header responseHeader, byte[] responsePayload) = await SendSingleRequestAsync(requestHeader, request.ToByteArray(), cancellationToken).ConfigureAwait(false);
-            return _Session.ApplyQueryDirectoryResult(
-                openHandle.PersistentFileId,
-                openHandle.VolatileFileId,
-                responseHeader.Status,
-                ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2QueryDirectoryResponse.ReadFrom));
+            return EnsureWithinRequestedLength(
+                _Session.ApplyQueryDirectoryResult(
+                    openHandle.PersistentFileId,
+                    openHandle.VolatileFileId,
+                    responseHeader.Status,
+                    ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2QueryDirectoryResponse.ReadFrom)),
+                outputBufferLength,
+                Smb2Command.QueryDirectory);
         }
 
         /// <summary>
@@ -2353,10 +2367,11 @@
                 throw new OperationCanceledException("The SMB2 CHANGE_NOTIFY request was cancelled.", cancellationToken);
             }
 
-            return _Session.ApplyChangeNotifyResult(
-                request,
-                responseHeader.Status,
-                ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2ChangeNotifyResponse.ReadFrom));
+            Smb2ChangeNotifyResponse notifyResponse = ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2ChangeNotifyResponse.ReadFrom);
+
+            // [MS-SMB2] 3.2.5.16 copies the notification data into the application's buffer of OutputBufferLength bytes.
+            EnsureWithinRequestedLength(notifyResponse.OutputBuffer, request.OutputBufferLength, Smb2Command.ChangeNotify);
+            return _Session.ApplyChangeNotifyResult(request, responseHeader.Status, notifyResponse);
         }
 
         /// <summary>
@@ -3057,7 +3072,7 @@
             }
 
             Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responseBytes);
-            _Session.ValidateResponsePacket(responsePacket, responseBytes);
+            await ValidateResponsePacketOrDisconnectAsync(responsePacket, responseBytes).ConfigureAwait(false);
             _Session.ApplyCompoundResponsePacket(responsePacket);
             return await CompletePendingCompoundEntriesAsync(responsePacket, cancellationToken).ConfigureAwait(false);
         }
@@ -3089,7 +3104,7 @@
 
                 try
                 {
-                    finalBytes = await ReadResponsePacketBytesAsync(pendingMessageIds, cancellationToken).ConfigureAwait(false);
+                    finalBytes = await ReadResponsePacketBytesAsync(pendingMessageIds, cancellationToken, expire: false).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -3102,7 +3117,7 @@
                 }
 
                 Smb2CompoundPacket finalPacket = Smb2CompoundPacket.ReadFrom(finalBytes);
-                _Session.ValidateResponsePacket(finalPacket, finalBytes);
+                await ValidateResponsePacketOrDisconnectAsync(finalPacket, finalBytes).ConfigureAwait(false);
 
                 for (int finalIndex = 0; finalIndex < finalPacket.Entries.Count; finalIndex++)
                 {
@@ -3223,7 +3238,7 @@
 
                 try
                 {
-                    responseBytes = await ReadResponsePacketBytesAsync(new ulong[] { requestHeader.MessageId }, cancellationRequested ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+                    responseBytes = await ReadResponsePacketBytesAsync(new ulong[] { requestHeader.MessageId }, cancellationRequested ? CancellationToken.None : cancellationToken, expire: !pendingResponseObserved || cancellationRequested).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationRequested && cancellationToken.IsCancellationRequested)
                 {
@@ -3239,7 +3254,7 @@
                 }
 
                 Smb2CompoundPacket responsePacket = Smb2CompoundPacket.ReadFrom(responseBytes);
-                _Session.ValidateResponsePacket(responsePacket, responseBytes);
+                await ValidateResponsePacketOrDisconnectAsync(responsePacket, responseBytes).ConfigureAwait(false);
 
                 if (responsePacket.Entries.Count != 1)
                 {
@@ -3348,7 +3363,7 @@
 
                 try
                 {
-                    responseBytes = await ReadResponsePacketBytesAsync(new ulong[] { requestHeader.MessageId }, cancellationToken).ConfigureAwait(false);
+                    responseBytes = await ReadResponsePacketBytesAsync(new ulong[] { requestHeader.MessageId }, cancellationToken, expire: !pendingResponseObserved).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -3360,7 +3375,7 @@
 
                 if (requestHeader.Command != Smb2Command.SessionSetup)
                 {
-                    _Session.ValidateResponsePacket(responsePacket, responseBytes);
+                    await ValidateResponsePacketOrDisconnectAsync(responsePacket, responseBytes).ConfigureAwait(false);
                 }
                 else if ((requestHeader.Flags & Smb2HeaderFlags.Signed) != 0)
                 {
@@ -3374,7 +3389,7 @@
                         responsePacket.Entries[0].Header.Status == NtStatus.Success ||
                         responsePacket.Entries[0].Header.Status == NtStatus.MoreProcessingRequired)
                     {
-                        _Session.ValidateResponsePacket(responsePacket, responseBytes);
+                        await ValidateResponsePacketOrDisconnectAsync(responsePacket, responseBytes).ConfigureAwait(false);
                     }
                 }
                 else
@@ -3765,11 +3780,28 @@
             await TransportWriteAsync(_Session.FinalizeRequestPacket(cancelPacket), CancellationToken.None).ConfigureAwait(false);
         }
 
-        private async Task<byte[]> ReadResponsePacketBytesAsync(IReadOnlyList<ulong> expectedMessageIds, CancellationToken cancellationToken)
+        private async Task<byte[]> ReadResponsePacketBytesAsync(IReadOnlyList<ulong> expectedMessageIds, CancellationToken cancellationToken, bool expire = true)
         {
             if (_Connection == null)
             {
                 throw CreateNotConnectedException();
+            }
+
+            if (expire && Options.RequestTimeoutMs > 0)
+            {
+                // [MS-SMB2] 3.2.6.1: a request still unanswered when its time-out passes is failed as if the server had
+                // answered with a failure, and the connection is closed.
+                using CancellationTokenSource expiry = new CancellationTokenSource(Options.RequestTimeoutMs);
+                using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
+
+                try
+                {
+                    return await ReadResponsePacketBytesAsync(expectedMessageIds, linked.Token, expire: false).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (expiry.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    throw await ExpireRequestAsync().ConfigureAwait(false);
+                }
             }
 
             // A response that arrived while another request was in flight was kept for its own request.
@@ -3922,7 +3954,7 @@
                     return;
                 }
 
-                byte[] responseBytes = _Session.UnwrapResponsePacket(await TransportReadAsync(cancellationToken).ConfigureAwait(false));
+                byte[] responseBytes = _Session.UnwrapResponsePacket(await TransportReadWithExpiryAsync(cancellationToken).ConfigureAwait(false));
 
                 if (!TryDrainAbandonedResponse(responseBytes))
                 {
@@ -3930,6 +3962,64 @@
                     // outstanding request is kept for that request, and anything else is discarded.
                     DispatchUnexpectedPacket(responseBytes);
                 }
+            }
+        }
+
+        private async Task<byte[]> TransportReadWithExpiryAsync(CancellationToken cancellationToken)
+        {
+            if (Options.RequestTimeoutMs <= 0)
+            {
+                return await TransportReadAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            // The drain waits for responses to requests whose callers gave up; a server that never sends them must not
+            // hold up every later operation ([MS-SMB2] 3.2.6.1).
+            using CancellationTokenSource expiry = new CancellationTokenSource(Options.RequestTimeoutMs);
+            using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
+
+            try
+            {
+                return await TransportReadAsync(linked.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (expiry.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                throw await ExpireRequestAsync().ConfigureAwait(false);
+            }
+        }
+
+        private async Task<OpenCifsClientTransportException> ExpireRequestAsync()
+        {
+            string message = "The server " + Options.ServerName + ":" + Options.ServerPort + " did not answer within the " + Options.RequestTimeoutMs + " ms request timeout ([MS-SMB2] 3.2.6.1); the connection was closed.";
+            TimeoutException cause = new TimeoutException(message);
+
+            if (_Connection != null)
+            {
+                await HandleTransportLossAsync(cause).ConfigureAwait(false);
+            }
+
+            return new OpenCifsClientTransportException(message, cause, isTimeout: true);
+        }
+
+        /// <summary>
+        /// Verify the response's signatures and match it to its outstanding request ([MS-SMB2] 3.2.5.1.2, 3.2.5.1.3).
+        /// A response that fails (a bad or missing signature on a session that requires one, a MessageId or command that
+        /// matches no request) fails the operation and closes the connection: 3.2.5.1.3 discards such a message and
+        /// allows the disconnect, and without it the request would wait for a response that has already come.
+        /// </summary>
+        private async Task ValidateResponsePacketOrDisconnectAsync(Smb2CompoundPacket responsePacket, byte[] responseBytes)
+        {
+            try
+            {
+                _Session.ValidateResponsePacket(responsePacket, responseBytes);
+            }
+            catch (OpenCifsClientProtocolException exception)
+            {
+                if (_Connection != null)
+                {
+                    await HandleTransportLossAsync(exception).ConfigureAwait(false);
+                }
+
+                throw;
             }
         }
 
@@ -4616,6 +4706,35 @@
         }
 
         /// <summary>
+        /// [MS-SMB2] 3.2.5.11, 3.2.5.15 and 3.2.5.17 copy the response's data into "the buffer that is provided by the
+        /// calling application", whose size the request named (READ Length, QUERY_INFO and QUERY_DIRECTORY
+        /// OutputBufferLength); more data than that does not conform to the request and fails it as an invalid network
+        /// response (3.2.5.1.7).
+        /// </summary>
+        private static byte[] EnsureWithinRequestedLength(byte[] data, uint requestedLength, Smb2Command command)
+        {
+            if ((ulong)data.Length > requestedLength)
+            {
+                throw new OpenCifsClientProtocolException(
+                    "The server returned " + data.Length + " bytes for an SMB2 " + command + " request that asked for at most " + requestedLength + " ([MS-SMB2] 3.2.5.1.7).");
+            }
+
+            return data;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.2.5.11: over a transport other than RDMA, a READ response with SMB2_READFLAG_RESPONSE_RDMA_TRANSFORM
+        /// set returns STATUS_INVALID_NETWORK_RESPONSE to the application.
+        /// </summary>
+        private static void EnsureReadFlags(NtStatus status, Smb2ReadResponse response)
+        {
+            if (status == NtStatus.Success && (response.Flags & ReadFlagResponseRdmaTransform) != 0)
+            {
+                throw new OpenCifsClientProtocolException("The SMB2 READ response sets SMB2_READFLAG_RESPONSE_RDMA_TRANSFORM over direct TCP; STATUS_INVALID_NETWORK_RESPONSE ([MS-SMB2] 3.2.5.11).");
+            }
+        }
+
+        /// <summary>
         /// Whether <paramref name="exception" /> is a protocol codec or validator rejecting received bytes (a malformed
         /// frame, header, body, transform or compound chain).
         /// </summary>
@@ -4826,6 +4945,7 @@
         }
 
         private const int MaximumCreditGrowthRounds = 16;
+        private const uint ReadFlagResponseRdmaTransform = 0x00000001U;
         private readonly Dictionary<uint, OpenCifsClientTreeHandle> _ActiveTreesById = new Dictionary<uint, OpenCifsClientTreeHandle>();
         private readonly Dictionary<string, OpenCifsClientOpenHandle> _ActiveOpensByKey = new Dictionary<string, OpenCifsClientOpenHandle>(StringComparer.Ordinal);
         private readonly Dictionary<string, DfsReferralCacheEntry> _DfsReferralCache = new Dictionary<string, DfsReferralCacheEntry>(StringComparer.OrdinalIgnoreCase);

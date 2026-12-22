@@ -21,6 +21,7 @@ namespace OpenCIFS.Client
         /// <param name="dfsSiteName">Optional DFS site name for bounded DFS referral requests.</param>
         /// <param name="dfsReferralCacheCapacity">Maximum DFS referral entries retained in the bounded cache.</param>
         /// <param name="disconnectTimeoutMs">Upper bound on the graceful TREE_DISCONNECT and LOGOFF exchange in milliseconds (default <c>5000</c>, clamped to 100 through 300000).</param>
+        /// <param name="requestTimeoutMs">Request expiration in milliseconds (default <c>60000</c>; <c>0</c> turns it off; otherwise clamped to 1000 through 86400000; see <see cref="OpenCifsClientOptions.RequestTimeoutMs"/>).</param>
         public OpenCifsClientSettings(
             string serverName,
             int serverPort = 445,
@@ -31,7 +32,8 @@ namespace OpenCIFS.Client
             int connectTimeoutMs = 30000,
             string? dfsSiteName = null,
             int dfsReferralCacheCapacity = 128,
-            int disconnectTimeoutMs = 5000)
+            int disconnectTimeoutMs = 5000,
+            int requestTimeoutMs = 60000)
         {
             if (string.IsNullOrWhiteSpace(serverName))
             {
@@ -53,6 +55,7 @@ namespace OpenCIFS.Client
             DfsSiteName = dfsSiteName ?? string.Empty;
             DfsReferralCacheCapacity = Math.Clamp(dfsReferralCacheCapacity, 1, 65535);
             DisconnectTimeoutMs = Math.Clamp(disconnectTimeoutMs, 100, 300000);
+            RequestTimeoutMs = requestTimeoutMs <= 0 ? 0 : Math.Clamp(requestTimeoutMs, 1000, 86400000);
         }
 
         /// <summary>
@@ -106,6 +109,11 @@ namespace OpenCIFS.Client
         /// </summary>
         public int DisconnectTimeoutMs { get; }
 
+        /// <summary>
+        /// Request expiration in milliseconds, <c>0</c> when off (see <see cref="OpenCifsClientOptions.RequestTimeoutMs"/>).
+        /// </summary>
+        public int RequestTimeoutMs { get; }
+
         internal OpenCifsClientOptions ToOptions()
         {
             return new OpenCifsClientOptions
@@ -119,7 +127,8 @@ namespace OpenCIFS.Client
                 ConnectTimeoutMs = ConnectTimeoutMs,
                 DfsSiteName = DfsSiteName,
                 DfsReferralCacheCapacity = DfsReferralCacheCapacity,
-                DisconnectTimeoutMs = DisconnectTimeoutMs
+                DisconnectTimeoutMs = DisconnectTimeoutMs,
+                RequestTimeoutMs = RequestTimeoutMs
             };
         }
     }
