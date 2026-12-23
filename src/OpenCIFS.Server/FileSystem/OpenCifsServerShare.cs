@@ -21,6 +21,22 @@ namespace OpenCIFS.Server
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="shareName" /> is null or whitespace or <paramref name="fileSystem" /> is null.</exception>
         /// <exception cref="ArgumentException">Thrown when <paramref name="shareName" /> contains a path separator.</exception>
         public OpenCifsServerShare(string shareName, IOpenCifsFileSystem fileSystem)
+            : this(shareName, fileSystem, null)
+        {
+        }
+
+        /// <summary>
+        /// Initialize a share definition with its own authorization policy.
+        /// </summary>
+        /// <param name="shareName">Share name exposed to SMB clients (case-insensitive).</param>
+        /// <param name="fileSystem">File system that stores the share.</param>
+        /// <param name="authorizer">
+        /// Share authorization consulted at every TREE_CONNECT ([MS-SMB2] 3.3.5.7), or <c>null</c> to use
+        /// <see cref="OpenCifsServerOptions.ShareAuthorizer" />.
+        /// </param>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="shareName" /> is null or whitespace or <paramref name="fileSystem" /> is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when <paramref name="shareName" /> contains a path separator.</exception>
+        public OpenCifsServerShare(string shareName, IOpenCifsFileSystem fileSystem, IOpenCifsShareAuthorizer? authorizer)
         {
             if (string.IsNullOrWhiteSpace(shareName))
             {
@@ -35,6 +51,7 @@ namespace OpenCIFS.Server
             ArgumentNullException.ThrowIfNull(fileSystem);
             ShareName = shareName;
             FileSystem = fileSystem;
+            Authorizer = authorizer;
         }
 
         /// <summary>
@@ -46,5 +63,11 @@ namespace OpenCIFS.Server
         /// File system that stores the share.
         /// </summary>
         public IOpenCifsFileSystem FileSystem { get; }
+
+        /// <summary>
+        /// Share authorization for this share, or <c>null</c> when the server's
+        /// <see cref="OpenCifsServerOptions.ShareAuthorizer" /> applies. Default: <c>null</c>.
+        /// </summary>
+        public IOpenCifsShareAuthorizer? Authorizer { get; }
     }
 }

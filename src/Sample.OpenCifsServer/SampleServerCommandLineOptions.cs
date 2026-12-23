@@ -1,6 +1,7 @@
 namespace Sample.OpenCifsServer
 {
     using OpenCIFS.Protocol;
+    using OpenCIFS.Server;
 
     /// <summary>
     /// Parsed command-line options for the sample server utility.
@@ -81,6 +82,31 @@ namespace Sample.OpenCifsServer
         /// Optional anonymous-access override.
         /// </summary>
         public bool? AllowAnonymous { get; set; }
+
+        /// <summary>
+        /// Optional guest-session override.
+        /// </summary>
+        public bool? AllowGuest { get; set; }
+
+        /// <summary>
+        /// Optional override of mapping unknown users to guest.
+        /// </summary>
+        public bool? MapUnknownUsersToGuest { get; set; }
+
+        /// <summary>
+        /// Optional read-only share override.
+        /// </summary>
+        public bool? ReadOnly { get; set; }
+
+        /// <summary>
+        /// Optional guest share access override.
+        /// </summary>
+        public OpenCifsShareAccessLevel? GuestAccess { get; set; }
+
+        /// <summary>
+        /// Optional anonymous share access override.
+        /// </summary>
+        public OpenCifsShareAccessLevel? AnonymousAccess { get; set; }
 
         /// <summary>
         /// Optional SMB1 enablement override.

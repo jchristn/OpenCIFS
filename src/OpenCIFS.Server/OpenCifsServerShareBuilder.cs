@@ -86,6 +86,29 @@ namespace OpenCIFS.Server
             return this;
         }
 
+        /// <summary>
+        /// Use <paramref name="authorizer" /> for this share's TREE_CONNECT authorization ([MS-SMB2] 3.3.5.7) instead of
+        /// <see cref="OpenCifsServerOptions.ShareAuthorizer" />. May be called before or after the file system is
+        /// selected.
+        /// </summary>
+        /// <param name="authorizer">Share authorizer, or <c>null</c> to fall back to the server's.</param>
+        /// <returns>The current share builder.</returns>
+        public OpenCifsServerShareBuilder WithAuthorizer(IOpenCifsShareAuthorizer? authorizer)
+        {
+            _Authorizer = authorizer;
+            return this;
+        }
+
+        /// <summary>
+        /// Make the share read-only: <see cref="OpenCifsShareAccessPolicy.ReadOnly" /> (authenticated users and guests
+        /// read-only, anonymous sessions denied).
+        /// </summary>
+        /// <returns>The current share builder.</returns>
+        public OpenCifsServerShareBuilder ReadOnly()
+        {
+            return WithAuthorizer(OpenCifsShareAccessPolicy.ReadOnly);
+        }
+
         internal OpenCifsServerShareRegistration Build()
         {
             if (_Registration == null)
@@ -93,9 +116,12 @@ namespace OpenCIFS.Server
                 throw new OpenCifsServerConfigurationException("A share registration must select a file system before it can be built.");
             }
 
-            return _Registration;
+            return _Authorizer == null
+                ? _Registration
+                : new OpenCifsServerShareRegistration(_Registration.ShareName, _Registration.Factory, _Registration.Info, _Authorizer);
         }
 
         private OpenCifsServerShareRegistration? _Registration;
+        private IOpenCifsShareAuthorizer? _Authorizer;
     }
 }

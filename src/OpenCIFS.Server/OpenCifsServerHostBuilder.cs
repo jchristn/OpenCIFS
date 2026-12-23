@@ -53,7 +53,8 @@
             return AddRegistration(new OpenCifsServerShareRegistration(
                 share.ShareName,
                 () => share.FileSystem,
-                OpenCifsServerShareInfo.ForFileSystem(share.ShareName, share.FileSystem, isImplicitOptionsShare: false)));
+                OpenCifsServerShareInfo.ForFileSystem(share.ShareName, share.FileSystem, isImplicitOptionsShare: false),
+                share.Authorizer));
         }
 
         /// <summary>
@@ -289,6 +290,7 @@
                 GuestUserName = options.GuestUserName,
                 MapUnknownUsersToGuest = options.MapUnknownUsersToGuest,
                 CredentialResolver = options.CredentialResolver,
+                ShareAuthorizer = options.ShareAuthorizer,
                 EnableSmb1 = options.EnableSmb1,
                 RequireEncryptionForSmb3 = options.RequireEncryptionForSmb3,
                 AllowWriteThroughWithoutNoIntermediateBuffering = options.AllowWriteThroughWithoutNoIntermediateBuffering,

@@ -5,6 +5,7 @@ namespace OpenCIFS.Server
     using System.IO;
     using System.Net;
     using System.Threading;
+    using System.Threading.Tasks;
     using OpenCIFS.Protocol;
 
     public sealed partial class OpenCifsServerHost
@@ -30,6 +31,7 @@ namespace OpenCIFS.Server
             {
                 ShareName = share.ShareName,
                 FileSystem = share.FileSystem,
+                Authorizer = share.Authorizer,
                 IsNamedPipeShare = false,
                 IsImplicitOptionsShare = false
             });
@@ -71,13 +73,34 @@ namespace OpenCIFS.Server
         internal IPEndPoint? RemoteEndPoint { get; set; }
 
         /// <summary>
-        /// Handle an SMB2 tree-connect request.
+        /// Handle an SMB2 tree-connect request, blocking until the share authorizer has decided. Prefer
+        /// <see cref="HandleTreeConnectAsync(ulong, Smb2TreeConnectRequest, CancellationToken)" />.
         /// </summary>
         /// <param name="sessionId">Session identifier from the SMB2 header.</param>
         /// <param name="request">Tree-connect request body.</param>
         /// <returns>Tree-connect result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
         public OpenCifsServerTreeConnectResult HandleTreeConnect(ulong sessionId, Smb2TreeConnectRequest request)
         {
+            return HandleTreeConnectAsync(sessionId, request, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        /// <summary>
+        /// Handle an SMB2 tree-connect request ([MS-SMB2] 3.3.5.7). For a disk share the share's
+        /// <see cref="IOpenCifsShareAuthorizer" /> (or <see cref="OpenCifsServerOptions.ShareAuthorizer" />) decides whether
+        /// the session may connect; a denial fails with <c>STATUS_ACCESS_DENIED</c>, and a grant becomes the response's
+        /// <c>MaximalAccess</c> and <c>TreeConnect.MaximalAccess</c>.
+        /// </summary>
+        /// <param name="sessionId">Session identifier from the SMB2 header.</param>
+        /// <param name="request">Tree-connect request body.</param>
+        /// <param name="cancellationToken">Cancellation token passed to the share authorizer.</param>
+        /// <returns>Tree-connect result.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public async Task<OpenCifsServerTreeConnectResult> HandleTreeConnectAsync(ulong sessionId, Smb2TreeConnectRequest request, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
             Smb2TreeConnectRequestValidator.Validate(request);
             WriteDiagnostic("Tree connect request received for session " + sessionId + " and path '" + request.Path + "'.");
 
@@ -131,6 +154,28 @@ namespace OpenCIFS.Server
                 };
             }
 
+            uint maximalAccess = OpenCifsShareAccessMask.FullAccess;
+
+            if (!shareRecord.IsNamedPipeShare)
+            {
+                // [MS-SMB2] 3.3.5.7: the user is checked against Share.ConnectSecurity (STATUS_ACCESS_DENIED), and
+                // MaximalAccess is the highest access the user has under Share.FileSecurity.
+                OpenCifsShareAuthorizationResult? authorization = await AuthorizeTreeConnectAsync(sessionRecord, shareRecord, cancellationToken).ConfigureAwait(false);
+
+                if (authorization == null || !authorization.IsGranted || authorization.MaximalAccess == 0)
+                {
+                    WriteDiagnostic("Tree connect to share '" + shareRecord.ShareName + "' denied by the share authorizer.");
+                    return new OpenCifsServerTreeConnectResult
+                    {
+                        Status = NtStatus.AccessDenied,
+                        TreeId = 0,
+                        Response = new Smb2TreeConnectResponse()
+                    };
+                }
+
+                maximalAccess = authorization.MaximalAccess & OpenCifsShareAccessMask.FullAccess;
+            }
+
             if (Options.RequestCallbacks?.TreeConnectCallback != null)
             {
                 NtStatus? callbackStatus = Options.RequestCallbacks.TreeConnectCallback(new OpenCifsServerTreeConnectContext
@@ -172,7 +217,8 @@ namespace OpenCIFS.Server
             {
                 ShareName = shareRecord.ShareName,
                 FileSystem = shareRecord.FileSystem,
-                IsNamedPipeShare = shareRecord.IsNamedPipeShare
+                IsNamedPipeShare = shareRecord.IsNamedPipeShare,
+                MaximalAccess = maximalAccess
             };
             Smb2ShareFlags shareFlags = GetShareFlags(shareRecord.ShareName, shareRecord.IsNamedPipeShare);
             treeRecord.State.Connect(treeId, shareRecord.ShareName, shareFlags);
@@ -183,16 +229,53 @@ namespace OpenCIFS.Server
                 ShareType = shareRecord.IsNamedPipeShare ? Smb2ShareType.Pipe : Smb2ShareType.Disk,
                 ShareFlags = (uint)shareFlags,
                 Capabilities = 0,
-                MaximalAccess = 0x001F01FF
+                MaximalAccess = maximalAccess
             };
             Smb2TreeConnectResponseValidator.Validate(response);
-            WriteDiagnostic("Tree connect accepted session " + sessionId + " for share '" + shareRecord.ShareName + "' with tree id " + treeId + ".");
+            WriteDiagnostic("Tree connect accepted session " + sessionId + " for share '" + shareRecord.ShareName + "' with tree id " + treeId + " and maximal access 0x" + maximalAccess.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + ".");
             return new OpenCifsServerTreeConnectResult
             {
                 Status = NtStatus.Success,
                 TreeId = treeId,
                 Response = response
             };
+        }
+
+        private async Task<OpenCifsShareAuthorizationResult?> AuthorizeTreeConnectAsync(ServerSessionRecord sessionRecord, RegisteredShareRecord shareRecord, CancellationToken cancellationToken)
+        {
+            IOpenCifsShareAuthorizer authorizer = shareRecord.Authorizer ?? Options.ShareAuthorizer;
+            OpenCifsServerSessionIdentity identity = sessionRecord.Identity ?? new OpenCifsServerSessionIdentity(
+                sessionRecord.State.SessionId,
+                sessionRecord.UserName,
+                sessionRecord.UserDomain,
+                string.Empty,
+                sessionRecord.IsGuest,
+                sessionRecord.IsAnonymous,
+                OpenCifsServerAuthenticationMechanism.LegacyOpenCifsNtlm,
+                hasSessionKey: sessionRecord.SessionKey != null,
+                principal: null);
+            OpenCifsShareAuthorizationRequest authorizationRequest = new OpenCifsShareAuthorizationRequest(
+                shareRecord.ShareName,
+                identity,
+                RemoteEndPoint,
+                _NegotiatedDialect,
+                CurrentRequest.Signed,
+                CurrentRequest.Encrypted);
+
+            try
+            {
+                return await authorizer.AuthorizeAsync(authorizationRequest, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // Fail closed: an authorizer that cannot decide denies the tree connect.
+                WriteDiagnostic("Share authorizer for '" + shareRecord.ShareName + "' threw " + exception.GetType().Name + ": " + exception.Message);
+                return null;
+            }
         }
 
         private bool ShouldExposeIpcShare()
@@ -267,7 +350,8 @@ namespace OpenCIFS.Server
                 CurrentRequest.Signed,
                 CurrentRequest.Encrypted,
                 identity?.AuthenticationMechanism,
-                identity);
+                identity,
+                sessionRecord.Trees.TryGetValue(treeId, out ServerTreeRecord? treeRecord) && treeRecord != null ? treeRecord.MaximalAccess : null);
         }
 
         private static bool IsUncSharePath(string path)

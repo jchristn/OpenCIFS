@@ -690,7 +690,7 @@ namespace OpenCIFS.Server
 
             try
             {
-                stream = new FileStream(fullPath, fileMode, DetermineFileAccess(request.DesiredAccess, fileMode), FileShare.ReadWrite | FileShare.Delete);
+                stream = new FileStream(fullPath, fileMode, DetermineFileAccess(request.GrantedAccess != 0 ? request.GrantedAccess : request.DesiredAccess, fileMode), FileShare.ReadWrite | FileShare.Delete);
             }
             catch (DirectoryNotFoundException)
             {

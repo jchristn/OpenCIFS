@@ -118,6 +118,20 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// Use <paramref name="shareAuthorizer" /> for every disk share that does not name its own
+        /// (<see cref="OpenCifsServerOptions.ShareAuthorizer" />).
+        /// </summary>
+        /// <param name="shareAuthorizer">Share authorizer.</param>
+        /// <returns>The current builder.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="shareAuthorizer" /> is null.</exception>
+        public OpenCifsServerBuilder WithShareAuthorizer(IOpenCifsShareAuthorizer shareAuthorizer)
+        {
+            ArgumentNullException.ThrowIfNull(shareAuthorizer);
+            Options.ShareAuthorizer = shareAuthorizer;
+            return this;
+        }
+
+        /// <summary>
         /// Register a user name and password. Only the password's NT one-way function value is kept.
         /// </summary>
         /// <param name="userName">User name.</param>

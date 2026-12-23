@@ -74,7 +74,7 @@ namespace OpenCIFS.Server
             }
 
             // [MS-SMB2] 3.3.5.12: FILE_EXECUTE also allows reading the data.
-            if (!openRecord.CanReadData && (openRecord.DesiredAccess & (FileExecute | GenericExecute)) == 0)
+            if (!openRecord.CanReadData && (openRecord.GrantedAccess & (FileExecute | GenericExecute)) == 0)
             {
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2ReadResponse());
             }
@@ -383,7 +383,7 @@ namespace OpenCIFS.Server
 
             // [MS-SMB2] 3.3.5.11: a file open without FILE_WRITE_DATA or FILE_APPEND_DATA, or a directory open without
             // FILE_ADD_FILE or FILE_ADD_SUBDIRECTORY (the same bits), fails with STATUS_ACCESS_DENIED.
-            if (!CanWriteData(openRecord.DesiredAccess))
+            if (!CanWriteData(openRecord.GrantedAccess))
             {
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2FlushResponse());
             }
@@ -898,7 +898,7 @@ namespace OpenCIFS.Server
                     ShareRelativePath = openRecord.RelativePath,
                     FullPath = openRecord.FullPath,
                     RelativePath = openRecord.State.Path,
-                    DesiredAccess = openRecord.DesiredAccess,
+                    GrantedAccess = openRecord.GrantedAccess,
                     ShareAccess = openRecord.ShareAccess,
                     CanRead = openRecord.CanRead,
                     CanWrite = openRecord.CanWrite,

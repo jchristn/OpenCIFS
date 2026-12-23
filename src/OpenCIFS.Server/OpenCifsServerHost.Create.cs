@@ -18,8 +18,6 @@ namespace OpenCIFS.Server
         // [MS-SMB2] 2.2.13.2: SMB2_CREATE_APP_INSTANCE_ID and SMB2_CREATE_APP_INSTANCE_VERSION context names.
         private static readonly byte[] AppInstanceIdContextName = new byte[] { 0x45, 0xBC, 0xA6, 0x6A, 0xEF, 0xA7, 0xF7, 0x4A, 0x90, 0x08, 0xFA, 0x46, 0x2E, 0x14, 0x4D, 0x74 };
         private static readonly byte[] AppInstanceVersionContextName = new byte[] { 0xB9, 0x82, 0xD0, 0xB7, 0x3B, 0x56, 0x07, 0x4F, 0xA0, 0x7B, 0x52, 0x4A, 0x81, 0x16, 0xA0, 0x10 };
-        private const uint FileAllAccess = 0x001F01FFU;
-        private const uint ReadOnlyClearedAccess = 0x00000046U;
 
         private const ProtocolFileAttributes SettableFileAttributes =
             ProtocolFileAttributes.ReadOnly |
@@ -388,6 +386,23 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2CreateResponse());
             }
 
+            // [MS-SMB2] 3.3.5.9 "Open Execution": the requested access is checked against the share's access
+            // (TreeConnect.MaximalAccess) before the object store is asked, so a refused open learns nothing about the
+            // name; FILE_DELETE_ON_CLOSE needs DELETE on the share (SHOULD<309>).
+            uint treeMaximalAccess = treeRecord.MaximalAccess;
+            NtStatus shareAccessStatus = OpenCifsServerAccessCheck.CheckDesiredAccess(request.DesiredAccess, treeMaximalAccess);
+
+            if (shareAccessStatus == NtStatus.Success && deleteOnClose && (treeMaximalAccess & OpenCifsShareAccessMask.Delete) == 0)
+            {
+                shareAccessStatus = NtStatus.AccessDenied;
+            }
+
+            if (shareAccessStatus != NtStatus.Success)
+            {
+                WriteDiagnostic("CREATE '" + request.Name + "' refused with " + shareAccessStatus + ": desired access 0x" + request.DesiredAccess.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + " is not within the tree connect's maximal access 0x" + treeMaximalAccess.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + ".");
+                return CreateOperationResult(shareAccessStatus, new Smb2CreateResponse());
+            }
+
             OpenCifsServerCallerContext callerContext = CreateCallerContext(sessionRecord, treeId, treeRecord.ShareName);
             OpenCifsFileInformation? existing;
 
@@ -446,11 +461,13 @@ namespace OpenCIFS.Server
 
             bool exists = isDirectoryRequest ? existsDirectory : existsFile;
             ulong? existingFileId = exists ? existing!.FileId : null;
-            bool canWrite = CanWrite(request.DesiredAccess);
-            bool canRead = CanRead(request.DesiredAccess);
-            bool canWriteData = CanWriteData(request.DesiredAccess);
-            bool canReadData = CanReadData(request.DesiredAccess);
-            bool canDelete = CanDelete(request.DesiredAccess);
+            bool isReadOnlyFile = exists && !isDirectoryRequest && (existing!.FileAttributes & ProtocolFileAttributes.ReadOnly) != 0;
+            uint grantedAccess = OpenCifsServerAccessCheck.ComputeGrantedAccess(request.DesiredAccess, treeMaximalAccess, isReadOnlyFile);
+            bool canWrite = CanWrite(grantedAccess);
+            bool canRead = CanRead(grantedAccess);
+            bool canWriteData = CanWriteData(grantedAccess);
+            bool canReadData = CanReadData(grantedAccess);
+            bool canDelete = CanDelete(grantedAccess);
             bool leaseRequested = !isDirectoryRequest &&
                 request.RequestedOplockLevel == Smb2OplockLevel.Lease &&
                 leaseRequestContext != null &&
@@ -484,7 +501,7 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.DeletePending, new Smb2CreateResponse());
             }
 
-            NtStatus semanticStatus = ValidateCreateAgainstExistingFile(request, isDirectoryRequest, isShareRootOpenRequest, exists, existing, deleteOnClose);
+            NtStatus semanticStatus = ValidateCreateAgainstExistingFile(request, OpenCifsServerAccessCheck.GetExplicitAccess(request.DesiredAccess), isDirectoryRequest, isShareRootOpenRequest, exists, existing, deleteOnClose);
 
             if (semanticStatus != NtStatus.Success)
             {
@@ -496,6 +513,16 @@ namespace OpenCIFS.Server
                 // A delete-pending file fails every open with STATUS_DELETE_PENDING before the attribute checks.
                 OpenCifsSharedFileState existingState = await _SharedState.GetFileStateAsync(OpenCifsServerSharedState.GetFileKey(fileSystem, existingFileId.Value), cancellationToken).ConfigureAwait(false);
                 return CreateOperationResult(existingState.IsDeletePending ? NtStatus.DeletePending : semanticStatus, new Smb2CreateResponse());
+            }
+
+            // [MS-FSA] 2.1.5.1.1, 2.1.5.1.2: creating, overwriting or superseding needs FILE_ADD_FILE (or
+            // FILE_ADD_SUBDIRECTORY), FILE_WRITE_DATA or DELETE, checked against the share's file security.
+            NtStatus dispositionAccessStatus = OpenCifsServerAccessCheck.CheckDispositionAccess(request.CreateDisposition, exists, isDirectoryRequest, treeMaximalAccess);
+
+            if (dispositionAccessStatus != NtStatus.Success)
+            {
+                WriteDiagnostic("CREATE '" + request.Name + "' refused with " + dispositionAccessStatus + ": disposition " + request.CreateDisposition + " needs access the tree connect's maximal access 0x" + treeMaximalAccess.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + " does not include.");
+                return CreateOperationResult(dispositionAccessStatus, new Smb2CreateResponse());
             }
 
             ulong fileId = _SharedState.AllocateFileId();
@@ -515,7 +542,8 @@ namespace OpenCIFS.Server
                 FileId = existingFileId ?? 0,
                 RelativePath = relativePath,
                 FullPath = fullPath,
-                DesiredAccess = request.DesiredAccess,
+                GrantedAccess = grantedAccess,
+                TreeMaximalAccess = treeMaximalAccess,
                 Mode = (uint)request.CreateOptions & OpenModeMask,
                 ShareAccess = request.ShareAccess,
                 CanRead = canRead,
@@ -564,6 +592,7 @@ namespace OpenCIFS.Server
                     CreateOptions = request.CreateOptions,
                     IsDirectory = isDirectoryRequest,
                     DesiredAccess = request.DesiredAccess,
+                    GrantedAccess = grantedAccess,
                     ShareAccess = request.ShareAccess,
                     FileAttributes = NormalizeCreateFileAttributes(request.FileAttributes, isDirectoryRequest, existing),
                     AllocationSize = 0
@@ -726,7 +755,7 @@ namespace OpenCIFS.Server
 
                 if (maximalAccessRequested)
                 {
-                    responseCreateContexts.Add(CreateMaximalAccessResponseContext(metadata.FileAttributes, information.IsDirectory));
+                    responseCreateContexts.Add(CreateMaximalAccessResponseContext(treeMaximalAccess, metadata.FileAttributes, information.IsDirectory));
                 }
 
                 if (diskIdRequested)
@@ -911,7 +940,7 @@ namespace OpenCIFS.Server
             return true;
         }
 
-        private static NtStatus ValidateCreateAgainstExistingFile(Smb2CreateRequest request, bool isDirectoryRequest, bool isShareRootOpenRequest, bool exists, OpenCifsFileInformation? existing, bool deleteOnClose)
+        private static NtStatus ValidateCreateAgainstExistingFile(Smb2CreateRequest request, uint explicitAccess, bool isDirectoryRequest, bool isShareRootOpenRequest, bool exists, OpenCifsFileInformation? existing, bool deleteOnClose)
         {
             bool overwrite = request.CreateDisposition == Smb2CreateDisposition.Supersede ||
                 request.CreateDisposition == Smb2CreateDisposition.Overwrite ||
@@ -983,8 +1012,9 @@ namespace OpenCIFS.Server
 
             if ((attributes & ProtocolFileAttributes.ReadOnly) != 0)
             {
-                // [MS-FSA] 2.1.5.1.2.1: no write or append access, and no overwrite, on a read-only file.
-                if (overwrite || CanWriteData(request.DesiredAccess))
+                // [MS-FSA] 2.1.5.1.2.1: no write or append access, and no overwrite, on a read-only file. MAXIMUM_ALLOWED
+                // is not refused: it loses those rights instead (OpenCifsServerAccessCheck.ComputeGrantedAccess).
+                if (overwrite || CanWriteData(explicitAccess))
                 {
                     return NtStatus.AccessDenied;
                 }
@@ -1229,13 +1259,14 @@ namespace OpenCIFS.Server
                     FileId = durableOpenRecord.FileId,
                     RelativePath = durableOpenRecord.ShareRelativePath,
                     FullPath = durableOpenRecord.FullPath,
-                    DesiredAccess = durableOpenRecord.DesiredAccess,
+                    GrantedAccess = durableOpenRecord.GrantedAccess & (treeRecord.MaximalAccess | OpenCifsShareAccessMask.AccessSystemSecurity),
+                    TreeMaximalAccess = treeRecord.MaximalAccess,
                     ShareAccess = durableOpenRecord.ShareAccess,
-                    CanRead = durableOpenRecord.CanRead,
-                    CanWrite = durableOpenRecord.CanWrite,
-                    CanReadData = durableOpenRecord.CanReadData,
-                    CanWriteData = durableOpenRecord.CanWriteData,
-                    CanDelete = durableOpenRecord.CanDelete,
+                    CanRead = durableOpenRecord.CanRead && CanRead(durableOpenRecord.GrantedAccess & treeRecord.MaximalAccess),
+                    CanWrite = durableOpenRecord.CanWrite && CanWrite(durableOpenRecord.GrantedAccess & treeRecord.MaximalAccess),
+                    CanReadData = durableOpenRecord.CanReadData && CanReadData(durableOpenRecord.GrantedAccess & treeRecord.MaximalAccess),
+                    CanWriteData = durableOpenRecord.CanWriteData && CanWriteData(durableOpenRecord.GrantedAccess & treeRecord.MaximalAccess),
+                    CanDelete = durableOpenRecord.CanDelete && CanDelete(durableOpenRecord.GrantedAccess & treeRecord.MaximalAccess),
                     IsDirectory = false,
                     GrantedOplockLevel = durableOpenRecord.GrantedOplockLevel,
                     PendingOplockBreakLevel = durableOpenRecord.GrantedOplockLevel,
@@ -1362,7 +1393,8 @@ namespace OpenCIFS.Server
                 SessionId = sessionRecord.State.SessionId,
                 TreeId = treeRecord.State.TreeId,
                 ShareName = treeRecord.ShareName,
-                DesiredAccess = request.DesiredAccess,
+                GrantedAccess = OpenCifsServerAccessCheck.ComputeGrantedAccess(request.DesiredAccess, treeRecord.MaximalAccess, isReadOnlyFile: false),
+                TreeMaximalAccess = treeRecord.MaximalAccess,
                 ShareAccess = request.ShareAccess,
                 CanRead = CanRead(request.DesiredAccess),
                 CanWrite = CanWrite(request.DesiredAccess),
@@ -1613,16 +1645,12 @@ namespace OpenCIFS.Server
             return true;
         }
 
-        private static Smb2CreateContext CreateMaximalAccessResponseContext(ProtocolFileAttributes attributes, bool isDirectory)
+        private static Smb2CreateContext CreateMaximalAccessResponseContext(uint treeMaximalAccess, ProtocolFileAttributes attributes, bool isDirectory)
         {
-            // [MS-SMB2] 2.2.14.2.5, 3.3.5.9.5: QueryStatus and MaximalAccess. Without security descriptors every right
-            // in FILE_ALL_ACCESS is granted, less the write rights [MS-FSA] 2.1.5.1.2.1 removes from a read-only file.
-            uint maximalAccess = FileAllAccess;
-
-            if (!isDirectory && (attributes & ProtocolFileAttributes.ReadOnly) != 0)
-            {
-                maximalAccess &= ~ReadOnlyClearedAccess;
-            }
+            // [MS-SMB2] 2.2.14.2.5, 3.3.5.9.5: QueryStatus and MaximalAccess. Without per-file security descriptors the
+            // user has the share's access (TreeConnect.MaximalAccess) on every object, less the write rights
+            // [MS-FSA] 2.1.5.1.2.1 removes from a read-only file.
+            uint maximalAccess = OpenCifsServerAccessCheck.GetObjectMaximalAccess(treeMaximalAccess, !isDirectory && (attributes & ProtocolFileAttributes.ReadOnly) != 0);
 
             byte[] data = new byte[8];
             BitConverter.TryWriteBytes(data.AsSpan(4, 4), maximalAccess);

@@ -67,6 +67,15 @@ namespace OpenCIFS.Server
         public uint DesiredAccess { get; set; }
 
         /// <summary>
+        /// The access the server grants the open (Open.GrantedAccess, [MS-SMB2] 3.3.5.9): <see cref="DesiredAccess" />
+        /// with generic rights mapped to specific rights and <c>MAXIMUM_ALLOWED</c> resolved against the tree connect's
+        /// maximal access (the share authorizer's grant). The server has already checked it against the share; a file
+        /// system that keeps per-file permissions checks it again (failing with <c>STATUS_ACCESS_DENIED</c>) and opens
+        /// the file with at least this access. Default: <c>0</c> when the request is built outside the server.
+        /// </summary>
+        public uint GrantedAccess { get; set; }
+
+        /// <summary>
         /// Share access ([MS-SMB2] 2.2.13). Informational: the server enforces share access itself.
         /// </summary>
         public uint ShareAccess { get; set; }

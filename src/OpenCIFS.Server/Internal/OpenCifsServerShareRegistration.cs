@@ -8,11 +8,12 @@ namespace OpenCIFS.Server
     /// </summary>
     internal sealed class OpenCifsServerShareRegistration
     {
-        public OpenCifsServerShareRegistration(string shareName, Func<IOpenCifsFileSystem> factory, OpenCifsServerShareInfo info)
+        public OpenCifsServerShareRegistration(string shareName, Func<IOpenCifsFileSystem> factory, OpenCifsServerShareInfo info, IOpenCifsShareAuthorizer? authorizer = null)
         {
             ShareName = shareName;
             Factory = factory;
             Info = info;
+            Authorizer = authorizer;
         }
 
         public string ShareName { get; }
@@ -20,5 +21,7 @@ namespace OpenCIFS.Server
         public Func<IOpenCifsFileSystem> Factory { get; }
 
         public OpenCifsServerShareInfo Info { get; }
+
+        public IOpenCifsShareAuthorizer? Authorizer { get; }
     }
 }

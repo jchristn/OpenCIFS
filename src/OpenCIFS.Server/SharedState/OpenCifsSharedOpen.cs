@@ -30,7 +30,7 @@ namespace OpenCIFS.Server
         /// </summary>
         /// <param name="openId">Identifier of the open, unique across every instance sharing the store. 1 to 256 characters.</param>
         /// <param name="instanceId">Identifier of the server instance that owns the open. 1 to 256 characters.</param>
-        /// <param name="desiredAccess">Access mask the open was granted (the CREATE DesiredAccess).</param>
+        /// <param name="desiredAccess">Access mask the open was granted (Open.GrantedAccess: the CREATE DesiredAccess with generic rights mapped and MAXIMUM_ALLOWED resolved).</param>
         /// <param name="shareAccess">Share access the open allows others (FILE_SHARE_READ 0x1, FILE_SHARE_WRITE 0x2, FILE_SHARE_DELETE 0x4).</param>
         /// <param name="isDirectory">Whether the open is of a directory.</param>
         /// <param name="oplockLevel">Oplock level held; <see cref="Smb2OplockLevel.Lease" /> when the open holds a lease.</param>
@@ -80,7 +80,7 @@ namespace OpenCIFS.Server
         public string InstanceId { get; }
 
         /// <summary>
-        /// Access mask the open was granted.
+        /// Access mask the open was granted (Open.GrantedAccess, [MS-FSA] 2.1.5.1.2.2 compares it for sharing).
         /// </summary>
         public uint DesiredAccess { get; }
 
