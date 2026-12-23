@@ -118,6 +118,18 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// Enable Kerberos session setup beside NTLM with a host acceptor that supplies service keys and maps client
+        /// principals (see <see cref="OpenCifsServerOptions.KerberosAcceptor" />).
+        /// </summary>
+        /// <param name="kerberosAcceptor">Kerberos acceptor, or <c>null</c> to stop offering Kerberos.</param>
+        /// <returns>The current builder.</returns>
+        public OpenCifsServerBuilder WithKerberos(IOpenCifsKerberosAcceptor? kerberosAcceptor)
+        {
+            Options.KerberosAcceptor = kerberosAcceptor;
+            return this;
+        }
+
+        /// <summary>
         /// Use <paramref name="shareAuthorizer" /> for every disk share that does not name its own
         /// (<see cref="OpenCifsServerOptions.ShareAuthorizer" />).
         /// </summary>

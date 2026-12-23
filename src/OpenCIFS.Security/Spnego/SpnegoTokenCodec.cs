@@ -45,6 +45,64 @@ namespace OpenCIFS.Security
         }
 
         /// <summary>
+        /// Encode the <c>NegTokenInit2</c> hint a server sends in its SMB2 NEGOTIATE response ([MS-SPNG] 2.2.1, 3.2.5.2):
+        /// the GSS-API wrapper, the mechanism list in server preference order, and <c>negHints</c> with the hintName
+        /// <c>not_defined_in_RFC4178@please_ignore</c> that Windows and Samba send.
+        /// </summary>
+        /// <param name="mechanismTypes">Mechanism OIDs in server preference order. At least one.</param>
+        /// <returns>DER-encoded token bytes.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="mechanismTypes" /> is null.</exception>
+        /// <exception cref="ArgumentException"><paramref name="mechanismTypes" /> is empty.</exception>
+        public static byte[] EncodeNegTokenInit2(IReadOnlyList<string> mechanismTypes)
+        {
+            if (mechanismTypes == null)
+            {
+                throw new ArgumentNullException(nameof(mechanismTypes), "MechanismTypes cannot be null.");
+            }
+
+            if (mechanismTypes.Count == 0)
+            {
+                throw new ArgumentException("MechanismTypes cannot be empty.", nameof(mechanismTypes));
+            }
+
+            AsnWriter sequenceWriter = new AsnWriter(AsnEncodingRules.DER);
+            sequenceWriter.PushSequence();
+            AsnWriter mechanismTypesWriter = new AsnWriter(AsnEncodingRules.DER);
+            mechanismTypesWriter.PushSequence();
+
+            for (int index = 0; index < mechanismTypes.Count; index++)
+            {
+                mechanismTypesWriter.WriteObjectIdentifier(mechanismTypes[index]);
+            }
+
+            mechanismTypesWriter.PopSequence();
+            WriteExplicit(sequenceWriter, ContextZeroTag, mechanismTypesWriter.Encode());
+
+            // NegHints ::= SEQUENCE { hintName [0] GeneralString OPTIONAL, ... }; GeneralString is written by hand
+            // because System.Formats.Asn1 has no GeneralString writer.
+            byte[] hintName = System.Text.Encoding.ASCII.GetBytes("not_defined_in_RFC4178@please_ignore");
+            byte[] generalString = new byte[2 + hintName.Length];
+            generalString[0] = 0x1B;
+            generalString[1] = (byte)hintName.Length;
+            hintName.CopyTo(generalString, 2);
+            AsnWriter hintsWriter = new AsnWriter(AsnEncodingRules.DER);
+            hintsWriter.PushSequence();
+            WriteExplicit(hintsWriter, ContextZeroTag, generalString);
+            hintsWriter.PopSequence();
+            WriteExplicit(sequenceWriter, ContextThreeTag, hintsWriter.Encode());
+            sequenceWriter.PopSequence();
+
+            AsnWriter choiceWriter = new AsnWriter(AsnEncodingRules.DER);
+            WriteExplicit(choiceWriter, ContextZeroTag, sequenceWriter.Encode());
+            AsnWriter writer = new AsnWriter(AsnEncodingRules.DER);
+            writer.PushSequence(ApplicationZeroTag);
+            writer.WriteObjectIdentifier(SpnegoMechanismOid.Spnego);
+            writer.WriteEncodedValue(choiceWriter.Encode());
+            writer.PopSequence(ApplicationZeroTag);
+            return writer.Encode();
+        }
+
+        /// <summary>
         /// Decode a SPNEGO <c>NegTokenInit</c> message.
         /// </summary>
         /// <param name="buffer">DER-encoded token bytes.</param>
