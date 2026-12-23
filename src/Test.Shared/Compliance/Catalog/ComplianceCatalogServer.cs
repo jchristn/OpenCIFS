@@ -20,6 +20,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             entries.AddRange(ComplianceCatalogServerSecurity.Entries());
             entries.AddRange(ComplianceCatalogServerIoctl.Entries());
             entries.AddRange(ComplianceCatalogServerInfo.Entries());
+            entries.AddRange(ComplianceCatalogServerDescriptorsAndCopy.Entries());
             return entries;
         }
     }

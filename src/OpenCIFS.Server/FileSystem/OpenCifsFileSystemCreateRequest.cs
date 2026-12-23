@@ -107,6 +107,16 @@ namespace OpenCIFS.Server
             }
         }
 
+        /// <summary>
+        /// The security descriptor of the client's SMB2_CREATE_SD_BUFFER create context ([MS-SMB2] 3.3.5.9.2), in
+        /// self-relative format and validated by the server, or <c>null</c> when there was none. Set only when the file
+        /// system implements <see cref="IOpenCifsFileSystemSecurity" /> and the file did not exist when the server
+        /// looked it up. A file system stores it on a file or directory it creates and ignores it when it opens an
+        /// existing one; it may complete parts the descriptor leaves out (for example the owner) from its own defaults.
+        /// When it is <c>null</c>, the file system assigns a new file its own initial descriptor ([MS-FSA] 2.1.5.1.1).
+        /// </summary>
+        public byte[]? SecurityDescriptor { get; set; }
+
         private string _Path = string.Empty;
         private long _AllocationSize;
     }

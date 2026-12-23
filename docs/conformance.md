@@ -76,7 +76,7 @@ for each dialect on `ubuntu-latest`, uploading the logs as an artifact.
 Suites run: `smb2.connect`, `smb2.create`, `smb2.read`, `smb2.rw`, `smb2.getinfo`, `smb2.setinfo`, `smb2.dir`,
 `smb2.rename`, `smb2.delete-on-close-perms`, `smb2.lock`, `smb2.oplock`, `smb2.lease`, `smb2.durable-open`,
 `smb2.durable-v2-open`, `smb2.compound`, `smb2.credits`, `smb2.ioctl`, `smb2.notify`, `smb2.session`,
-`smb2.sharemode`, `smb2.maxfid`. `smb2.streams` is left out: the in-memory share does not report `FILE_NAMED_STREAMS`,
+`smb2.sharemode`, `smb2.maxfid`, `smb2.acls`, `smb2.maximum_allowed`. `smb2.streams` is left out: the in-memory share does not report `FILE_NAMED_STREAMS`,
 so every subtest would fail at its first named-stream create.
 
 Each smbtorture invocation runs under `timeout -s KILL` in its container. When a suite times out or smbtorture crashes
@@ -96,7 +96,7 @@ Every entry is in exactly one of four categories:
 
 | Category | Meaning | The reason gives |
 |---|---|---|
-| `NOT-ADVERTISED` | An optional feature the server does not provide and does not advertise (named streams, security descriptors, short names, quotas, object IDs, server-side copy, resiliency, multichannel) | The spec text that makes the feature optional, and what the server advertises instead |
+| `NOT-ADVERTISED` | An optional feature the server does not provide and does not advertise (named streams, per-file access checks and security descriptor inheritance, extended attributes, short names, quotas, object IDs, resiliency, multichannel) | The spec text that makes the feature optional, and what the server advertises instead |
 | `WINDOWS-SPECIFIC` | The test encodes Windows (or smbd) behavior that differs from the spec text the server follows | Both sides: the section the server follows and where Windows or smbd differ (often a Windows behavior note) |
 | `SMBTORTURE-LIMITATION` | The client cannot exercise the server correctly: it hangs, crashes, or asserts a value the spec does not require | The evidence (source line, packet capture, or a Samba smbd control run) |
 | `ENVIRONMENT` | The test needs something the harness does not provide | What is missing |
@@ -113,23 +113,28 @@ Run on Docker Desktop (Linux kernel 7.0.14-linuxkit, arm64) against `feat/cifs-c
 
 | Dialect | Results | Passed | Failed | Of those, hangs | Of those, client crashes | Skipped | Entries in expected-failures |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 2.0.2 (`SMB2_02`) | 339 | 144 | 83 | 10 | 3 | 112 | 86 |
-| 2.1 (`SMB2_10`) | 379 | 176 | 86 | 10 | 3 | 117 | 87 |
-| 3.0 (`SMB3_00`) | 394 | 197 | 96 | 10 | 0 | 101 | 96 |
-| 3.0.2 (`SMB3_02`) | 394 | 197 | 95 | 10 | 0 | 102 | 95 |
-| 3.1.1 (`SMB3_11`) | 394 | 212 | 120 | 0 | 0 | 62 | 120 |
+| 2.0.2 (`SMB2_02`) | 354 | 174 | 68 | 11 | 4 | 112 | 69 |
+| 2.1 (`SMB2_10`) | 394 | 208 | 69 | 10 | 3 | 117 | 70 |
+| 3.0 (`SMB3_00`) | 409 | 229 | 79 | 10 | 0 | 101 | 79 |
+| 3.0.2 (`SMB3_02`) | 409 | 229 | 78 | 10 | 0 | 102 | 78 |
+| 3.1.1 (`SMB3_11`) | 409 | 244 | 103 | 0 | 0 | 62 | 103 |
+
+These are from `feat/cifs-secdesc` (security descriptors and server-side copy): `-Dialect all` for the list above, with
+`smb2.acls` and `smb2.maximum_allowed` (15 results per dialect, all expected failures: per-file access checks) run on
+their own and added in. `smb2.ioctl` was run again at every dialect after the FILE_EXECUTE change to the copy access
+check and matched the files. At 2.0.2 that run also had `smb2.notify.rmdir3` hang (see Intermittent results) and one
+smbtorture client crash in `smb2.create.bench-path-contention-shared`, which did not recur when `smb2.create` was run
+again.
 
 Entries per category (failure entries, then `exclude` entries, which are all NOT-ADVERTISED):
 
 | Dialect | NOT-ADVERTISED | WINDOWS-SPECIFIC | SMBTORTURE-LIMITATION | ENVIRONMENT | Excluded |
 |---|---:|---:|---:|---:|---:|
-| 2.0.2 | 54 | 14 | 14 | 1 | 3 |
-| 2.1 | 55 | 17 | 12 | 2 | 1 |
-| 3.0 | 58 | 24 | 10 | 4 | 0 |
-| 3.0.2 | 58 | 23 | 10 | 4 | 0 |
-| 3.1.1 | 91 | 25 | 0 | 4 | 0 |
-
-Results of that run outside the files: `smb2.durable-open.lease` (failure) at 3.0.2, since fixed. See Intermittent results.
+| 2.0.2 | 34 | 15 | 15 | 2 | 3 |
+| 2.1 | 35 | 18 | 13 | 3 | 1 |
+| 3.0 | 38 | 25 | 11 | 5 | 0 |
+| 3.0.2 | 38 | 24 | 11 | 5 | 0 |
+| 3.1.1 | 71 | 26 | 1 | 5 | 0 |
 
 2.0.2 runs fewer results because `smb2.lease` and `smb2.durable-v2-open` are excluded there, and 2.1 because `smb2.durable-v2-open` is. Skipped results are subtests smbtorture itself skips (a capability the server does not advertise, or a dialect the test needs). 3.1.1 lists more NOT-ADVERTISED entries because most `smb2.session.bind_negative_*` tests (multichannel) need 3.1.1 and are skipped below it, and the notify hangs (SMBTORTURE-LIMITATION) only happen below 3.1.1.
 

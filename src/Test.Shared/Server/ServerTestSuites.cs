@@ -5016,7 +5016,7 @@
                                 FileFsAttributeInformation fileSystemAttributeInformation = FileFsAttributeInformation.ReadFrom(fileSystemAttributeResult.Response.OutputBuffer);
                                 TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.CasePreservedNames) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to preserve filename casing.");
                                 TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.UnicodeOnDisk) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise Unicode support.");
-                                TestAssertions.Equal(ServerTestBackend.Current == ServerTestBackendKind.LocalDisk, (fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.PersistentAcls) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise persistent ACL support exactly when the file system declares it.");
+                                TestAssertions.Equal(ServerTestBackend.Current == ServerTestBackendKind.InMemory, (fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.PersistentAcls) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise persistent ACL support exactly when the file system implements IOpenCifsFileSystemSecurity ([MS-FSCC] 2.5.1).");
                                 TestAssertions.True(fileSystemAttributeInformation.MaximumComponentNameLength > 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION maximum component lengths to be positive.");
                                 TestAssertions.True(fileSystemAttributeInformation.FileSystemName.Length != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION filesystem names to be non-empty.");
 
@@ -8452,7 +8452,7 @@
                                         Flags = Smb2IoctlFlags.IsFsctl,
                                         InputBuffer = Array.Empty<byte>()
                                     });
-                                TestAssertions.Equal(NtStatus.NotSupported, passthroughResult.Status, "Expected non-overridden FSCTLs to fall through to the bounded unsupported path.");
+                                TestAssertions.Equal(NtStatus.InvalidDeviceRequest, passthroughResult.Status, "Expected a non-overridden file system FSCTL to reach the object store, which does not implement it ([MS-SMB2] 3.3.5.15, [MS-FSA] 2.1.5.10.1).");
                                 TestAssertions.Equal(2, ioctlCallbackCount, "Expected the IOCTL callback to run for both overridden and passthrough requests.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = host.HandleClose(

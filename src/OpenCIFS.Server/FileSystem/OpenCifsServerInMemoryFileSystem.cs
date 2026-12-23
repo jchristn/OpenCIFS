@@ -1,6 +1,7 @@
 namespace OpenCIFS.Server
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.Globalization;
     using System.Threading;
@@ -18,8 +19,13 @@ namespace OpenCIFS.Server
     /// <see cref="OpenCifsFileTimestampUpdates" /> requests exactly. Capacity is bounded by
     /// <see cref="CapacityBytes" />; a write or size change that would exceed it fails with STATUS_DISK_FULL.
     /// Thread safety: safe for concurrent use; every operation runs under one instance-wide lock.
+    /// Security: the instance implements <see cref="IOpenCifsFileSystemSecurity" />, so the share reports
+    /// FILE_PERSISTENT_ACLS and stores a security descriptor for every file and directory. A new file or directory
+    /// gets the client's SMB2_CREATE_SD_BUFFER descriptor, with the owner, group and DACL it leaves out taken from
+    /// <see cref="DefaultSecurityDescriptor" />, or that default when the client sent none. Descriptors are stored, not
+    /// enforced: access is decided by the server's share-level authorization.
     /// </remarks>
-    public sealed class OpenCifsServerInMemoryFileSystem : IOpenCifsFileSystem
+    public sealed class OpenCifsServerInMemoryFileSystem : IOpenCifsFileSystem, IOpenCifsFileSystemSecurity, IOpenCifsFileSystemServerSideCopy
     {
         /// <summary>
         /// Initialize an empty in-memory file system.
@@ -41,7 +47,6 @@ namespace OpenCIFS.Server
                 PreservesCase = true,
                 SupportsUnicodeNames = true,
                 SupportsNamedStreams = false,
-                SupportsPersistentAcls = false,
                 SupportsOpenByFileId = false,
                 SupportsLocking = true,
                 SupportsNotifications = true,
@@ -63,6 +68,61 @@ namespace OpenCIFS.Server
                 LastWriteTimeUtc = now,
                 ChangeTimeUtc = now
             };
+            _DefaultSecurityDescriptor = CreateBuiltInDefaultDescriptor();
+            _Root.SecurityDescriptor = _DefaultSecurityDescriptor;
+        }
+
+        /// <summary>
+        /// The security descriptor (self-relative, [MS-DTYP] 2.4.6) given to the share root, to a new file or directory
+        /// created without SMB2_CREATE_SD_BUFFER, and used to complete a client descriptor that has no owner, group or
+        /// DACL. Default: owner BUILTIN\Administrators (S-1-5-32-544), group BUILTIN\Users (S-1-5-32-545), and a DACL
+        /// granting Everyone (S-1-1-0) FILE_ALL_ACCESS with object and container inheritance, which states the access
+        /// the server grants (share-level authorization only). Setting it does not change existing files, except the
+        /// share root while its descriptor is still the previous default. Get and set return and take copies.
+        /// </summary>
+        /// <exception cref="ArgumentNullException">Thrown when set to null.</exception>
+        /// <exception cref="ArgumentException">Thrown when the value is not a valid self-relative descriptor with an owner.</exception>
+        public byte[] DefaultSecurityDescriptor
+        {
+            get
+            {
+                lock (_Sync)
+                {
+                    return (byte[])_DefaultSecurityDescriptor.Clone();
+                }
+            }
+            set
+            {
+                ArgumentNullException.ThrowIfNull(value);
+                SelfRelativeSecurityDescriptor parsed;
+
+                try
+                {
+                    parsed = SelfRelativeSecurityDescriptor.Parse(value);
+                }
+                catch (ProtocolEncodingException exception)
+                {
+                    throw new ArgumentException("DefaultSecurityDescriptor is not a valid self-relative security descriptor: " + exception.Message, nameof(DefaultSecurityDescriptor), exception);
+                }
+
+                if (parsed.Owner == null)
+                {
+                    throw new ArgumentException("DefaultSecurityDescriptor must have an owner ([MS-FSA] 2.1.5.17 fails later sets with STATUS_INVALID_OWNER otherwise).", nameof(DefaultSecurityDescriptor));
+                }
+
+                lock (_Sync)
+                {
+                    if (ReferenceEquals(_Root.SecurityDescriptor, _DefaultSecurityDescriptor))
+                    {
+                        _Root.SecurityDescriptor = parsed.ToByteArray();
+                        _DefaultSecurityDescriptor = _Root.SecurityDescriptor;
+                    }
+                    else
+                    {
+                        _DefaultSecurityDescriptor = parsed.ToByteArray();
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -209,6 +269,50 @@ namespace OpenCIFS.Server
 
                 data.Span.CopyTo(node.Data.AsSpan((int)offset, data.Length));
                 ApplyTimestampUpdates(node, timestampUpdates, DateTime.UtcNow);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        /// <inheritdoc />
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="context" /> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when an offset is negative or the length is not positive.</exception>
+        /// <exception cref="OpenCifsFileSystemException">Thrown when the source range passes the end of the source file
+        /// (STATUS_INVALID_VIEW_SIZE) or the destination would exceed the maximum file length (STATUS_DISK_FULL).</exception>
+        public Task CopyRangeAsync(OpenCifsServerCallerContext context, IOpenCifsFileHandle source, long sourceOffset, IOpenCifsFileHandle destination, long destinationOffset, int length, OpenCifsFileTimestampUpdates sourceTimestampUpdates, OpenCifsFileTimestampUpdates destinationTimestampUpdates, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            ValidateOffset(sourceOffset);
+            ValidateOffset(destinationOffset);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(length);
+            cancellationToken.ThrowIfCancellationRequested();
+            OpenCifsServerInMemoryNode sourceNode = GetFileNode(source);
+            OpenCifsServerInMemoryNode destinationNode = GetFileNode(destination);
+
+            lock (_Sync)
+            {
+                if (sourceOffset + length > sourceNode.Length)
+                {
+                    throw new OpenCifsFileSystemException(NtStatus.InvalidViewSize, "The source range passes the end of the source file.");
+                }
+
+                long end = checked(destinationOffset + length);
+
+                if (end > MaximumFileLength)
+                {
+                    throw new OpenCifsFileSystemException(NtStatus.DiskFull, "The copy would exceed the maximum in-memory file length.");
+                }
+
+                if (end > destinationNode.Length)
+                {
+                    ResizeLocked(destinationNode, end);
+                }
+
+                // Array.Copy copies overlapping ranges of one array as if through a temporary buffer.
+                Array.Copy(sourceNode.Data, sourceOffset, destinationNode.Data, destinationOffset, length);
+                DateTime now = DateTime.UtcNow;
+                ApplyTimestampUpdates(sourceNode, sourceTimestampUpdates, now);
+                ApplyTimestampUpdates(destinationNode, destinationTimestampUpdates, now);
             }
 
             return Task.CompletedTask;
@@ -454,6 +558,35 @@ namespace OpenCIFS.Server
             }
         }
 
+        /// <inheritdoc />
+        public Task<byte[]?> GetSecurityDescriptorAsync(OpenCifsServerCallerContext context, IOpenCifsFileHandle handle, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            cancellationToken.ThrowIfCancellationRequested();
+            OpenCifsServerInMemoryNode node = GetHandle(handle).Node;
+
+            lock (_Sync)
+            {
+                return Task.FromResult(node.SecurityDescriptor == null ? null : (byte[]?)node.SecurityDescriptor.Clone());
+            }
+        }
+
+        /// <inheritdoc />
+        public Task SetSecurityDescriptorAsync(OpenCifsServerCallerContext context, IOpenCifsFileHandle handle, byte[] securityDescriptor, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            ArgumentNullException.ThrowIfNull(securityDescriptor);
+            cancellationToken.ThrowIfCancellationRequested();
+            OpenCifsServerInMemoryNode node = GetHandle(handle).Node;
+
+            lock (_Sync)
+            {
+                node.SecurityDescriptor = (byte[])securityDescriptor.Clone();
+            }
+
+            return Task.CompletedTask;
+        }
+
         private const long MinimumCapacityBytes = 1024L * 1024L;
         private const long MaximumFileLength = int.MaxValue;
         private const ProtocolFileAttributes SettableAttributes =
@@ -473,6 +606,7 @@ namespace OpenCIFS.Server
         private readonly uint _VolumeSerialNumber;
         private ulong _NextFileId = 1;
         private long _UsedBytes;
+        private byte[] _DefaultSecurityDescriptor;
 
         private OpenCifsFileSystemCreateResult CreateLocked(OpenCifsFileSystemCreateRequest request)
         {
@@ -509,7 +643,7 @@ namespace OpenCIFS.Server
                             return OpenCifsFileSystemCreateResult.Failure(NtStatus.ObjectNameCollision);
                         }
 
-                        existing = AddChildLocked(parent!, leafName, isDirectory: true, (request.FileAttributes & SettableAttributes) | ProtocolFileAttributes.Directory, now);
+                        existing = AddChildLocked(parent!, leafName, isDirectory: true, (request.FileAttributes & SettableAttributes) | ProtocolFileAttributes.Directory, now, request.SecurityDescriptor);
                         createAction = Smb2CreateAction.Created;
                         break;
                     case Smb2CreateDisposition.Open:
@@ -523,7 +657,7 @@ namespace OpenCIFS.Server
                     case Smb2CreateDisposition.OpenIf:
                         if (existing == null)
                         {
-                            existing = AddChildLocked(parent!, leafName, isDirectory: true, (request.FileAttributes & SettableAttributes) | ProtocolFileAttributes.Directory, now);
+                            existing = AddChildLocked(parent!, leafName, isDirectory: true, (request.FileAttributes & SettableAttributes) | ProtocolFileAttributes.Directory, now, request.SecurityDescriptor);
                             createAction = Smb2CreateAction.Created;
                         }
                         else
@@ -598,7 +732,7 @@ namespace OpenCIFS.Server
                     return OpenCifsFileSystemCreateResult.Failure(NtStatus.DiskFull);
                 }
 
-                existing = AddChildLocked(parent!, leafName, isDirectory: false, request.FileAttributes & SettableAttributes, now);
+                existing = AddChildLocked(parent!, leafName, isDirectory: false, request.FileAttributes & SettableAttributes, now, request.SecurityDescriptor);
                 SetAllocationLocked(existing, request.AllocationSize);
             }
             else if (truncate)
@@ -613,7 +747,7 @@ namespace OpenCIFS.Server
             return OpenCifsFileSystemCreateResult.Success(new OpenCifsServerInMemoryFileHandle(existing), createAction, BuildInformation(existing));
         }
 
-        private OpenCifsServerInMemoryNode AddChildLocked(OpenCifsServerInMemoryNode parent, string name, bool isDirectory, ProtocolFileAttributes attributes, DateTime now)
+        private OpenCifsServerInMemoryNode AddChildLocked(OpenCifsServerInMemoryNode parent, string name, bool isDirectory, ProtocolFileAttributes attributes, DateTime now, byte[]? securityDescriptor)
         {
             OpenCifsServerInMemoryNode node = new OpenCifsServerInMemoryNode
             {
@@ -626,10 +760,80 @@ namespace OpenCIFS.Server
                 CreationTimeUtc = now,
                 LastAccessTimeUtc = now,
                 LastWriteTimeUtc = now,
-                ChangeTimeUtc = now
+                ChangeTimeUtc = now,
+                SecurityDescriptor = BuildInitialDescriptorLocked(securityDescriptor)
             };
             parent.Children![name] = node;
             return node;
+        }
+
+        private byte[] BuildInitialDescriptorLocked(byte[]? requested)
+        {
+            if (requested == null)
+            {
+                return _DefaultSecurityDescriptor;
+            }
+
+            SelfRelativeSecurityDescriptor descriptor = SelfRelativeSecurityDescriptor.Parse(requested);
+            SelfRelativeSecurityDescriptor defaults = SelfRelativeSecurityDescriptor.Parse(_DefaultSecurityDescriptor);
+
+            if (descriptor.Owner == null)
+            {
+                descriptor.Owner = defaults.Owner;
+                descriptor.Control |= SecurityDescriptorControl.OwnerDefaulted;
+            }
+
+            if (descriptor.Group == null)
+            {
+                descriptor.Group = defaults.Group;
+                descriptor.Control |= SecurityDescriptorControl.GroupDefaulted;
+            }
+
+            if ((descriptor.Control & SecurityDescriptorControl.DaclPresent) == 0 && (defaults.Control & SecurityDescriptorControl.DaclPresent) != 0)
+            {
+                descriptor.Dacl = defaults.Dacl;
+                descriptor.Control |= SecurityDescriptorControl.DaclPresent | SecurityDescriptorControl.DaclDefaulted;
+            }
+
+            return descriptor.ToByteArray();
+        }
+
+        private static byte[] CreateBuiltInDefaultDescriptor()
+        {
+            // O:BA G:BU D:(A;OICI;FA;;;WD) in [MS-DTYP] 2.5.1 SDDL terms.
+            byte[] administrators = CreateBuiltInSid(544);
+            byte[] users = CreateBuiltInSid(545);
+            byte[] everyone = new byte[] { 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
+            int aceSize = 8 + everyone.Length;
+            byte[] dacl = new byte[8 + aceSize];
+            dacl[0] = 2;
+            BinaryPrimitives.WriteUInt16LittleEndian(dacl.AsSpan(2, 2), (ushort)dacl.Length);
+            BinaryPrimitives.WriteUInt16LittleEndian(dacl.AsSpan(4, 2), 1);
+            dacl[8] = 0x00; // ACCESS_ALLOWED_ACE_TYPE
+            dacl[9] = 0x03; // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+            BinaryPrimitives.WriteUInt16LittleEndian(dacl.AsSpan(10, 2), (ushort)aceSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(dacl.AsSpan(12, 4), 0x001F01FFU); // FILE_ALL_ACCESS
+            everyone.CopyTo(dacl, 16);
+            SelfRelativeSecurityDescriptor descriptor = new SelfRelativeSecurityDescriptor
+            {
+                Control = SecurityDescriptorControl.SelfRelative | SecurityDescriptorControl.DaclPresent,
+                Owner = administrators,
+                Group = users,
+                Dacl = dacl
+            };
+            return descriptor.ToByteArray();
+        }
+
+        private static byte[] CreateBuiltInSid(uint relativeIdentifier)
+        {
+            // S-1-5-32-<rid>: Revision 1, two subauthorities, SECURITY_NT_AUTHORITY, SECURITY_BUILTIN_DOMAIN_RID.
+            byte[] sid = new byte[16];
+            sid[0] = 1;
+            sid[1] = 2;
+            sid[7] = 5;
+            BinaryPrimitives.WriteUInt32LittleEndian(sid.AsSpan(8, 4), 32);
+            BinaryPrimitives.WriteUInt32LittleEndian(sid.AsSpan(12, 4), relativeIdentifier);
+            return sid;
         }
 
         private void RemoveLocked(OpenCifsServerInMemoryNode node)

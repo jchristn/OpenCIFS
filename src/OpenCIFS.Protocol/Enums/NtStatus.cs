@@ -76,6 +76,27 @@ namespace OpenCIFS.Protocol
         InvalidParameter = 0xC000000D,
 
         /// <summary>
+        /// The security descriptor structure is not valid. <c>STATUS_INVALID_SECURITY_DESCR</c> ([MS-ERREF] 2.3.1).
+        /// </summary>
+        InvalidSecurityDescr = 0xC0000079,
+
+        /// <summary>
+        /// The specified view size is not valid. <c>STATUS_INVALID_VIEW_SIZE</c> ([MS-ERREF] 2.3.1); a server-side copy
+        /// chunk whose source range passes the end of the source file.
+        /// </summary>
+        InvalidViewSize = 0xC000001F,
+
+        /// <summary>
+        /// The SID cannot be assigned as the owner of the object. <c>STATUS_INVALID_OWNER</c> ([MS-FSA] 2.1.5.17).
+        /// </summary>
+        InvalidOwner = 0xC000005A,
+
+        /// <summary>
+        /// The extended attribute list is not valid. <c>STATUS_EA_LIST_INCONSISTENT</c> ([MS-SMB2] 3.3.5.21.1).
+        /// </summary>
+        EaListInconsistent = 0x80000014,
+
+        /// <summary>
         /// Sharing violation.
         /// </summary>
         SharingViolation = 0xC0000043,

@@ -152,10 +152,10 @@ namespace OpenCIFS.Server
 
         /// <summary>
         /// [MS-SMB2] 3.3.5.21.3 steps 1 to 6: the SACL and SCOPE need ACCESS_SYSTEM_SECURITY, the DACL and
-        /// ATTRIBUTE need WRITE_DAC, the owner, group and label need WRITE_OWNER, and BACKUP needs all three. Unknown
-        /// bits are ignored.
+        /// ATTRIBUTE need WRITE_DAC, the owner, group and label need WRITE_OWNER when the object store supports
+        /// security (step 3), and BACKUP needs all three. Unknown bits are ignored.
         /// </summary>
-        internal static bool CanSetSecurity(uint grantedAccess, uint additionalInformation)
+        internal static bool CanSetSecurity(uint grantedAccess, uint additionalInformation, bool storeSupportsSecurity)
         {
             if ((additionalInformation & (SaclSecurityInformation | ScopeSecurityInformation)) != 0 && (grantedAccess & OpenCifsShareAccessMask.AccessSystemSecurity) == 0)
             {
@@ -167,7 +167,7 @@ namespace OpenCIFS.Server
                 return false;
             }
 
-            if ((additionalInformation & (OwnerSecurityInformation | GroupSecurityInformation | LabelSecurityInformation)) != 0 && (grantedAccess & OpenCifsShareAccessMask.WriteOwner) == 0)
+            if (storeSupportsSecurity && (additionalInformation & (OwnerSecurityInformation | GroupSecurityInformation | LabelSecurityInformation)) != 0 && (grantedAccess & OpenCifsShareAccessMask.WriteOwner) == 0)
             {
                 return false;
             }
@@ -182,11 +182,12 @@ namespace OpenCIFS.Server
             {
                 case Smb2InfoType.File:
                 case Smb2InfoType.FileSystem:
-                    return NtStatus.Success;
                 case Smb2InfoType.Security:
+                    return NtStatus.Success;
                 case Smb2InfoType.Quota:
-                    // [MS-SMB2] 3.3.5.20.3, 3.3.5.20.4, 3.3.5.21.3, 3.3.5.21.4: the storage seam keeps no security
-                    // descriptors or quotas.
+                    // [MS-SMB2] 3.3.5.20.4, 3.3.5.21.4: "If the object store does not support quotas, the server MUST
+                    // fail the request with STATUS_NOT_SUPPORTED." The storage seam keeps no quotas. SMB2_0_INFO_SECURITY
+                    // is handled before this check (OpenCifsServerHost.Security.cs).
                     return NtStatus.NotSupported;
                 default:
                     // [MS-SMB2] 3.3.5.20, 3.3.5.21: an InfoType that is not valid.
@@ -220,9 +221,33 @@ namespace OpenCIFS.Server
                 case 0x23: // FileAttributeTagInformation
                 case 0x30: // FileNormalizedNameInformation
                 case 0x3B: // FileIdInformation
-                case 0x44: // FileStatInformation
-                case 0x46: // FileStatLxInformation
-                case 0x47: // FileCaseSensitiveInformation
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.20.1: the classes [MS-FSCC] 2.4 documents with Query in the Uses column that 2.2.37 does not
+        /// list for QUERY_INFO (the directory enumeration classes, which QUERY_DIRECTORY uses, and
+        /// FileQuotaInformation). They SHOULD be failed with STATUS_NOT_SUPPORTED.
+        /// </summary>
+        internal static bool IsDocumentedUnlistedQueryFileInformationClass(byte informationClass)
+        {
+            switch (informationClass)
+            {
+                case 0x01: // FileDirectoryInformation
+                case 0x02: // FileFullDirectoryInformation
+                case 0x03: // FileBothDirectoryInformation
+                case 0x0C: // FileNamesInformation
+                case 0x20: // FileQuotaInformation
+                case 0x25: // FileIdBothDirectoryInformation
+                case 0x26: // FileIdFullDirectoryInformation
+                case 0x3C: // FileIdExtdDirectoryInformation
+                case 0x4E: // FileId64ExtdDirectoryInformation
+                case 0x4F: // FileId64ExtdBothDirectoryInformation
+                case 0x50: // FileIdAllExtdDirectoryInformation
+                case 0x51: // FileIdAllExtdBothDirectoryInformation
                     return true;
                 default:
                     return false;

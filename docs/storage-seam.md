@@ -69,8 +69,49 @@ failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server
   ([MS-SMB2] 3.3.5.2.1.1). An encrypted request is not signed.
 - **Capabilities** (`OpenCifsFileSystemCapabilities`) are read on every request and must not change while the file
   system is registered: `IsCaseSensitive`, `PreservesCase`, `SupportsUnicodeNames`, `SupportsNamedStreams`,
-  `SupportsPersistentAcls`, `SupportsOpenByFileId`, `SupportsLocking`, `SupportsNotifications`. They drive
-  FileFsAttributeInformation and the server's name comparison.
+  `SupportsOpenByFileId`, `SupportsLocking`, `SupportsNotifications`. They drive FileFsAttributeInformation and the
+  server's name comparison. FILE_PERSISTENT_ACLS is not a capability: the server sets it exactly when the file system
+  implements `IOpenCifsFileSystemSecurity` ([MS-FSCC] 2.5.1), so it cannot claim ACLs it does not keep.
+- **Security descriptors (optional).** A file system that implements `IOpenCifsFileSystemSecurity` has an object
+  store that "implements security" ([MS-FSA] 2.1.5.14, 2.1.5.17). It stores one self-relative SECURITY_DESCRIPTOR
+  ([MS-DTYP] 2.4.6) per file and returns it whole:
+
+  ```csharp
+  Task<byte[]?> GetSecurityDescriptorAsync(OpenCifsServerCallerContext context, IOpenCifsFileHandle handle, CancellationToken cancellationToken);
+  Task SetSecurityDescriptorAsync(OpenCifsServerCallerContext context, IOpenCifsFileHandle handle, byte[] securityDescriptor, CancellationToken cancellationToken);
+  ```
+
+  The server does the protocol work: it validates descriptors from clients (`SelfRelativeSecurityDescriptor.Parse`,
+  `STATUS_INVALID_SECURITY_DESCR` for a malformed one), checks READ_CONTROL, WRITE_DAC, WRITE_OWNER and
+  ACCESS_SYSTEM_SECURITY against Open.GrantedAccess, selects the owner, group, DACL, SACL and label parts a query
+  names ([MS-FSA] 2.1.5.14), merges the parts a set names into the stored descriptor and sets FILE_ATTRIBUTE_ARCHIVE
+  and the change time ([MS-FSA] 2.1.5.17), breaks handle caching of other opens, and reports a descriptor that does
+  not fit as `STATUS_BUFFER_TOO_SMALL` with the required size ([MS-SMB2] 3.3.5.20.3). A `null` descriptor is
+  returned as the empty descriptor (Revision 1, SE_SELF_RELATIVE). The SMB2_CREATE_SD_BUFFER descriptor of a CREATE
+  that makes a new file reaches `CreateAsync` as `OpenCifsFileSystemCreateRequest.SecurityDescriptor`, validated; it
+  is ignored for a file that exists ([MS-SMB2] 3.3.5.9.2).
+
+  The server does not evaluate DACLs. [MS-FSCC] 2.5.1 defines FILE_PERSISTENT_ACLS as "preserves and enforces ACLs",
+  so a file system that implements the interface either enforces the descriptors itself in `CreateAsync` (which has
+  the caller and the desired access) or serves shares whose access is decided by share-level authorization alone.
+  ATTRIBUTE_SECURITY_INFORMATION and SCOPE_SECURITY_INFORMATION are accepted and not stored.
+
+  Without the interface the store has no security: QUERY_INFO and SET_INFO with SMB2_0_INFO_SECURITY are
+  `STATUS_INVALID_DEVICE_REQUEST` ([MS-FSA] 2.1.5.14, 2.1.5.17; a SET_INFO after the access checks of [MS-SMB2]
+  3.3.5.21.3), and SMB2_CREATE_SD_BUFFER is ignored ([MS-SMB2] 3.3.5.9.2 allows it, and Windows ignores it, note
+  329).
+- **Server-side copy (optional).** The server implements FSCTL_SRV_COPYCHUNK and FSCTL_SRV_COPYCHUNK_WRITE for every
+  file system ([MS-SMB2] 3.3.5.15.6). It reads each chunk whole with `ReadAsync` and writes it with `WriteAsync`. A
+  file system that can copy without the data passing through the server implements
+  `IOpenCifsFileSystemServerSideCopy`:
+
+  ```csharp
+  Task CopyRangeAsync(OpenCifsServerCallerContext context, IOpenCifsFileHandle source, long sourceOffset, IOpenCifsFileHandle destination, long destinationOffset, int length, OpenCifsFileTimestampUpdates sourceTimestampUpdates, OpenCifsFileTimestampUpdates destinationTimestampUpdates, CancellationToken cancellationToken);
+  ```
+
+  The server calls it once per chunk when both opens are on that file system, after every protocol check (resume
+  key, limits, access, session, byte-range locks, and that the source range ends within the file). The ranges may be
+  in one file and may overlap; the result must be as if the range were read before it is written.
 - **Timestamps.** Read, write and set-end-of-file take an `OpenCifsFileTimestampUpdates` value saying which times the
   operation updates; the server clears the ones a client froze with -1 and restores them with -2.
 - **Directory enumeration** is paged: `EnumerateDirectoryAsync` returns at most
@@ -101,8 +142,17 @@ Where the specifications leave room, the server does the following.
   class that does not fit, are returned truncated with `STATUS_BUFFER_OVERFLOW`.
 - **Classes.** A QUERY_DIRECTORY class listed in [MS-SMB2] 2.2.33 that the server does not encode, and a settable
   [MS-FSCC] 2.4 class the server does not apply (for example FileLinkInformation, FileDispositionInformationEx), are
-  `STATUS_NOT_SUPPORTED`; any other class is `STATUS_INVALID_INFO_CLASS`. Security and quota information are
-  `STATUS_NOT_SUPPORTED`.
+  `STATUS_NOT_SUPPORTED`; any other class is `STATUS_INVALID_INFO_CLASS`. A QUERY_INFO class [MS-FSCC] 2.4 documents
+  for query that [MS-SMB2] 2.2.37 does not list (the directory classes, FileQuotaInformation) is
+  `STATUS_NOT_SUPPORTED` ([MS-SMB2] 3.3.5.20.1, SHOULD); a set-only, LOCAL or undocumented class is
+  `STATUS_INVALID_INFO_CLASS`. FileIdInformation is the volume serial number and the 64-bit FileId zero-extended to
+  128 bits on SMB 3.x, and `STATUS_NOT_SUPPORTED` below 3.0 ([MS-SMB2] 3.3.5.20.1). Quota information is
+  `STATUS_NOT_SUPPORTED` ([MS-SMB2] 3.3.5.20.4, 3.3.5.21.4).
+- **FSCTLs.** A file system FSCTL ([MS-FSCC] 2.3, device type 0x0009) is passed to the object store, which implements
+  none, so it is `STATUS_INVALID_DEVICE_REQUEST` ([MS-SMB2] 3.3.5.15, [MS-FSA] 2.1.5.10), after the server's own
+  checks for FSCTL_FILE_LEVEL_TRIM, FSCTL_DUPLICATE_EXTENTS_TO_FILE(_EX) and FSCTL_MARK_HANDLE ([MS-SMB2] 3.3.5.15.14,
+  3.3.5.15.17 to 3.3.5.15.19). Server, network, pipe and undefined FSCTLs the server does not support, and IOCTL
+  (Flags 0) requests, are `STATUS_NOT_SUPPORTED` ([MS-SMB2] 3.3.5.15, 3.3.5.15.8).
 - **Rename** ([MS-SMB2] 3.3.5.21.1): `RootDirectory` must be zero (otherwise `STATUS_INVALID_PARAMETER`) and
   `FileName` is a full share-relative path. The destination directory is checked for sharing as if opened for
   FILE_ADD_FILE (FILE_ADD_SUBDIRECTORY for a directory) sharing read and write, as Windows does ([MS-FSA] 2.1.5.15.12
@@ -133,6 +183,14 @@ Where the specifications leave room, the server does the following.
   24 for FileFsVolumeInformation, 104 for FileAllInformation).
 
 ## Local disk specifics
+
+- **No security descriptors.** `OpenCifsServerLocalFileSystem` does not implement `IOpenCifsFileSystemSecurity`, so
+  it reports no FILE_PERSISTENT_ACLS and security queries and sets are `STATUS_INVALID_DEVICE_REQUEST`. A descriptor
+  synthesized from the POSIX owner, group and mode (Samba's `S-1-22-1-<uid>` and `S-1-22-2-<gid>`) was considered and
+  rejected: a SET_INFO could not be stored as [MS-FSA] 2.1.5.17 requires without writing a second permission system
+  next to the mode bits, the S-1-22 SIDs mean nothing to a Windows client, and FILE_PERSISTENT_ACLS would claim
+  enforcement that the mode bits only approximate. Access on a local share is decided by share-level authorization
+  and the process's own permissions.
 
 - **DOS attributes on Linux and macOS** are kept in the `user.DOSATTRIB` extended attribute, in the format Samba
   writes (`0x<hex>` text), and Samba-written values are read. Where the file system does not support user extended

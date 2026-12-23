@@ -38,7 +38,7 @@ namespace OpenCIFS.Server
                 }
 
                 changed = true;
-                entries.Add(new Smb2CompoundPacketEntry(entry.Header, CreateErrorResponseBody(entry.Header)));
+                entries.Add(new Smb2CompoundPacketEntry(entry.Header, CreateErrorResponseBody(entry)));
             }
 
             return changed ? new Smb2CompoundPacket(entries) : responsePacket;
@@ -47,10 +47,18 @@ namespace OpenCIFS.Server
         /// <summary>
         /// The ERROR response body for a failed request ([MS-SMB2] 2.2.2). A QUERY_INFO that fails with
         /// STATUS_INFO_LENGTH_MISMATCH on a 3.1.1 connection carries one error context with ErrorDataLength 0 and
-        /// ErrorId 0, so ByteCount is 8 ([MS-SMB2] 3.3.5.20.1, 3.3.5.20.2); every other error has ByteCount 0.
+        /// ErrorId 0, so ByteCount is 8 ([MS-SMB2] 3.3.5.20.1, 3.3.5.20.2); a QUERY_INFO that fails with
+        /// STATUS_BUFFER_TOO_SMALL carries the required size ([MS-SMB2] 3.3.5.20.3); every other error has ByteCount 0.
         /// </summary>
-        private byte[] CreateErrorResponseBody(Smb2Header header)
+        private byte[] CreateErrorResponseBody(Smb2CompoundPacketEntry entry)
         {
+            Smb2Header header = entry.Header;
+
+            if (header.Command == Smb2Command.QueryInfo && header.Status == NtStatus.BufferTooSmall)
+            {
+                return CreateBufferTooSmallErrorBody(entry.Payload);
+            }
+
             if (header.Command == Smb2Command.QueryInfo && header.Status == NtStatus.InfoLengthMismatch && _NegotiatedDialect == SmbDialect.Smb311)
             {
                 byte[] body = new byte[16];
@@ -266,7 +274,9 @@ namespace OpenCIFS.Server
                 case Smb2Command.Read:
                     return status != NtStatus.BufferOverflow;
                 case Smb2Command.Ioctl:
-                    return status != NtStatus.BufferOverflow && !(status == NtStatus.InvalidParameter && IsCopyChunkResponse(entry.Payload));
+                    // [MS-SMB2] 3.3.5.15.6.1, 3.3.5.15.6.2: a failed server-side copy that has its SRV_COPYCHUNK_RESPONSE
+                    // keeps the IOCTL response; its other failures are ERROR responses.
+                    return status != NtStatus.BufferOverflow && !IsCopyChunkResponse(entry.Payload);
                 case Smb2Command.ChangeNotify:
                     return status != NtStatus.NotifyEnumDir;
                 default:
@@ -287,7 +297,9 @@ namespace OpenCIFS.Server
             }
 
             uint ctlCode = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(4, 4));
-            return ctlCode == FsctlSrvCopyChunk || ctlCode == FsctlSrvCopyChunkWrite;
+            return (ctlCode == FsctlSrvCopyChunk || ctlCode == FsctlSrvCopyChunkWrite) &&
+                payload.Length >= IoctlResponseOutputCountOffset + 4 &&
+                BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(IoctlResponseOutputCountOffset, 4)) == CopyChunkResponseLength;
         }
     }
 }

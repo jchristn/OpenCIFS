@@ -77,7 +77,15 @@ namespace OpenCIFS.Compliance.Tests.Shared
                             TestAssertions.Equal("info.txt", Encoding.Unicode.GetString(normalized.Body, 12, (int)nameLength), "The normalized name is relative to the share ([MS-FSCC] 2.1.5).");
                         }
 
-                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoFile, 59, open.PersistentFileId, open.VolatileFileId, 4096), NtStatus.NotSupported, "FileIdInformation, which the store does not supply", token).ConfigureAwait(false);
+                        if (dialect == SmbDialect.Smb2002 || dialect == SmbDialect.Smb21)
+                        {
+                            await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoFile, 59, open.PersistentFileId, open.VolatileFileId, 4096), NtStatus.NotSupported, "FileIdInformation below SMB 3.x ([MS-SMB2] 3.3.5.20.1)", token).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            ComplianceMessage fileId = await ComplianceFixtures.ExpectSuccessAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoFile, 59, open.PersistentFileId, open.VolatileFileId, 4096), 9, "FileIdInformation", token).ConfigureAwait(false);
+                            TestAssertions.Equal(24U, ComplianceReader.U32(fileId.Body, 4, "OutputBufferLength"), "FILE_ID_INFORMATION is 24 bytes ([MS-FSCC] 2.4.26).");
+                        }
                         await tree.CloseAsync(open, token).ConfigureAwait(false);
                     }),
                 ComplianceCase.Create(dialect, "QueryInfo.FileClassNotListed", "QUERY_INFO with a class [MS-SMB2] 2.2.37 does not list fails with STATUS_INVALID_INFO_CLASS or STATUS_NOT_SUPPORTED ([MS-SMB2] 3.3.5.20.1, <416>, <417>)",
@@ -180,13 +188,13 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoFileSystem, 200, root.PersistentFileId, root.VolatileFileId, 4096), NtStatus.InvalidInfoClass, "Undocumented FS class 200", token).ConfigureAwait(false);
                         await tree.CloseAsync(root, token).ConfigureAwait(false);
                     }),
-                ComplianceCase.Create(dialect, "QueryInfo.SecurityAndQuota", "QUERY_INFO SMB2_0_INFO_SECURITY and SMB2_0_INFO_QUOTA: declined with STATUS_NOT_SUPPORTED; a quota request whose InputBufferLength is not SMB2_QUERY_QUOTA_INFO fails with STATUS_INVALID_PARAMETER ([MS-SMB2] 3.3.5.20, 3.3.5.20.3, 3.3.5.20.4)",
+                ComplianceCase.Create(dialect, "QueryInfo.SecurityAndQuota", "QUERY_INFO SMB2_0_INFO_SECURITY returns the descriptor of a store that implements security; SMB2_0_INFO_QUOTA is declined with STATUS_NOT_SUPPORTED; a quota request whose InputBufferLength is not SMB2_QUERY_QUOTA_INFO fails with STATUS_INVALID_PARAMETER ([MS-SMB2] 3.3.5.20, 3.3.5.20.3, 3.3.5.20.4)",
                     ComplianceCase.Ids("INFO.SECURITY.QUERY", "INFO.QUOTA.QUERY", "STATUS.QUERY_INFO.QUOTA_INPUT"),
                     async token =>
                     {
                         await using ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
                         ComplianceCreateResponse open = await tree.OpenAsync("security.txt", token, desiredAccess: ComplianceRequests.GenericRead | ComplianceRequests.ReadControl).ConfigureAwait(false);
-                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoSecurity, 0, open.PersistentFileId, open.VolatileFileId, 4096, additionalInformation: 0x00000007U), NtStatus.NotSupported, "Security descriptor query", token).ConfigureAwait(false);
+                        await ComplianceFixtures.ExpectSuccessAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoSecurity, 0, open.PersistentFileId, open.VolatileFileId, 4096, additionalInformation: 0x00000007U), 9, "Security descriptor query on the in-memory store, which implements security", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoQuota, 0, open.PersistentFileId, open.VolatileFileId, 4096, input: Array.Empty<byte>()), NtStatus.InvalidParameter, "Quota query without SMB2_QUERY_QUOTA_INFO", token).ConfigureAwait(false);
                         byte[] quotaInfo = new byte[16];
                         quotaInfo[0] = 1;
@@ -279,7 +287,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         }
 
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFile, 11, open.PersistentFileId, open.VolatileFileId, Rename("set-classes-link.txt", false)), NtStatus.NotSupported, "FileLinkInformation on a store without hard links", token).ConfigureAwait(false);
-                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFile, 15, open.PersistentFileId, open.VolatileFileId, new byte[12]), NtStatus.NotSupported, "FileFullEaInformation on a store without extended attributes", token).ConfigureAwait(false);
+                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFile, 15, open.PersistentFileId, open.VolatileFileId, new byte[12]), NtStatus.EaListInconsistent, "FileFullEaInformation with an entry that has no name, on a store that supports security ([MS-SMB2] 3.3.5.21.1)", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFile, 23, open.PersistentFileId, open.VolatileFileId, new byte[8]), NtStatus.NotSupported, "FilePipeInformation on a file open", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFile, 39, open.PersistentFileId, open.VolatileFileId, U64(0)), NtStatus.NotSupported, "FileValidDataLengthInformation on a store without a valid data length", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFile, 40, open.PersistentFileId, open.VolatileFileId, Rename("SHORT~1.TXT", false)), NtStatus.NotSupported, "FileShortNameInformation on a store without short names", token).ConfigureAwait(false);
@@ -287,7 +295,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFileSystem, 2, open.PersistentFileId, open.VolatileFileId, new byte[24]), NtStatus.NotSupported, "LOCAL FS class 2", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFileSystem, 6, open.PersistentFileId, open.VolatileFileId, new byte[48]), NtStatus.InvalidParameter, "FileFsControlInformation on a store without quotas ([MS-FSA] 2.1.5.16.6)", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoFileSystem, 8, open.PersistentFileId, open.VolatileFileId, new byte[64]), NtStatus.InvalidParameter, "FileFsObjectIdInformation on a store without object ids ([MS-FSA] 2.1.5.16.8)", token).ConfigureAwait(false);
-                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoSecurity, 0, open.PersistentFileId, open.VolatileFileId, new byte[20], additionalInformation: 0x00000004U), NtStatus.NotSupported, "Security descriptor set", token).ConfigureAwait(false);
+                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoSecurity, 0, open.PersistentFileId, open.VolatileFileId, new byte[20], additionalInformation: 0x00000004U), NtStatus.InvalidSecurityDescr, "Security descriptor set with Revision 0 ([MS-DTYP] 2.4.6)", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.SetInfo, ComplianceRequests.SetInfo(InfoQuota, 0, open.PersistentFileId, open.VolatileFileId, new byte[40]), NtStatus.NotSupported, "Quota set on a store without quotas", token).ConfigureAwait(false);
                         await tree.CloseAsync(open, token).ConfigureAwait(false);
                     }),

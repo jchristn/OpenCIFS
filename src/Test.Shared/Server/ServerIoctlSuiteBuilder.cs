@@ -746,7 +746,7 @@
                                         Flags = Smb2IoctlFlags.IsFsctl,
                                         InputBuffer = Array.Empty<byte>()
                                     });
-                                TestAssertions.Equal(NtStatus.NotSupported, passthroughResult.Status, "Expected non-overridden FSCTLs to fall through to the bounded unsupported path.");
+                                TestAssertions.Equal(NtStatus.InvalidDeviceRequest, passthroughResult.Status, "Expected a non-overridden file system FSCTL to reach the object store, which does not implement it ([MS-SMB2] 3.3.5.15, [MS-FSA] 2.1.5.10.1).");
                                 TestAssertions.Equal(2, ioctlCallbackCount, "Expected the IOCTL callback to run for both overridden and passthrough requests.");
 
                                 OpenCifsServerOperationResult<Smb2CloseResponse> closeResult = host.HandleClose(

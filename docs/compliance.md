@@ -14,7 +14,7 @@ The generated table of every catalog entry is in [compliance-matrix.md](complian
 - the dialects it applies to, or the one suite that covers it (NTLM, transport)
 - a support level:
   - **Implemented.** OpenCIFS does what the section says.
-  - **Declined.** OpenCIFS does not offer the feature, and refuses it with the exact status the spec gives for a server without it. Examples are persistent handles, directory leases, compression, RDMA, quota and security descriptors.
+  - **Declined.** OpenCIFS does not offer the feature, and refuses it with the exact status the spec gives for a server without it. Examples are persistent handles, directory leases, compression, RDMA and quota. Security descriptors are implemented when the file system implements `IOpenCifsFileSystemSecurity`, and declined with `STATUS_INVALID_DEVICE_REQUEST` ([MS-FSA] 2.1.5.14, 2.1.5.17) when it does not.
   - **Not implemented.** OpenCIFS does not support it yet. The note says what happens instead.
 
 The catalog lists:
@@ -50,7 +50,7 @@ The kinds of check:
 - **Success fields.** StructureSize, flags, offsets, and values echoed from the request.
 - **Every error the spec names.** Each with its exact NTSTATUS, including the SMB 3.1.1 error contexts.
 - **Wrong-dialect features.** Leases on 2.0.2, V2 durable contexts below 3.0, encryption on 2.x and VALIDATE_NEGOTIATE_INFO on 3.1.1 are each sent where they do not belong, and the spec's answer is checked.
-- **Declined features.** Persistent handles, directory leases, quota, security descriptors, RDMA and compression must each get the status the spec gives for a server without them.
+- **Declined features.** Persistent handles, directory leases, quota, RDMA and compression must each get the status the spec gives for a server without them, as must security descriptors on a store without security.
 - **Encoding round trips.** Every structure the protocol library models is compared byte for byte with a layout built from the spec, decoded, and re-encoded.
 
 ### Interpretations in the server
@@ -59,7 +59,7 @@ Where a section leaves the server a choice, the per-dialect suites test the choi
 
 - **Asynchronous operations in a compound** ([MS-SMB2] 3.3.5.2.7, 3.3.5.2.7.2). A CHANGE_NOTIFY that is last in a chain, related or unrelated, is processed like a lone request: an interim `STATUS_PENDING` inside the compounded response, then the final response. One elsewhere in a chain fails with `STATUS_INTERNAL_ERROR` (the section lets a server fail such operations; Windows uses this status), and a related operation after it takes that status. A send that mixes related and unrelated requests, or whose first request has `SMB2_FLAGS_RELATED_OPERATIONS`, fails every request with `STATUS_INVALID_PARAMETER`. None of these drops the connection.
 - **WRITE_THROUGH** ([MS-SMB2] 2.2.13, 2.2.21, 3.3.5.13; [MS-FSA] 2.1.5.1, 2.1.5.4). See [Write-through](#write-through) below.
-- **Application instances** ([MS-SMB2] 3.3.5.9.13). The maximal access of every user includes `GENERIC_READ` (the server keeps no security descriptors), so a CREATE from another client with the same AppInstanceId, path and share always closes the earlier open, attached or detached, unless the SMB 3.1.1 version check fails it with `STATUS_FILE_FORCED_CLOSED`.
+- **Application instances** ([MS-SMB2] 3.3.5.9.13). The maximal access of every user includes `GENERIC_READ` (the server does not evaluate security descriptors), so a CREATE from another client with the same AppInstanceId, path and share always closes the earlier open, attached or detached, unless the SMB 3.1.1 version check fails it with `STATUS_FILE_FORCED_CLOSED`.
 - **Lock sequence verification** ([MS-SMB2] 3.3.5.14) applies to durable opens on SMB 2.1 and later. The server offers neither resilient handles nor multichannel, so other opens are not tracked.
 
 ### Write-through

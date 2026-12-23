@@ -37,11 +37,6 @@ namespace OpenCIFS.Server
         public bool SupportsNamedStreams { get; set; }
 
         /// <summary>
-        /// Whether the file system persists access control lists. Reported as FILE_PERSISTENT_ACLS. Default: <c>false</c>.
-        /// </summary>
-        public bool SupportsPersistentAcls { get; set; }
-
-        /// <summary>
         /// Whether file identifiers can be used to open files. Reported as FILE_SUPPORTS_OPEN_BY_FILE_ID.
         /// Default: <c>false</c>.
         /// </summary>
@@ -137,7 +132,6 @@ namespace OpenCIFS.Server
                 PreservesCase = PreservesCase,
                 SupportsUnicodeNames = SupportsUnicodeNames,
                 SupportsNamedStreams = SupportsNamedStreams,
-                SupportsPersistentAcls = SupportsPersistentAcls,
                 SupportsOpenByFileId = SupportsOpenByFileId,
                 SupportsLocking = SupportsLocking,
                 SupportsNotifications = SupportsNotifications,

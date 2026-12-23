@@ -566,6 +566,83 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// Most chunks one FSCTL_SRV_COPYCHUNK or FSCTL_SRV_COPYCHUNK_WRITE request may carry: the server's
+        /// ServerSideCopyMaxNumberofChunks ([MS-SMB2] 3.3.1.5). A request with more fails with STATUS_INVALID_PARAMETER
+        /// and the limits in its response ([MS-SMB2] 3.3.5.15.6.2).
+        /// Default value: <c>256</c>, as Windows uses ([MS-SMB2] note 223).
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>65,535</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int ServerSideCopyMaximumChunkCount
+        {
+            get
+            {
+                return _ServerSideCopyMaximumChunkCount;
+            }
+            set
+            {
+                if (value < 1 || value > 65_535)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(ServerSideCopyMaximumChunkCount), "ServerSideCopyMaximumChunkCount must be between 1 and 65,535.");
+                }
+
+                _ServerSideCopyMaximumChunkCount = value;
+            }
+        }
+
+        /// <summary>
+        /// Most bytes one chunk of a server-side copy may name: the server's ServerSideCopyMaxChunkSize ([MS-SMB2]
+        /// 3.3.1.5). The server reads a whole chunk into memory before it writes it, so this also bounds the buffer one
+        /// copy request holds.
+        /// Default value: <c>1,048,576</c> (1 MiB), as Windows uses ([MS-SMB2] note 224).
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>16,777,216</c> (16 MiB).
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int ServerSideCopyMaximumChunkSize
+        {
+            get
+            {
+                return _ServerSideCopyMaximumChunkSize;
+            }
+            set
+            {
+                if (value < 1 || value > 16_777_216)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(ServerSideCopyMaximumChunkSize), "ServerSideCopyMaximumChunkSize must be between 1 and 16,777,216.");
+                }
+
+                _ServerSideCopyMaximumChunkSize = value;
+            }
+        }
+
+        /// <summary>
+        /// Most bytes one server-side copy request may copy across all of its chunks: the server's
+        /// ServerSideCopyMaxDataSize ([MS-SMB2] 3.3.1.5).
+        /// Default value: <c>16,777,216</c> (16 MiB), as Windows uses ([MS-SMB2] note 225).
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>1,073,741,824</c> (1 GiB).
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int ServerSideCopyMaximumDataSize
+        {
+            get
+            {
+                return _ServerSideCopyMaximumDataSize;
+            }
+            set
+            {
+                if (value < 1 || value > 1_073_741_824)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(ServerSideCopyMaximumDataSize), "ServerSideCopyMaximumDataSize must be between 1 and 1,073,741,824.");
+                }
+
+                _ServerSideCopyMaximumDataSize = value;
+            }
+        }
+
+        /// <summary>
         /// Most requests one compounded message may chain ([MS-SMB2] 3.3.5.2.7). A message with more disconnects the
         /// connection before any of them is processed. A CANCEL consumes no credit, so without this bound one frame
         /// could chain thousands of them.
@@ -799,6 +876,9 @@ namespace OpenCIFS.Server
         private int _MaximumAsyncOperationsPerConnection = 512;
         private int _MaximumLocksPerOpen = 65536;
         private int _MaximumCompoundRequests = 256;
+        private int _ServerSideCopyMaximumChunkCount = 256;
+        private int _ServerSideCopyMaximumChunkSize = 1_048_576;
+        private int _ServerSideCopyMaximumDataSize = 16_777_216;
         private TimeSpan _FrameReceiveTimeout = TimeSpan.FromSeconds(60);
         private TimeSpan _UnauthenticatedConnectionTimeout = TimeSpan.FromMinutes(2);
         private string? _InstanceId;
