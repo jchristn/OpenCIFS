@@ -744,6 +744,13 @@ namespace OpenCIFS.Server
 
                     openRecord.DeleteOnClose = true;
 
+                    if (openRecord.IsDirectory)
+                    {
+                        // [MS-FSA] 2.1.5.1.2: a directory opened with FILE_DELETE_ON_CLOSE is marked deleted for change
+                        // notification, so a CHANGE_NOTIFY on this open completes with STATUS_DELETE_PENDING (2.1.5.11).
+                        openRecord.ChangeNotifyDirectoryMarkedDeleted = true;
+                    }
+
                     if (attachedLeaseRecord != null)
                     {
                         // [MS-SMB2] 3.3.5.9.8, 3.3.5.9.11: a delete-on-close open sets Lease.FileDeleteOnClose, after

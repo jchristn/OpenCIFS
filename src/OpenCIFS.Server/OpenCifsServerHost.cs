@@ -546,14 +546,29 @@ namespace OpenCIFS.Server
             return true;
         }
 
+        /// <summary>
+        /// The next queued asynchronous response, left in the queue.
+        /// </summary>
+        internal bool TryPeekAsyncResponse(out OpenCifsServerAsyncResponse? response)
+        {
+            return _ReadyAsyncResponses.TryPeek(out response);
+        }
+
+        /// <summary>
+        /// Wait until a response is queued or <see cref="SignalAsyncResponses" /> is called. The signal counts every
+        /// enqueue, so a response queued before the wait is not missed; a wake-up can find nothing to send.
+        /// </summary>
         internal Task WaitForAsyncResponseAsync(CancellationToken cancellationToken)
         {
-            if (!_ReadyAsyncResponses.IsEmpty)
-            {
-                return Task.CompletedTask;
-            }
-
             return _AsyncResponseSignal.WaitAsync(cancellationToken);
+        }
+
+        /// <summary>
+        /// Wake the writer of queued asynchronous responses, for example after responses it had to hold back may go.
+        /// </summary>
+        internal void SignalAsyncResponses()
+        {
+            _AsyncResponseSignal.Release();
         }
 
         internal OpenCifsServerSharedState SharedState
@@ -1475,40 +1490,56 @@ namespace OpenCIFS.Server
                 OutputBufferLength = request.OutputBufferLength
             };
 
-            // [MS-FSA] 2.1.5.11: the first CHANGE_NOTIFY on an open creates its ChangeNotifyEntry, which then collects
-            // every matching change (2.1.4.1) while no request is pending; the next request returns them at once.
-            ChangeNotifyWatch watch = _ChangeNotifyWatches.GetOrAdd(request.VolatileFileId, _ => new ChangeNotifyWatch());
-
-            lock (watch)
+            // [MS-FSA] 2.1.5.11: a directory open marked deleted completes the request with STATUS_DELETE_PENDING. Windows
+            // file systems mark every open of a directory once it is delete-pending (2.1.1.6: "Set TRUE when a
+            // directory is marked for deletion"), so a request that reaches the server after another open set the
+            // disposition (2.1.5.15.3) completes as one that was already pending would. The check and the
+            // registration run under ChangeNotifySync, as does the completion of the pending requests when a directory
+            // becomes delete-pending, so a request is either seen by that completion or sees the delete-pending state.
+            lock (_SharedState.ChangeNotifySync)
             {
-                watch.Template = subscription;
-
-                if (watch.Buffered.Count != 0 || watch.Overflowed)
+                if (openRecord.ChangeNotifyDirectoryMarkedDeleted || openRecord.State.IsDeletePending)
                 {
-                    byte[] encodedEntries = watch.Overflowed ? Array.Empty<byte>() : FileNotifyInformation.EncodeEntries(watch.Buffered);
-                    bool enumerateDirectory = watch.Overflowed || request.OutputBufferLength == 0 || encodedEntries.Length > request.OutputBufferLength;
-                    watch.Buffered.Clear();
-                    watch.BufferedBytes = 0;
-                    watch.Overflowed = false;
-                    Smb2ChangeNotifyResponse bufferedResponse = new Smb2ChangeNotifyResponse();
-                    bufferedResponse.OutputBuffer = enumerateDirectory ? Array.Empty<byte>() : encodedEntries;
-                    Smb2ChangeNotifyResponseValidator.Validate(bufferedResponse);
-                    return new OpenCifsServerAsyncResponse
-                    {
-                        Header = CreateResponseHeader(requestHeader, enumerateDirectory ? NtStatus.NotifyEnumDir : NtStatus.Success, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
-                        Payload = bufferedResponse.ToByteArray()
-                    };
+                    _ChangeNotifyWatches.TryRemove(request.VolatileFileId, out _);
+                    return CreateChangeNotifyErrorResponse(requestHeader, NtStatus.DeletePending, requestHeader.SessionId, requestHeader.TreeId);
                 }
 
-                Smb2Header interimHeader = CreateInterimAsyncResponseHeader(requestHeader);
-                _PendingChangeNotifySubscriptions[requestHeader.MessageId] = subscription;
-                Smb2ErrorResponse interimErrorResponse = new Smb2ErrorResponse();
-                Smb2ErrorResponseValidator.Validate(interimErrorResponse);
-                return new OpenCifsServerAsyncResponse
+                // [MS-FSA] 2.1.5.11: the first CHANGE_NOTIFY on an open creates its ChangeNotifyEntry, which then
+                // collects every matching change (2.1.4.1) while no request is pending; the next request returns them at
+                // once.
+                ChangeNotifyWatch watch = _ChangeNotifyWatches.GetOrAdd(request.VolatileFileId, _ => new ChangeNotifyWatch());
+
+                lock (watch)
                 {
-                    Header = interimHeader,
-                    Payload = interimErrorResponse.ToByteArray()
-                };
+                    watch.Template = subscription;
+
+                    if (watch.Buffered.Count != 0 || watch.Overflowed)
+                    {
+                        byte[] encodedEntries = watch.Overflowed ? Array.Empty<byte>() : FileNotifyInformation.EncodeEntries(watch.Buffered);
+                        bool enumerateDirectory = watch.Overflowed || request.OutputBufferLength == 0 || encodedEntries.Length > request.OutputBufferLength;
+                        watch.Buffered.Clear();
+                        watch.BufferedBytes = 0;
+                        watch.Overflowed = false;
+                        Smb2ChangeNotifyResponse bufferedResponse = new Smb2ChangeNotifyResponse();
+                        bufferedResponse.OutputBuffer = enumerateDirectory ? Array.Empty<byte>() : encodedEntries;
+                        Smb2ChangeNotifyResponseValidator.Validate(bufferedResponse);
+                        return new OpenCifsServerAsyncResponse
+                        {
+                            Header = CreateResponseHeader(requestHeader, enumerateDirectory ? NtStatus.NotifyEnumDir : NtStatus.Success, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
+                            Payload = bufferedResponse.ToByteArray()
+                        };
+                    }
+
+                    Smb2Header interimHeader = CreateInterimAsyncResponseHeader(requestHeader);
+                    _PendingChangeNotifySubscriptions[requestHeader.MessageId] = subscription;
+                    Smb2ErrorResponse interimErrorResponse = new Smb2ErrorResponse();
+                    Smb2ErrorResponseValidator.Validate(interimErrorResponse);
+                    return new OpenCifsServerAsyncResponse
+                    {
+                        Header = interimHeader,
+                        Payload = interimErrorResponse.ToByteArray()
+                    };
+                }
             }
         }
 
@@ -5718,49 +5749,54 @@ namespace OpenCIFS.Server
         /// </summary>
         private void CompleteChangeNotifyForDeletePendingDirectory(string directoryFullPath)
         {
-            foreach (OpenCifsServerHost host in _SharedState.Hosts)
+            // Under ChangeNotifySync: a CHANGE_NOTIFY registered after this scan sees the delete-pending state, which
+            // was set before it (see HandleChangeNotifyCore).
+            lock (_SharedState.ChangeNotifySync)
             {
-                List<PendingChangeNotifySubscription> matches = new List<PendingChangeNotifySubscription>();
-
-                foreach (PendingChangeNotifySubscription subscription in host._PendingChangeNotifySubscriptions.Values)
+                foreach (OpenCifsServerHost host in _SharedState.Hosts)
                 {
-                    StringComparison comparison = subscription.IsCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+                    List<PendingChangeNotifySubscription> matches = new List<PendingChangeNotifySubscription>();
 
-                    if (string.Equals(subscription.DirectoryFullPath, directoryFullPath, comparison))
+                    foreach (PendingChangeNotifySubscription subscription in host._PendingChangeNotifySubscriptions.Values)
                     {
-                        matches.Add(subscription);
-                    }
-                }
+                        StringComparison comparison = subscription.IsCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-                for (int index = 0; index < matches.Count; index++)
-                {
-                    ulong messageId = matches[index].MessageId;
-
-                    if (!host._PendingChangeNotifySubscriptions.TryRemove(messageId, out _))
-                    {
-                        continue;
+                        if (string.Equals(subscription.DirectoryFullPath, directoryFullPath, comparison))
+                        {
+                            matches.Add(subscription);
+                        }
                     }
 
-                    Smb2Header? requestHeader;
-
-                    lock (host._ConnectionSync)
+                    for (int index = 0; index < matches.Count; index++)
                     {
-                        if (!host._PendingRequests.TryGetValue(messageId, out RequestState? requestState) || requestState == null || requestState.Header == null)
+                        ulong messageId = matches[index].MessageId;
+
+                        if (!host._PendingChangeNotifySubscriptions.TryRemove(messageId, out _))
                         {
                             continue;
                         }
 
-                        requestState.Cancel();
-                        requestHeader = requestState.Header;
-                    }
+                        Smb2Header? requestHeader;
 
-                    Smb2ErrorResponse deletePendingResponse = new Smb2ErrorResponse();
-                    Smb2ErrorResponseValidator.Validate(deletePendingResponse);
-                    host.EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
-                    {
-                        Header = host.CreateResponseHeader(requestHeader, NtStatus.DeletePending, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
-                        Payload = deletePendingResponse.ToByteArray()
-                    }, OpenCifsServerTelemetry.AsyncKindChangeNotify);
+                        lock (host._ConnectionSync)
+                        {
+                            if (!host._PendingRequests.TryGetValue(messageId, out RequestState? requestState) || requestState == null || requestState.Header == null)
+                            {
+                                continue;
+                            }
+
+                            requestState.Cancel();
+                            requestHeader = requestState.Header;
+                        }
+
+                        Smb2ErrorResponse deletePendingResponse = new Smb2ErrorResponse();
+                        Smb2ErrorResponseValidator.Validate(deletePendingResponse);
+                        host.EnqueueAsyncResponse(new OpenCifsServerAsyncResponse
+                        {
+                            Header = host.CreateResponseHeader(requestHeader, NtStatus.DeletePending, sessionId: requestHeader.SessionId, treeId: requestHeader.TreeId),
+                            Payload = deletePendingResponse.ToByteArray()
+                        }, OpenCifsServerTelemetry.AsyncKindChangeNotify);
+                    }
                 }
             }
         }
@@ -6598,6 +6634,10 @@ namespace OpenCIFS.Server
             public bool IsDirectory { get; set; }
 
             public bool DeleteOnClose { get; set; }
+
+            // [MS-FSA] 2.1.1.6 Open.ChangeNotifyDirectoryMarkedDeleted: set when this directory open is created with
+            // FILE_DELETE_ON_CLOSE (2.1.5.1.2) or sets FileDispositionInformation (2.1.5.15.3); never reset.
+            public bool ChangeNotifyDirectoryMarkedDeleted { get; set; }
 
             public bool IsNamedPipeEndpoint { get; set; }
 
