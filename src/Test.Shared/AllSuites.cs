@@ -51,6 +51,8 @@
                 suites.Add(StressDockerInteropSuite.Create());
                 suites.Add(ClientRobustnessSuite.Create());
                 suites.Add(ClientResponseFuzzSuite.Create());
+                suites.Add(ShareAccessSuite.Create());
+                suites.Add(ShareAccessDockerSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 suites.AddRange(ComplianceTestSuites.All);
                 suites.AddRange(HardeningTestSuites.All);
