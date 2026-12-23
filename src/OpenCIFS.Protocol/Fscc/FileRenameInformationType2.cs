@@ -90,7 +90,7 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("FILE_RENAME_INFORMATION_TYPE_2 length exceeds the available payload.");
             }
 
-            int requiredLength = checked(FixedBodyLength + (int)fileNameLength);
+            long requiredLength = FixedBodyLength + (long)fileNameLength;
 
             if (requiredLength > buffer.Length)
             {
@@ -99,7 +99,7 @@ namespace OpenCIFS.Protocol
 
             if (requiredLength < buffer.Length)
             {
-                ReadOnlySpan<byte> trailingBytes = buffer.Span.Slice(requiredLength);
+                ReadOnlySpan<byte> trailingBytes = buffer.Span.Slice((int)requiredLength);
 
                 for (int index = 0; index < trailingBytes.Length; index++)
                 {
@@ -114,7 +114,7 @@ namespace OpenCIFS.Protocol
             {
                 ReplaceIfExists = replaceIfExists != 0,
                 RootDirectory = rootDirectory,
-                FileName = Encoding.Unicode.GetString(buffer.Slice(FixedBodyLength, checked((int)fileNameLength)).ToArray())
+                FileName = Encoding.Unicode.GetString(buffer.Slice(FixedBodyLength, ProtocolLength.ToInt32(fileNameLength, "The fileNameLength field is larger than any SMB2 message.")).ToArray())
             };
         }
 

@@ -154,6 +154,19 @@ namespace OpenCIFS.Server
                 }
             }
 
+            // [MS-SMB2] 3.3.5.7: a TREE_CONNECT beyond OpenCifsServerOptions.MaximumTreeConnectsPerSession fails with
+            // STATUS_INSUFFICIENT_RESOURCES.
+            if (sessionRecord.Trees.Count >= Options.MaximumTreeConnectsPerSession)
+            {
+                WriteDiagnostic("Tree connect refused with STATUS_INSUFFICIENT_RESOURCES: the session has reached MaximumTreeConnectsPerSession.");
+                return new OpenCifsServerTreeConnectResult
+                {
+                    Status = NtStatus.InsufficientResources,
+                    TreeId = 0,
+                    Response = new Smb2TreeConnectResponse()
+                };
+            }
+
             uint treeId = (uint)Interlocked.Increment(ref _NextTreeId);
             ServerTreeRecord treeRecord = new ServerTreeRecord
             {

@@ -122,7 +122,7 @@ namespace OpenCIFS.Protocol
             }
 
             int relativeBufferOffset = bufferOffset - ProtocolConstants.Smb2HeaderLength;
-            int bufferLengthValue = checked((int)bufferLength);
+            int bufferLengthValue = ProtocolLength.ToInt32(bufferLength, "The bufferLength field is larger than any SMB2 message.");
 
             if (relativeBufferOffset < FixedBodyLength)
             {

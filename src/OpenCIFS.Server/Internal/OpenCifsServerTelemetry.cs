@@ -32,6 +32,8 @@ namespace OpenCIFS.Server
         internal const string CloseReasonProtocolError = "protocol_error";
         internal const string CloseReasonServerError = "server_error";
         internal const string CloseReasonShutdown = "shutdown";
+        internal const string CloseReasonTimeout = "timeout";
+        internal const string CloseReasonLimit = "limit";
 
         internal const string AsyncKindOplockBreak = "oplock_break";
         internal const string AsyncKindLeaseBreak = "lease_break";

@@ -60,6 +60,13 @@ namespace OpenCIFS.Security
             NtlmAvPairId avId = (NtlmAvPairId)reader.ReadUInt16();
             ushort length = reader.ReadUInt16();
             byte[] value = reader.ReadBytes(length);
+
+            // [MS-NLMP] 2.2.2.1: MsvAvEOL has AvLen 0.
+            if (avId == NtlmAvPairId.EndOfList && length != 0)
+            {
+                throw new ProtocolEncodingException("The NTLM end-of-list AV pair must not carry a value ([MS-NLMP] 2.2.2.1).");
+            }
+
             return new NtlmAvPair
             {
                 AvId = avId,

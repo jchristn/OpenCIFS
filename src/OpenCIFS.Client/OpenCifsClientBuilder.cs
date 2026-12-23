@@ -105,6 +105,17 @@ namespace OpenCIFS.Client
         }
 
         /// <summary>
+        /// Set the request expiration ([MS-SMB2] 3.2.6.1; see <see cref="OpenCifsClientOptions.RequestTimeoutMs"/>).
+        /// </summary>
+        /// <param name="requestTimeoutMs">Request timeout in milliseconds. Default <c>60000</c>; <c>0</c> or less turns expiration off; otherwise clamped to 1000 through 86400000.</param>
+        /// <returns>The current builder.</returns>
+        public OpenCifsClientBuilder WithRequestTimeoutMs(int requestTimeoutMs)
+        {
+            _RequestTimeoutMs = requestTimeoutMs <= 0 ? 0 : Math.Clamp(requestTimeoutMs, 1000, 86400000);
+            return this;
+        }
+
+        /// <summary>
         /// Set the optional DFS site name for bounded DFS referral requests.
         /// </summary>
         /// <param name="dfsSiteName">DFS site name, or an empty string to omit it.</param>
@@ -142,7 +153,8 @@ namespace OpenCIFS.Client
                 _ConnectTimeoutMs,
                 _DfsSiteName,
                 _DfsReferralCacheCapacity,
-                _DisconnectTimeoutMs);
+                _DisconnectTimeoutMs,
+                _RequestTimeoutMs);
         }
 
         /// <summary>
@@ -164,5 +176,6 @@ namespace OpenCIFS.Client
         private string _DfsSiteName = string.Empty;
         private int _DfsReferralCacheCapacity = 128;
         private int _DisconnectTimeoutMs = 5000;
+        private int _RequestTimeoutMs = 60000;
     }
 }

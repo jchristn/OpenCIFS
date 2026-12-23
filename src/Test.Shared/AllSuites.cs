@@ -4,6 +4,7 @@
     using OpenCIFS.Client.Tests.Shared;
     using OpenCIFS.Compliance.Tests.Shared;
     using OpenCIFS.Core.Tests.Shared;
+    using OpenCIFS.Hardening.Tests.Shared;
     using OpenCIFS.Interop.Tests.Shared;
     using OpenCIFS.Security.Tests.Shared;
     using OpenCIFS.Server.Tests.Shared;
@@ -43,8 +44,16 @@
                 suites.Add(ServerCachingGrantSuite.Create());
                 suites.Add(ServerLeaseV2Suite.Create());
                 suites.Add(ClusterDockerInteropSuite.Create());
+                suites.Add(DetachedDurableLeaseBreakSuite.Create());
+                suites.Add(ServerStressSuite.Create());
+                suites.Add(ServerAbruptDisconnectSuite.Create());
+                suites.Add(ServerFailedChainCloseSuite.Create());
+                suites.Add(StressDockerInteropSuite.Create());
+                suites.Add(ClientRobustnessSuite.Create());
+                suites.Add(ClientResponseFuzzSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
                 suites.AddRange(ComplianceTestSuites.All);
+                suites.AddRange(HardeningTestSuites.All);
                 return suites;
             }
         }

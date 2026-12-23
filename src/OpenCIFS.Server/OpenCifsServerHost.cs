@@ -35,6 +35,8 @@ namespace OpenCIFS.Server
         private const int MaximumLockSequenceIndex = 64;
 
         private const int Smb2HeaderSignatureOffset = 48;
+        private const int Smb2HeaderLength = 64;
+        private const uint Smb2ProtocolIdentifier = 0x424D53FEU;
         private const int Smb2HeaderSignatureLength = 16;
         private const uint GenericRead = 0x80000000U;
         private const uint GenericWrite = 0x40000000U;
@@ -69,6 +71,7 @@ namespace OpenCIFS.Server
         private readonly AsyncLocal<RequestContext?> _RequestContext = new AsyncLocal<RequestContext?>();
         private readonly object _ConnectionSync = new object();
         private readonly Dictionary<ulong, InFlightRequest> _InFlightRequests = new Dictionary<ulong, InFlightRequest>();
+        private int _AsyncOperationCount;
         private readonly SemaphoreSlim _SetupGate = new SemaphoreSlim(1, 1);
         private readonly HashSet<ulong> _AvailableMessageIds = new HashSet<ulong>();
         private readonly CreditState _Credits = new CreditState();
@@ -100,6 +103,7 @@ namespace OpenCIFS.Server
         private SigningAlgorithmId _NegotiatedSigningAlgorithm = SigningAlgorithmId.HmacSha256;
         private string? _ReceivedClientNetname;
         private bool _Smb2NegotiateCompleted;
+        private int _SessionAuthenticated;
         private bool _Smb1WildcardNegotiated;
         private const byte SessionSetupFlagBinding = 0x01;
         private ulong _NextMessageIdToGrant = 1;
@@ -359,6 +363,12 @@ namespace OpenCIFS.Server
         /// SMB2 NEGOTIATE completed and before an SMB1 negotiate was answered ([MS-SMB2] 3.3.5.3).
         /// </summary>
         internal bool AcceptsSmb1Negotiate => !_Smb2NegotiateCompleted && !_Smb1WildcardNegotiated;
+
+        /// <summary>
+        /// Whether a SESSION_SETUP has completed on this connection at least once. The direct-TCP server uses it for
+        /// <see cref="OpenCifsServerOptions.UnauthenticatedConnectionTimeout" /> and to allow full-size frames.
+        /// </summary>
+        internal bool HasAuthenticatedSession => Volatile.Read(ref _SessionAuthenticated) != 0;
 
         internal void MarkSmb1WildcardNegotiated()
         {
@@ -662,7 +672,12 @@ namespace OpenCIFS.Server
 
             int creditsToConsume = DetermineCreditsToConsume(requestHeader);
             ReserveMessageIdRange(requestHeader.MessageId, creditsToConsume, nameof(requestHeader));
-            _Credits.Consume(creditsToConsume);
+
+            // A CANCEL consumes no sequence number ([MS-SMB2] 3.3.5.2.3), also inside a compound chain.
+            if (creditsToConsume > 0)
+            {
+                _Credits.Consume(creditsToConsume);
+            }
 
             RequestState requestState = new RequestState();
             requestState.Bind(requestHeader);
@@ -847,6 +862,11 @@ namespace OpenCIFS.Server
             CurrentRequest.FailedEntries = null;
             CurrentRequest.MustDisconnect = false;
 
+            if (requestPacket.Entries.Count > Options.MaximumCompoundRequests)
+            {
+                throw TerminateConnection("The compounded message chains more than MaximumCompoundRequests requests.");
+            }
+
             for (int index = 0; index < requestPacket.Entries.Count; index++)
             {
                 Smb2CompoundPacketEntry requestEntry = requestPacket.Entries[index];
@@ -854,6 +874,7 @@ namespace OpenCIFS.Server
                 int entryLength = requestHeader.NextCommand == 0
                     ? packetBytes.Length - offset
                     : checked((int)requestHeader.NextCommand);
+                ValidateRequestLength(requestHeader.Command, entryLength);
                 byte[]? signingKey = null;
                 bool requestMustBeSigned = !wasEncrypted && ShouldRequireSignedRequest(requestHeader, out signingKey);
 
@@ -972,7 +993,110 @@ namespace OpenCIFS.Server
             }
 
             wasEncrypted = true;
-            return Smb3MessageTransform.DecryptPacket(requestPacketBytes, decryptionKey, expectedSessionId: header.SessionId, cipher: _NegotiatedCipher);
+            byte[] plain = Smb3MessageTransform.DecryptPacket(requestPacketBytes, decryptionKey, expectedSessionId: header.SessionId, cipher: _NegotiatedCipher);
+            ValidateDecryptedRequestSessions(plain, header.SessionId);
+            return plain;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.2: when Connection.SupportsMultiCredit is FALSE (before NEGOTIATE completes, and on 2.0.2) a
+        /// request longer than 68 KiB terminates the connection; when it is TRUE, so does one longer than 68 KiB that
+        /// is not a READ, WRITE, IOCTL, QUERY_DIRECTORY, CHANGE_NOTIFY, QUERY_INFO or SET_INFO, and one of those longer
+        /// than the largest negotiated size (MaxTransactSize, MaxReadSize, MaxWriteSize) plus 256 bytes. The last bound
+        /// reads "Connection.MaxTransactSize+256" against the size each command may carry, so a WRITE of MaxWriteSize
+        /// and an IOCTL whose InputCount exceeds MaxTransactSize (failed with STATUS_INVALID_PARAMETER by 3.3.5.15)
+        /// still reach their command's checks.
+        /// </summary>
+        private void ValidateRequestLength(Smb2Command command, int length)
+        {
+            const int UnchargedRequestLimit = 68 * 1024;
+
+            if (length <= UnchargedRequestLimit)
+            {
+                return;
+            }
+
+            bool supportsMultiCredit = _NegotiatedDialect.HasValue && _NegotiatedDialect.Value >= SmbDialect.Smb21;
+
+            if (!supportsMultiCredit)
+            {
+                throw TerminateConnection("A request longer than 68 KiB arrived on a connection without multi-credit support ([MS-SMB2] 3.3.5.2).");
+            }
+
+            switch (command)
+            {
+                case Smb2Command.Read:
+                case Smb2Command.Write:
+                case Smb2Command.Ioctl:
+                case Smb2Command.QueryDirectory:
+                case Smb2Command.ChangeNotify:
+                case Smb2Command.QueryInfo:
+                case Smb2Command.SetInfo:
+                    break;
+                default:
+                    throw TerminateConnection("A " + command + " request longer than 68 KiB arrived ([MS-SMB2] 3.3.5.2).");
+            }
+
+            long largest = Math.Max(ImplementedMaxTransactSize, GetImplementedReadWriteSizeForCurrentDialect());
+
+            if (length > largest + 256)
+            {
+                throw TerminateConnection("A " + command + " request is longer than the negotiated maximum size plus 256 bytes ([MS-SMB2] 3.3.5.2).");
+            }
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.2.1.1: after decryption the server disconnects when the message is shorter than an SMB2
+        /// header, when the first request has SMB2_FLAGS_RELATED_OPERATIONS set or names a SessionId other than the
+        /// TRANSFORM_HEADER's (Request.TransformSessionId), when a later unrelated request names another SessionId,
+        /// or when a later request does not start on an 8-byte boundary. Without this check a request encrypted with
+        /// one session's key could name another session of the connection and run without that session's signature.
+        /// </summary>
+        private static void ValidateDecryptedRequestSessions(byte[] plain, ulong transformSessionId)
+        {
+            int offset = 0;
+            bool first = true;
+
+            while (true)
+            {
+                if (plain.Length - offset < Smb2HeaderLength)
+                {
+                    throw new ProtocolValidationException("A decrypted SMB2 request is shorter than an SMB2 header ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                if (BinaryPrimitives.ReadUInt32LittleEndian(plain.AsSpan(offset, 4)) != Smb2ProtocolIdentifier)
+                {
+                    throw new ProtocolValidationException("A decrypted request is not an SMB2 message ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                uint flags = BinaryPrimitives.ReadUInt32LittleEndian(plain.AsSpan(offset + 16, 4));
+                uint nextCommand = BinaryPrimitives.ReadUInt32LittleEndian(plain.AsSpan(offset + 20, 4));
+                ulong sessionId = BinaryPrimitives.ReadUInt64LittleEndian(plain.AsSpan(offset + 40, 8));
+                bool related = (flags & (uint)Smb2HeaderFlags.RelatedOperations) != 0;
+
+                if (first && related)
+                {
+                    throw new ProtocolValidationException("The first decrypted SMB2 request has SMB2_FLAGS_RELATED_OPERATIONS set ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                if ((first || !related) && sessionId != transformSessionId)
+                {
+                    throw new ProtocolValidationException("A decrypted SMB2 request names a SessionId other than the TRANSFORM_HEADER's ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                if (nextCommand == 0)
+                {
+                    return;
+                }
+
+                if ((nextCommand % 8) != 0 || nextCommand < Smb2HeaderLength || nextCommand > (uint)(plain.Length - offset))
+                {
+                    throw new ProtocolValidationException("A decrypted compounded SMB2 request does not start on an 8-byte boundary inside the message ([MS-SMB2] 3.3.5.2.1.1).", nameof(plain));
+                }
+
+                offset += (int)nextCommand;
+                first = false;
+            }
         }
 
         /// <summary>
@@ -1101,6 +1225,11 @@ namespace OpenCIFS.Server
                     if (_InFlightRequests.Remove(messageIds[index], out InFlightRequest? inFlight))
                     {
                         inFlight.CancelSource?.Dispose();
+
+                        if (inFlight.WentAsync)
+                        {
+                            _AsyncOperationCount--;
+                        }
                     }
                 }
             }
@@ -1193,11 +1322,38 @@ namespace OpenCIFS.Server
         /// </summary>
         private void GoAsync()
         {
+            TryGoAsync();
+        }
+
+        /// <summary>
+        /// <see cref="GoAsync" />, returning <c>false</c> when the connection already has
+        /// <see cref="OpenCifsServerOptions.MaximumAsyncOperationsPerConnection" /> asynchronous operations outstanding
+        /// (requests that were sent an interim response and pending CHANGE_NOTIFY requests). The request then gets no
+        /// interim response: a wait bounded by a timeout runs synchronously, holding the client's credits, and a wait
+        /// that is not fails with STATUS_INSUFFICIENT_RESOURCES ([MS-SMB2] 3.3.4.2).
+        /// </summary>
+        private bool TryGoAsync()
+        {
             RequestContext? context = _RequestContext.Value;
 
             if (context == null || !context.AllowAsync || context.AsyncCandidateHeader == null || context.InterimHeader != null)
             {
-                return;
+                return true;
+            }
+
+            lock (_ConnectionSync)
+            {
+                if (_AsyncOperationCount + _PendingChangeNotifySubscriptions.Count >= Options.MaximumAsyncOperationsPerConnection)
+                {
+                    WriteDiagnostic("Request " + context.AsyncCandidateHeader.Command + " was not made asynchronous: the connection has reached MaximumAsyncOperationsPerConnection.");
+                    return false;
+                }
+
+                if (_InFlightRequests.TryGetValue(context.AsyncCandidateHeader.MessageId, out InFlightRequest? inFlight))
+                {
+                    inFlight.WentAsync = true;
+                    _AsyncOperationCount++;
+                }
             }
 
             Smb2Header interimHeader = CreateInterimAsyncResponseHeader(context.AsyncCandidateHeader);
@@ -1209,6 +1365,15 @@ namespace OpenCIFS.Server
                 Header = interimHeader,
                 Payload = interimErrorResponse.ToByteArray()
             }, OpenCifsServerTelemetry.AsyncKindInterim);
+            return true;
+        }
+
+        private bool AsyncOperationLimitReached()
+        {
+            lock (_ConnectionSync)
+            {
+                return _AsyncOperationCount + _PendingChangeNotifySubscriptions.Count >= Options.MaximumAsyncOperationsPerConnection;
+            }
         }
 
         private bool TryGetPendingRequestHeader(ulong messageId, out Smb2Header? header)
@@ -1286,6 +1451,13 @@ namespace OpenCIFS.Server
                 {
                     return CreateChangeNotifyErrorResponse(requestHeader, NtStatus.Cancelled, requestHeader.SessionId, requestHeader.TreeId);
                 }
+            }
+
+            // [MS-SMB2] 3.3.4.2: a CHANGE_NOTIFY that would go asynchronous beyond
+            // OpenCifsServerOptions.MaximumAsyncOperationsPerConnection fails with STATUS_INSUFFICIENT_RESOURCES.
+            if (AsyncOperationLimitReached())
+            {
+                return CreateChangeNotifyErrorResponse(requestHeader, NtStatus.InsufficientResources, requestHeader.SessionId, requestHeader.TreeId);
             }
 
             PendingChangeNotifySubscription subscription = new PendingChangeNotifySubscription
@@ -1771,6 +1943,16 @@ namespace OpenCIFS.Server
                 return CreateSessionSetupResult(NtStatus.RequestNotAccepted, sessionId, new Smb2SessionSetupResponse());
             }
 
+            // [MS-SMB2] 3.3.5.5: a SESSION_SETUP that would create a session beyond
+            // OpenCifsServerOptions.MaximumSessionsPerConnection fails with STATUS_INSUFFICIENT_RESOURCES.
+            if (sessionId == 0 && _Sessions.Count >= Options.MaximumSessionsPerConnection)
+            {
+                WriteDiagnostic("Session setup refused with STATUS_INSUFFICIENT_RESOURCES: the connection has reached MaximumSessionsPerConnection.");
+                OpenCifsServerSessionSetupResult limited = CreateSessionSetupResult(NtStatus.InsufficientResources, 0, new Smb2SessionSetupResponse());
+                OpenCifsServerTelemetry.RecordAuthAttempt(OpenCifsTelemetryFormat.Unknown, limited.Status, limited.Response.SessionFlags);
+                return limited;
+            }
+
             if (sessionId == 0)
             {
                 OpenCifsServerSessionSetupResult beginResult = BeginSessionSetup(request);
@@ -2081,6 +2263,13 @@ namespace OpenCIFS.Server
             if ((request.Locks[0].Flags & Smb2LockFlags.Unlock) != 0)
             {
                 lockStatus = await ApplyUnlocksAsync(openRecord, request.Locks, cancellationToken).ConfigureAwait(false);
+            }
+            else if (await CountLocksHeldAsync(openRecord, cancellationToken).ConfigureAwait(false) + (long)request.Locks.Length > Options.MaximumLocksPerOpen)
+            {
+                // A LOCK that would take the open past OpenCifsServerOptions.MaximumLocksPerOpen fails with
+                // STATUS_INSUFFICIENT_RESOURCES ([MS-SMB2] 3.3.5.14) before any of its locks is taken.
+                WriteDiagnostic("LOCK refused with STATUS_INSUFFICIENT_RESOURCES: the open would hold more than MaximumLocksPerOpen locks.");
+                lockStatus = NtStatus.InsufficientResources;
             }
             else
             {
@@ -2862,6 +3051,7 @@ namespace OpenCIFS.Server
             }
 
             sessionRecord.State.Authenticate();
+            Volatile.Write(ref _SessionAuthenticated, 1);
             sessionRecord.PreauthHash = null;
 
             byte[] responseSecurityBuffer = encodeSpnegoResponse
@@ -4025,6 +4215,22 @@ namespace OpenCIFS.Server
 
                 if (CommandRequiresFileId(requestHeader.Command) && context.PreviousStatus != NtStatus.Success && (context.HasFileId || context.PreviousCouldGenerateFileId))
                 {
+                    if (requestHeader.Command == Smb2Command.Close && context.HasFileId)
+                    {
+                        // [MS-SMB2] 3.3.5.2.7.2: the CLOSE takes the error of the failed operation before it, but the
+                        // open the chain generated or named is still closed, as Samba does. A client sends CREATE,
+                        // SET_INFO, CLOSE for rmdir and link and treats the CLOSE as done whatever its status, so a
+                        // SET_INFO that fails (a non-empty directory, an unsupported hard link) would otherwise leave
+                        // the open behind for the life of the session, and the file or directory undeletable.
+                        Smb2CloseRequest releaseRequest = new Smb2CloseRequest
+                        {
+                            PersistentFileId = context.PersistentFileId,
+                            VolatileFileId = context.VolatileFileId
+                        };
+
+                        await HandleCloseAsync(effectiveHeader.SessionId, effectiveHeader.TreeId, releaseRequest, cancellationToken).ConfigureAwait(false);
+                    }
+
                     return CreateRelatedErrorResponseEntry(effectiveHeader, requestHeader.Command, context.PreviousStatus, context, responseFlags);
                 }
             }
@@ -6275,6 +6481,8 @@ namespace OpenCIFS.Server
             public bool CancelRequested { get; set; }
 
             public CancellationTokenSource? CancelSource { get; set; }
+
+            public bool WentAsync { get; set; }
         }
 
         private sealed class ServerSessionRecord

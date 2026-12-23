@@ -221,7 +221,8 @@ namespace OpenCIFS.Client
 
             try
             {
-                await _CloseAsync(openHandle, CancellationToken.None).ConfigureAwait(false);
+                using CancellationTokenSource timeout = new CancellationTokenSource(_Options.DisconnectTimeoutMs);
+                await _CloseAsync(openHandle, timeout.Token).ConfigureAwait(false);
             }
             catch
             {
@@ -237,7 +238,8 @@ namespace OpenCIFS.Client
 
             try
             {
-                await _DisconnectTreeAsync(treeHandle, CancellationToken.None).ConfigureAwait(false);
+                using CancellationTokenSource timeout = new CancellationTokenSource(_Options.DisconnectTimeoutMs);
+                await _DisconnectTreeAsync(treeHandle, timeout.Token).ConfigureAwait(false);
             }
             catch
             {

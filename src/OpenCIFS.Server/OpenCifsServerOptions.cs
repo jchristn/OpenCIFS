@@ -365,6 +365,263 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// Most connections the direct-TCP listener serves at once. A connection accepted beyond it is closed at once,
+        /// before anything is read from it.
+        /// Default value: <c>1024</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>1,000,000</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int MaximumConnections
+        {
+            get
+            {
+                return _MaximumConnections;
+            }
+            set
+            {
+                if (value < 1 || value > 1_000_000)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(MaximumConnections), "MaximumConnections must be between 1 and 1,000,000.");
+                }
+
+                _MaximumConnections = value;
+            }
+        }
+
+        /// <summary>
+        /// Most sessions one connection may hold, counting those still being set up. A SESSION_SETUP that would create
+        /// another fails with STATUS_INSUFFICIENT_RESOURCES ([MS-SMB2] 3.3.5.5); reauthentication and channel binding
+        /// create no session and are not counted.
+        /// Default value: <c>64</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>65,535</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int MaximumSessionsPerConnection
+        {
+            get
+            {
+                return _MaximumSessionsPerConnection;
+            }
+            set
+            {
+                if (value < 1 || value > 65_535)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(MaximumSessionsPerConnection), "MaximumSessionsPerConnection must be between 1 and 65,535.");
+                }
+
+                _MaximumSessionsPerConnection = value;
+            }
+        }
+
+        /// <summary>
+        /// Most tree connects one session may hold. A TREE_CONNECT beyond it fails with STATUS_INSUFFICIENT_RESOURCES
+        /// ([MS-SMB2] 3.3.5.7).
+        /// Default value: <c>1024</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>65,535</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int MaximumTreeConnectsPerSession
+        {
+            get
+            {
+                return _MaximumTreeConnectsPerSession;
+            }
+            set
+            {
+                if (value < 1 || value > 65_535)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(MaximumTreeConnectsPerSession), "MaximumTreeConnectsPerSession must be between 1 and 65,535.");
+                }
+
+                _MaximumTreeConnectsPerSession = value;
+            }
+        }
+
+        /// <summary>
+        /// Most opens one session may hold across its tree connects. A CREATE beyond it fails with
+        /// STATUS_INSUFFICIENT_RESOURCES ([MS-SMB2] 3.3.5.9).
+        /// Default value: <c>16384</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>1,000,000</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int MaximumOpensPerSession
+        {
+            get
+            {
+                return _MaximumOpensPerSession;
+            }
+            set
+            {
+                if (value < 1 || value > 1_000_000)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(MaximumOpensPerSession), "MaximumOpensPerSession must be between 1 and 1,000,000.");
+                }
+
+                _MaximumOpensPerSession = value;
+            }
+        }
+
+        /// <summary>
+        /// Most opens one tree connect may hold. A CREATE beyond it fails with STATUS_INSUFFICIENT_RESOURCES
+        /// ([MS-SMB2] 3.3.5.9).
+        /// Default value: <c>16384</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>1,000,000</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int MaximumOpensPerTreeConnect
+        {
+            get
+            {
+                return _MaximumOpensPerTreeConnect;
+            }
+            set
+            {
+                if (value < 1 || value > 1_000_000)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(MaximumOpensPerTreeConnect), "MaximumOpensPerTreeConnect must be between 1 and 1,000,000.");
+                }
+
+                _MaximumOpensPerTreeConnect = value;
+            }
+        }
+
+        /// <summary>
+        /// Most asynchronous operations one connection may have outstanding: requests that were sent an interim
+        /// STATUS_PENDING response and pending CHANGE_NOTIFY requests ([MS-SMB2] 3.3.4.2; Windows Server's blocking
+        /// operation credit defaults to 512). Beyond it a CHANGE_NOTIFY or a blocking byte-range lock fails with
+        /// STATUS_INSUFFICIENT_RESOURCES, and a wait for an oplock or lease break acknowledgment runs without an interim
+        /// response, so it holds the client's credits until it ends.
+        /// Default value: <c>512</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>65,535</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int MaximumAsyncOperationsPerConnection
+        {
+            get
+            {
+                return _MaximumAsyncOperationsPerConnection;
+            }
+            set
+            {
+                if (value < 1 || value > 65_535)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(MaximumAsyncOperationsPerConnection), "MaximumAsyncOperationsPerConnection must be between 1 and 65,535.");
+                }
+
+                _MaximumAsyncOperationsPerConnection = value;
+            }
+        }
+
+        /// <summary>
+        /// Most byte-range locks one open may hold. A LOCK request that would take the open past it fails with
+        /// STATUS_INSUFFICIENT_RESOURCES ([MS-SMB2] 3.3.5.14) and takes none of its locks.
+        /// Default value: <c>65536</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>1,000,000</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int MaximumLocksPerOpen
+        {
+            get
+            {
+                return _MaximumLocksPerOpen;
+            }
+            set
+            {
+                if (value < 1 || value > 1_000_000)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(MaximumLocksPerOpen), "MaximumLocksPerOpen must be between 1 and 1,000,000.");
+                }
+
+                _MaximumLocksPerOpen = value;
+            }
+        }
+
+        /// <summary>
+        /// Most requests one compounded message may chain ([MS-SMB2] 3.3.5.2.7). A message with more disconnects the
+        /// connection before any of them is processed. A CANCEL consumes no credit, so without this bound one frame
+        /// could chain thousands of them.
+        /// Default value: <c>256</c>.
+        /// Minimum value: <c>1</c>.
+        /// Maximum value: <c>65,535</c>.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public int MaximumCompoundRequests
+        {
+            get
+            {
+                return _MaximumCompoundRequests;
+            }
+            set
+            {
+                if (value < 1 || value > 65_535)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(MaximumCompoundRequests), "MaximumCompoundRequests must be between 1 and 65,535.");
+                }
+
+                _MaximumCompoundRequests = value;
+            }
+        }
+
+        /// <summary>
+        /// Longest time a direct-TCP frame may take to arrive once its first byte has been received. A client that
+        /// starts a frame and then sends the rest too slowly, or never, is disconnected instead of holding the connection
+        /// and its buffer open. The time between frames is not limited by this setting.
+        /// Default value: 60 seconds.
+        /// Minimum value: 100 milliseconds.
+        /// Maximum value: 1 day, or <see cref="System.Threading.Timeout.InfiniteTimeSpan" /> for no limit.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public TimeSpan FrameReceiveTimeout
+        {
+            get
+            {
+                return _FrameReceiveTimeout;
+            }
+            set
+            {
+                if (value != System.Threading.Timeout.InfiniteTimeSpan && (value < TimeSpan.FromMilliseconds(100) || value > TimeSpan.FromDays(1)))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(FrameReceiveTimeout), "FrameReceiveTimeout must be between 100 milliseconds and 1 day, or infinite.");
+                }
+
+                _FrameReceiveTimeout = value;
+            }
+        }
+
+        /// <summary>
+        /// Longest time a connection may stay open without completing a SESSION_SETUP: a connection that has no
+        /// authenticated session this long after it was accepted is disconnected. Once a session has been established
+        /// the connection is not timed again.
+        /// Default value: 2 minutes.
+        /// Minimum value: 100 milliseconds.
+        /// Maximum value: 1 day, or <see cref="System.Threading.Timeout.InfiniteTimeSpan" /> for no limit.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is outside the allowed range.</exception>
+        public TimeSpan UnauthenticatedConnectionTimeout
+        {
+            get
+            {
+                return _UnauthenticatedConnectionTimeout;
+            }
+            set
+            {
+                if (value != System.Threading.Timeout.InfiniteTimeSpan && (value < TimeSpan.FromMilliseconds(100) || value > TimeSpan.FromDays(1)))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(UnauthenticatedConnectionTimeout), "UnauthenticatedConnectionTimeout must be between 100 milliseconds and 1 day, or infinite.");
+                }
+
+                _UnauthenticatedConnectionTimeout = value;
+            }
+        }
+
+        /// <summary>
         /// Most directory entries the server asks a share's file system for in one
         /// <see cref="IOpenCifsFileSystem.EnumerateDirectoryAsync" /> call while answering QUERY_DIRECTORY.
         /// Default value: <c>256</c>.
@@ -512,6 +769,16 @@ namespace OpenCIFS.Server
         private int _BindPort = 4450;
         private int _MaximumCredits = 64;
         private int _DirectoryEnumerationPageSize = 256;
+        private int _MaximumConnections = 1024;
+        private int _MaximumSessionsPerConnection = 64;
+        private int _MaximumTreeConnectsPerSession = 1024;
+        private int _MaximumOpensPerSession = 16384;
+        private int _MaximumOpensPerTreeConnect = 16384;
+        private int _MaximumAsyncOperationsPerConnection = 512;
+        private int _MaximumLocksPerOpen = 65536;
+        private int _MaximumCompoundRequests = 256;
+        private TimeSpan _FrameReceiveTimeout = TimeSpan.FromSeconds(60);
+        private TimeSpan _UnauthenticatedConnectionTimeout = TimeSpan.FromMinutes(2);
         private string? _InstanceId;
         private TimeSpan _InstanceLeaseDuration = TimeSpan.FromSeconds(30);
         private TimeSpan _BreakAcknowledgmentTimeout = TimeSpan.FromSeconds(35);

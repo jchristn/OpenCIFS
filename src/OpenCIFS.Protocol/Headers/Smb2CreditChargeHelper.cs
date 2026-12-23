@@ -47,8 +47,10 @@ namespace OpenCIFS.Protocol
                 return 1;
             }
 
-            uint credits = checked((length + BytesPerCredit - 1U) / BytesPerCredit);
-            return checked((ushort)Math.Clamp((int)credits, 1, UInt16.MaxValue));
+            // [MS-SMB2] 3.1.5.2: (max(payload, response) - 1) / 65536 + 1, computed without overflow for lengths
+            // near 4 GiB and capped at the largest CreditCharge a header can carry.
+            ulong credits = ((ulong)(length - 1U) / BytesPerCredit) + 1UL;
+            return (ushort)Math.Min(credits, UInt16.MaxValue);
         }
 
         /// <summary>

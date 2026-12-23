@@ -106,7 +106,7 @@ namespace OpenCIFS.Security
                 throw new ProtocolEncodingException("The SMB3 transform packet does not contain an encrypted SMB2 payload.");
             }
 
-            if (header.OriginalMessageSize == 0 || encryptedPayloadLength != checked((int)header.OriginalMessageSize))
+            if (header.OriginalMessageSize == 0 || (uint)encryptedPayloadLength != header.OriginalMessageSize)
             {
                 throw new ProtocolEncodingException("The SMB3 transform packet payload length does not match the declared original message size.");
             }

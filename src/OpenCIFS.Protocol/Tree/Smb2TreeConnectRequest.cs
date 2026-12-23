@@ -91,7 +91,15 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The SMB2 tree-connect request path bytes are invalid.");
             }
 
-            request.Path = Encoding.Unicode.GetString(buffer.Slice(relativePathOffset, pathLength).ToArray());
+            string path = Encoding.Unicode.GetString(buffer.Slice(relativePathOffset, pathLength).ToArray());
+
+            // [MS-SMB2] 2.2.9: the Buffer holds the path of the share; an empty or blank path is malformed.
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                throw new ProtocolEncodingException("The SMB2 tree-connect request path is empty.");
+            }
+
+            request.Path = path;
             return request;
         }
 

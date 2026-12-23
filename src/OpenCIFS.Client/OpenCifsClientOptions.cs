@@ -112,6 +112,30 @@ namespace OpenCIFS.Client
         }
 
         /// <summary>
+        /// Request expiration in milliseconds ([MS-SMB2] 3.2.6.1 Request Expiration Timer): a request that has neither a
+        /// response nor an interim STATUS_PENDING response this long after it was sent is failed with
+        /// <see cref="OpenCifsClientTransportException" /> (<see cref="OpenCifsClientTransportException.IsTimeout" /> is
+        /// <c>true</c>) and the connection is closed, as 3.2.6.1 allows, because the server is no longer answering. A
+        /// request answered with an interim response (a blocking LOCK, a CHANGE_NOTIFY, a CREATE waiting for a break) is
+        /// not expired ([MS-SMB2] 3.2.5.1.5); its caller's cancellation token bounds it. The same bound applies to the
+        /// drain of responses to requests whose callers were cancelled. <c>0</c> turns expiration off.
+        /// Default value: <c>60000</c>.
+        /// Minimum value: <c>1000</c> (or <c>0</c>); smaller positive values are raised to it.
+        /// Maximum value: <c>86400000</c>.
+        /// </summary>
+        public int RequestTimeoutMs
+        {
+            get
+            {
+                return _RequestTimeoutMs;
+            }
+            set
+            {
+                _RequestTimeoutMs = value <= 0 ? 0 : Math.Clamp(value, 1000, 86400000);
+            }
+        }
+
+        /// <summary>
         /// Optional DFS site name to include in bounded DFS_GET_REFERRALS_EX requests.
         /// Default value: an empty string.
         /// </summary>
@@ -151,6 +175,7 @@ namespace OpenCIFS.Client
         private int _ServerPort = 445;
         private int _ConnectTimeoutMs = 30000;
         private int _DisconnectTimeoutMs = 5000;
+        private int _RequestTimeoutMs = 60000;
         private int _DfsReferralCacheCapacity = 128;
     }
 }

@@ -210,6 +210,14 @@
         }
 
         /// <summary>
+        /// Largest number of credits the client keeps in its sequence window ([MS-SMB2] 3.2.4.1.6, 3.2.5.1.4): 65535,
+        /// the largest CreditRequest a request can carry. Grants beyond it are ignored.
+        /// </summary>
+        public const int MaximumCreditWindow = UInt16.MaxValue;
+
+        private const uint DecryptedSmb2ProtocolId = 0x424D53FEU;
+
+        /// <summary>
         /// Currently available SMB2 request credits.
         /// </summary>
         public int AvailableCredits
@@ -557,7 +565,73 @@
             }
 
             Smb2TransformHeader header = Smb2TransformHeader.ReadFrom(packetBytes);
-            return Smb3MessageTransform.DecryptPacket(packetBytes, GetSessionDecryptionKey(header.SessionId), expectedSessionId: SessionId, cipher: _NegotiatedCipher);
+            byte[] decryptionKey;
+
+            try
+            {
+                decryptionKey = GetSessionDecryptionKey(header.SessionId);
+            }
+            catch (OpenCifsClientStateException exception)
+            {
+                // [MS-SMB2] 3.2.5.1.1.1: a transform whose SessionId names no session with keys disconnects.
+                throw new ProtocolValidationException("The SMB3 transform header names session 0x" + header.SessionId.ToString("X16") + ", which has no decryption key on this connection ([MS-SMB2] 3.2.5.1.1.1): " + exception.Message, nameof(packetBytes));
+            }
+
+            byte[] plain = Smb3MessageTransform.DecryptPacket(packetBytes, decryptionKey, expectedSessionId: SessionId, cipher: _NegotiatedCipher);
+            ValidateDecryptedPacket(plain, header.SessionId);
+            return plain;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.2.5.1.1.1: after a transform decrypts, a nested transform disconnects, and so does a message whose
+        /// SMB2 header (every header of a compounded response) names another session than the transform header, or a
+        /// compounded response that does not start on an 8-byte boundary. Compression is not negotiated, so a nested
+        /// compression transform is refused as well.
+        /// </summary>
+        private static void ValidateDecryptedPacket(byte[] plain, ulong transformSessionId)
+        {
+            if (plain.Length < ProtocolConstants.Smb2HeaderLength)
+            {
+                throw new ProtocolValidationException("The decrypted SMB3 message is shorter than an SMB2 header ([MS-SMB2] 3.2.5.1.1.1).", nameof(plain));
+            }
+
+            uint protocolId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(plain.AsSpan(0, 4));
+
+            if (protocolId != DecryptedSmb2ProtocolId)
+            {
+                throw new ProtocolValidationException("The decrypted SMB3 message carries ProtocolId 0x" + protocolId.ToString("X8") + " instead of an SMB2 header; a nested transform disconnects ([MS-SMB2] 3.2.5.1.1.1).", nameof(plain));
+            }
+
+            int offset = 0;
+
+            while (true)
+            {
+                if (offset + ProtocolConstants.Smb2HeaderLength > plain.Length)
+                {
+                    throw new ProtocolValidationException("A compounded response in the decrypted SMB3 message runs past its end ([MS-SMB2] 3.2.5.1.1.1).", nameof(plain));
+                }
+
+                ulong sessionId = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(plain.AsSpan(offset + 40, 8));
+
+                if (sessionId != transformSessionId)
+                {
+                    throw new ProtocolValidationException("The decrypted SMB2 header names session 0x" + sessionId.ToString("X16") + ", not the transform header's session 0x" + transformSessionId.ToString("X16") + " ([MS-SMB2] 3.2.5.1.1.1).", nameof(plain));
+                }
+
+                uint nextCommand = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(plain.AsSpan(offset + 20, 4));
+
+                if (nextCommand == 0)
+                {
+                    return;
+                }
+
+                if ((nextCommand & 7) != 0 || nextCommand < ProtocolConstants.Smb2HeaderLength || (long)offset + nextCommand > plain.Length)
+                {
+                    throw new ProtocolValidationException("A compounded response in the decrypted SMB3 message does not start on an 8-byte boundary inside the message ([MS-SMB2] 3.2.5.1.1.1).", nameof(plain));
+                }
+
+                offset += (int)nextCommand;
+            }
         }
 
         /// <summary>
@@ -1182,7 +1256,7 @@
             {
                 legacyChallengeToken = OpenCifsNtlmChallengeToken.ReadFrom(responseToken.ResponseToken);
             }
-            catch (ProtocolEncodingException exception)
+            catch (Exception exception) when (exception is ProtocolEncodingException || exception is ArgumentException)
             {
                 throw new OpenCifsClientProtocolException("The server challenge token is not a valid OpenCIFS NTLM challenge token.", exception);
             }
@@ -3085,11 +3159,18 @@
 
         private void GrantCredits(ushort creditCount)
         {
-            if (creditCount == 0)
+            // [MS-SMB2] 3.2.5.1.4 adds every granted credit to Connection.SequenceWindow. The window is bounded: credits
+            // beyond MaximumCreditWindow are not taken, so a server that grants without limit cannot grow the
+            // sequence window (and its message identifier queue) without bound or overflow the credit count.
+            int room = MaximumCreditWindow - _ConnectionState.Credits.AvailableCredits;
+            int accepted = Math.Min((int)creditCount, Math.Max(0, room));
+
+            if (accepted == 0)
             {
                 return;
             }
 
+            creditCount = (ushort)accepted;
             _ConnectionState.Credits.Grant(creditCount);
 
             for (ushort index = 0; index < creditCount; index++)

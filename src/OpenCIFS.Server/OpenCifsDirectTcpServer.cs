@@ -69,6 +69,18 @@
         public OpenCifsServerSharedState SharedState { get; }
 
         /// <summary>
+        /// Number of accepted connections that have not finished closing: their sessions, opens and locks are
+        /// released by the time a connection stops counting. Thread-safe.
+        /// </summary>
+        public int ActiveConnectionCount
+        {
+            get
+            {
+                return Volatile.Read(ref _ActiveConnections);
+            }
+        }
+
+        /// <summary>
         /// Break the oplocks and leases that opens of a file hold, on this instance and on every other instance sharing
         /// its store, before something outside SMB uses the file (see
         /// <see cref="OpenCifsServerSharedState.BreakFileCachingAsync" />).
@@ -147,6 +159,15 @@
                             break;
                         }
 
+                        // OpenCifsServerOptions.MaximumConnections: a connection beyond it is closed before anything
+                        // is read from it.
+                        if (ActiveConnectionCount >= _Options.MaximumConnections)
+                        {
+                            OpenCifsServerTelemetry.ConnectionClosed(OpenCifsServerTelemetry.ConnectionOpened(), OpenCifsServerTelemetry.CloseReasonLimit);
+                            client.Dispose();
+                            continue;
+                        }
+
                         TrackConnectionTask(HandleClientAsync(client, cancellationToken));
                     }
                 }
@@ -174,10 +195,28 @@
             }
         }
 
+        /// <summary>
+        /// Number of connection tasks the listener still tracks (running ones plus finished ones not yet pruned). For
+        /// tests: it stays near <see cref="ActiveConnectionCount" /> however many connections came and went.
+        /// </summary>
+        internal int TrackedConnectionTaskCount
+        {
+            get
+            {
+                lock (_ConnectionSync)
+                {
+                    return _ConnectionTasks.Count;
+                }
+            }
+        }
+
         private void TrackConnectionTask(Task task)
         {
             lock (_ConnectionSync)
             {
+                // Finished connections are dropped as new ones arrive, so the list holds live connections only and
+                // does not grow with every connection a long-running listener has accepted.
+                _ConnectionTasks.RemoveAll(candidate => candidate.IsCompleted);
                 _ConnectionTasks.Add(task);
             }
         }
@@ -202,6 +241,20 @@
 
         private async Task HandleClientAsync(TcpClient client, CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _ActiveConnections);
+
+            try
+            {
+                await HandleClientCoreAsync(client, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _ActiveConnections);
+            }
+        }
+
+        private async Task HandleClientCoreAsync(TcpClient client, CancellationToken cancellationToken)
+        {
             // Each connection's packets are independent root traces; never parent them on whatever span started the listener.
             Activity.Current = null;
             long connectionTelemetryStart = OpenCifsServerTelemetry.ConnectionOpened();
@@ -213,12 +266,24 @@
             {
                 client.NoDelay = true;
                 using NetworkStream networkStream = client.GetStream();
-                FramedPipeConnection connection = FramedPipeConnection.Create(networkStream, new DirectTcpFrameProtocol());
+                // [MS-SMB2] 3.3.5.2: before a session is established no legitimate request is longer than 68 KiB (a
+                // longer one terminates the connection), so frames are capped near that until one is, and an
+                // unauthenticated client cannot make the server buffer full-size frames.
+                DirectTcpFrameProtocol frameProtocol = new DirectTcpFrameProtocol
+                {
+                    MaximumFrameLength = UnauthenticatedMaximumFrameLength
+                };
+                FramedPipeConnectionOptions connectionOptions = new FramedPipeConnectionOptions
+                {
+                    FrameReceiveTimeout = _Options.FrameReceiveTimeout
+                };
+                FramedPipeConnection connection = FramedPipeConnection.Create(networkStream, frameProtocol, connectionOptions);
                 OpenCifsServerHost host = _HostFactory();
                 host.RemoteEndPoint = peerEndPoint;
-                ConnectionContext context = new ConnectionContext(host, connection, connectionCancellation, peerEndPoint, localPort);
+                ConnectionContext context = new ConnectionContext(host, connection, connectionCancellation, peerEndPoint, localPort, frameProtocol);
                 connection.Start();
                 Task flushTask = FlushAsyncResponsesLoopAsync(context);
+                Task authenticationWatch = WatchAuthenticationAsync(context, _Options.UnauthenticatedConnectionTimeout);
 
                 try
                 {
@@ -232,6 +297,19 @@
                         try
                         {
                             requestPayload = await connection.ReadAsync(context.Token).ConfigureAwait(false);
+                        }
+                        catch (ChannelClosedException exception) when (exception.InnerException is TimeoutException)
+                        {
+                            // OpenCifsServerOptions.FrameReceiveTimeout: a frame started and did not finish in time.
+                            context.Fault(OpenCifsServerTelemetry.CloseReasonTimeout, null);
+                            break;
+                        }
+                        catch (ChannelClosedException exception) when (exception.InnerException is ProtocolValidationException)
+                        {
+                            // The peer closed the transport partway through a frame: a malformed request, so the
+                            // connection is dropped ([MS-SMB2] 3.3.5.2), but nothing in the server failed.
+                            context.Fault(OpenCifsServerTelemetry.CloseReasonProtocolError, null);
+                            break;
                         }
                         catch (ChannelClosedException)
                         {
@@ -280,6 +358,8 @@
                     {
                     }
 
+                    await authenticationWatch.ConfigureAwait(false);
+
                     string closeReason = context.CloseReason;
 
                     if (closeReason == OpenCifsServerTelemetry.CloseReasonClientClosed && cancellationToken.IsCancellationRequested)
@@ -327,6 +407,10 @@
                     }
                     catch (IOException)
                     {
+                    }
+                    catch (ProtocolValidationException)
+                    {
+                        // The read loop ended on a frame the peer never finished; that was handled as a disconnect above.
                     }
                     catch (Exception exception) when (context.FaultException != null)
                     {
@@ -397,6 +481,13 @@
 
                         packetScope.BeginStage(OpenCifsServerTelemetry.StageDispatch);
                         responsePayload = await DispatchDecodedAsync(host, packet, packetScope, context.Token).ConfigureAwait(false);
+
+                        // Full-size frames are allowed from the first established session on, before its SESSION_SETUP
+                        // response is sent, so the client's next request is read with the larger limit.
+                        if (packet.IsSetup && host.HasAuthenticatedSession)
+                        {
+                            context.FrameProtocol.MaximumFrameLength = AuthenticatedMaximumFrameLength;
+                        }
                     }
 
                     if (responsePayload != null)
@@ -492,6 +583,32 @@
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 context.Fault(OpenCifsServerTelemetry.CloseReasonServerError, exception);
+            }
+        }
+
+        /// <summary>
+        /// OpenCifsServerOptions.UnauthenticatedConnectionTimeout: close a connection that has not completed a
+        /// SESSION_SETUP within the timeout of being accepted.
+        /// </summary>
+        private static async Task WatchAuthenticationAsync(ConnectionContext context, TimeSpan timeout)
+        {
+            if (timeout == Timeout.InfiniteTimeSpan)
+            {
+                return;
+            }
+
+            try
+            {
+                await Task.Delay(timeout, context.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (!context.Host.HasAuthenticatedSession)
+            {
+                context.Fault(OpenCifsServerTelemetry.CloseReasonTimeout, null);
             }
         }
 
@@ -885,12 +1002,19 @@
             throw new OpenCifsServerConfigurationException("The configured bind address could not be resolved to an IP endpoint.");
         }
 
+        // 68 KiB ([MS-SMB2] 3.3.5.2) and a TRANSFORM_HEADER, rounded up.
+        private const int UnauthenticatedMaximumFrameLength = 70 * 1024;
+
+        // The largest READ or WRITE (1 MiB) with room for its headers and a compounded request.
+        private const int AuthenticatedMaximumFrameLength = (1024 * 1024) + (64 * 1024);
+
         private readonly object _ConnectionSync = new object();
         private readonly List<Task> _ConnectionTasks = new List<Task>();
         private readonly Action<Exception> _ExceptionHandler;
         private readonly Func<OpenCifsServerHost> _HostFactory;
         private readonly OpenCifsServerOptions _Options;
         private int _IsRunning;
+        private int _ActiveConnections;
 
         /// <summary>
         /// A packet after decoding: its SMB2 form (null for an SMB1 negotiate) and the message identifiers it carries.
@@ -922,7 +1046,7 @@
         /// </summary>
         private sealed class ConnectionContext
         {
-            public ConnectionContext(OpenCifsServerHost host, FramedPipeConnection connection, CancellationTokenSource cancellation, IPEndPoint? peerEndPoint, int localPort)
+            public ConnectionContext(OpenCifsServerHost host, FramedPipeConnection connection, CancellationTokenSource cancellation, IPEndPoint? peerEndPoint, int localPort, DirectTcpFrameProtocol frameProtocol)
             {
                 Host = host;
                 Connection = connection;
@@ -930,9 +1054,12 @@
                 PeerEndPoint = peerEndPoint;
                 LocalPort = localPort;
                 Token = cancellation.Token;
+                FrameProtocol = frameProtocol;
             }
 
             public OpenCifsServerHost Host { get; }
+
+            public DirectTcpFrameProtocol FrameProtocol { get; }
 
             public FramedPipeConnection Connection { get; }
 

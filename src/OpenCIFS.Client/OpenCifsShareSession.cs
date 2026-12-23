@@ -267,7 +267,7 @@
         {
             try
             {
-                await _Client.Connection.CloseAsync(openHandle, cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                await _Client.Connection.CloseWithinDisconnectTimeoutAsync(openHandle).ConfigureAwait(false);
             }
             catch
             {
@@ -332,7 +332,7 @@
 
             try
             {
-                await Connection.TreeDisconnectAsync(treeHandle, CancellationToken.None).ConfigureAwait(false);
+                await Connection.TreeDisconnectWithinDisconnectTimeoutAsync(treeHandle).ConfigureAwait(false);
             }
             catch
             {

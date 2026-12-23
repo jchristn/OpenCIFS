@@ -205,8 +205,8 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The SMB2 create request create-context length exceeds the supported maximum.");
             }
 
-            int relativeCreateContextsOffset = checked((int)createContextsOffset) - ProtocolConstants.Smb2HeaderLength;
-            int createContextsLengthValue = checked((int)createContextsLength);
+            int relativeCreateContextsOffset = ProtocolLength.ToInt32(createContextsOffset, "The createContextsOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
+            int createContextsLengthValue = ProtocolLength.ToInt32(createContextsLength, "The createContextsLength field is larger than any SMB2 message.");
 
             if (relativeCreateContextsOffset < FixedBodyLength)
             {

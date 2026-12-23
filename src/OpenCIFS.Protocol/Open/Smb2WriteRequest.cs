@@ -146,7 +146,7 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The SMB2 write request data length exceeds the supported maximum.");
             }
 
-            int dataLengthValue = checked((int)dataLength);
+            int dataLengthValue = ProtocolLength.ToInt32(dataLength, "The dataLength field is larger than any SMB2 message.");
 
             if (dataLengthValue == 0)
             {

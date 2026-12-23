@@ -97,7 +97,7 @@ namespace OpenCIFS.Protocol
                 int nameOffsetValue = nameOffset;
                 int nameLengthValue = nameLength;
                 int dataOffsetValue = dataOffset;
-                int dataLengthValue = checked((int)dataLength);
+                int dataLengthValue = ProtocolLength.ToInt32(dataLength, "The dataLength field is larger than any SMB2 message.");
 
                 if (nameOffsetValue + nameLengthValue > contextBuffer.Length)
                 {
@@ -111,7 +111,7 @@ namespace OpenCIFS.Protocol
                         throw new ProtocolEncodingException("The SMB2 create-context data offset is invalid.");
                     }
 
-                    if (dataOffsetValue + dataLengthValue > contextBuffer.Length)
+                    if ((long)dataOffsetValue + dataLengthValue > contextBuffer.Length)
                     {
                         throw new ProtocolEncodingException("The SMB2 create-context data exceeds the available payload.");
                     }
@@ -133,7 +133,7 @@ namespace OpenCIFS.Protocol
 
                 int consumedLength = next == 0
                     ? (alignedContextLength <= contextBuffer.Length ? alignedContextLength : minimumContextLength)
-                    : checked((int)next);
+                    : ProtocolLength.ToInt32(next, "The next field is larger than any SMB2 message.");
 
                 if (next != 0)
                 {
@@ -142,7 +142,7 @@ namespace OpenCIFS.Protocol
                         throw new ProtocolEncodingException("The SMB2 create-context Next offset is invalid.");
                     }
 
-                    if (offset + consumedLength > buffer.Length)
+                    if ((long)offset + consumedLength > buffer.Length)
                     {
                         throw new ProtocolEncodingException("The SMB2 create-context Next offset exceeds the available buffer.");
                     }

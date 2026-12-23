@@ -116,24 +116,32 @@ namespace OpenCIFS.Protocol
         /// <returns>Parsed token.</returns>
         public static OpenCifsNtlmAuthenticateToken ReadFrom(ReadOnlyMemory<byte> buffer)
         {
-            LittleEndianReader reader = new LittleEndianReader(buffer);
-            OpenCifsNtlmAuthenticateToken token = new OpenCifsNtlmAuthenticateToken
+            try
             {
-                UserName = ReadUtf8String(reader),
-                UserDomain = ReadUtf8String(reader)
-            };
+                LittleEndianReader reader = new LittleEndianReader(buffer);
+                OpenCifsNtlmAuthenticateToken token = new OpenCifsNtlmAuthenticateToken
+                {
+                    UserName = ReadUtf8String(reader),
+                    UserDomain = ReadUtf8String(reader)
+                };
 
-            ushort ntResponseLength = reader.ReadUInt16();
-            token.NtChallengeResponse = reader.ReadBytes(ntResponseLength);
-            ushort lmResponseLength = reader.ReadUInt16();
-            token.LmChallengeResponse = reader.ReadBytes(lmResponseLength);
+                ushort ntResponseLength = reader.ReadUInt16();
+                token.NtChallengeResponse = reader.ReadBytes(ntResponseLength);
+                ushort lmResponseLength = reader.ReadUInt16();
+                token.LmChallengeResponse = reader.ReadBytes(lmResponseLength);
 
-            if (reader.RemainingBytes != 0)
-            {
-                throw new ProtocolEncodingException("The OpenCIFS NTLM authenticate token contains unsupported trailing bytes.");
+                if (reader.RemainingBytes != 0)
+                {
+                    throw new ProtocolEncodingException("The OpenCIFS NTLM authenticate token contains unsupported trailing bytes.");
+                }
+
+                return token;
             }
-
-            return token;
+            catch (ArgumentException exception)
+            {
+                // A field the wire carries empty or blank, which the property setters refuse.
+                throw new ProtocolEncodingException("The OpenCIFS NTLM authenticate token contains an empty or invalid field.", exception);
+            }
         }
 
         private static void WriteUtf8String(LittleEndianWriter writer, string value)

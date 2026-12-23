@@ -203,7 +203,7 @@ namespace OpenCIFS.Protocol
                     throw new ProtocolEncodingException("The SMB 3.1.1 negotiate response negotiate-context offset is malformed.");
                 }
 
-                int relativeNegotiateContextOffset = checked((int)negotiateContextOffset - ProtocolConstants.Smb2HeaderLength);
+                int relativeNegotiateContextOffset = ProtocolLength.ToInt32(negotiateContextOffset, "The negotiateContextOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
 
                 if (relativeNegotiateContextOffset < fixedBodyLength || relativeNegotiateContextOffset > payload.Length)
                 {
@@ -410,12 +410,12 @@ namespace OpenCIFS.Protocol
                     throw new ProtocolEncodingException("The SMB2 create request create-context length exceeds the supported maximum.");
                 }
 
-                int relativeCreateContextsOffset = checked((int)createContextsOffset) - ProtocolConstants.Smb2HeaderLength;
+                int relativeCreateContextsOffset = ProtocolLength.ToInt32(createContextsOffset, "The createContextsOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
                 int createContextsEnd = GetVariableLengthPayloadEnd(
                     payloadLength: payload.Length,
                     fixedBodyLength: fixedBodyLength,
                     relativeOffset: relativeCreateContextsOffset,
-                    dataLength: checked((int)createContextsLength),
+                    dataLength: ProtocolLength.ToInt32(createContextsLength, "The createContextsLength field is larger than any SMB2 message."),
                     invalidOffsetMessage: "The SMB2 create request create-context offset is invalid.",
                     exceedsPayloadMessage: "The SMB2 create request create-context buffer exceeds the available payload.");
                 actualLength = Math.Max(actualLength, createContextsEnd);
@@ -454,12 +454,12 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The SMB2 create response create-context length exceeds the supported maximum.");
             }
 
-            int relativeCreateContextsOffset = checked((int)createContextsOffset) - ProtocolConstants.Smb2HeaderLength;
+            int relativeCreateContextsOffset = ProtocolLength.ToInt32(createContextsOffset, "The createContextsOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
             return GetVariableLengthPayloadEnd(
                 payloadLength: payload.Length,
                 fixedBodyLength: fixedBodyLength,
                 relativeOffset: relativeCreateContextsOffset,
-                dataLength: checked((int)createContextsLength),
+                dataLength: ProtocolLength.ToInt32(createContextsLength, "The createContextsLength field is larger than any SMB2 message."),
                 invalidOffsetMessage: "The SMB2 create response create-context offset is invalid.",
                 exceedsPayloadMessage: "The SMB2 create response create-context buffer exceeds the available payload.");
         }
@@ -534,7 +534,7 @@ namespace OpenCIFS.Protocol
                 payloadLength: payload.Length,
                 fixedBodyLength: fixedBodyLength,
                 relativeOffset: relativeDataOffset,
-                dataLength: checked((int)dataLength),
+                dataLength: ProtocolLength.ToInt32(dataLength, "The dataLength field is larger than any SMB2 message."),
                 invalidOffsetMessage: "The SMB2 read response data offset is invalid.",
                 exceedsPayloadMessage: "The SMB2 read response data buffer exceeds the available payload.");
         }
@@ -574,7 +574,7 @@ namespace OpenCIFS.Protocol
                     payloadLength: payload.Length,
                     fixedBodyLength: fixedBodyLength,
                     relativeOffset: relativeDataOffset,
-                    dataLength: checked((int)dataLength),
+                    dataLength: ProtocolLength.ToInt32(dataLength, "The dataLength field is larger than any SMB2 message."),
                     invalidOffsetMessage: "The SMB2 write request data offset is invalid.",
                     exceedsPayloadMessage: "The SMB2 write request data buffer exceeds the available payload.");
                 actualLength = Math.Max(actualLength, dataEnd);
@@ -668,12 +668,12 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("The SMB2 IOCTL request input-buffer offset must be aligned to 8 bytes.");
             }
 
-            int relativeInputOffset = checked((int)inputOffset - ProtocolConstants.Smb2HeaderLength);
+            int relativeInputOffset = ProtocolLength.ToInt32(inputOffset, "The inputOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
             return GetVariableLengthPayloadEnd(
                 payloadLength: payload.Length,
                 fixedBodyLength: fixedBodyLength,
                 relativeOffset: relativeInputOffset,
-                dataLength: checked((int)inputCount),
+                dataLength: ProtocolLength.ToInt32(inputCount, "The inputCount field is larger than any SMB2 message."),
                 invalidOffsetMessage: "The SMB2 IOCTL request input-buffer offset is invalid.",
                 exceedsPayloadMessage: "The SMB2 IOCTL request input buffer exceeds the available payload.");
         }
@@ -713,12 +713,12 @@ namespace OpenCIFS.Protocol
                     throw new ProtocolEncodingException("The SMB2 IOCTL response input-buffer offset must be aligned to 8 bytes.");
                 }
 
-                int relativeInputOffset = checked((int)inputOffset - ProtocolConstants.Smb2HeaderLength);
+                int relativeInputOffset = ProtocolLength.ToInt32(inputOffset, "The inputOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
                 int inputEnd = GetVariableLengthPayloadEnd(
                     payloadLength: payload.Length,
                     fixedBodyLength: fixedBodyLength,
                     relativeOffset: relativeInputOffset,
-                    dataLength: checked((int)inputCount),
+                    dataLength: ProtocolLength.ToInt32(inputCount, "The inputCount field is larger than any SMB2 message."),
                     invalidOffsetMessage: "The SMB2 IOCTL response input-buffer offset is invalid.",
                     exceedsPayloadMessage: "The SMB2 IOCTL response input buffer exceeds the available payload.");
                 actualLength = Math.Max(actualLength, inputEnd);
@@ -736,12 +736,12 @@ namespace OpenCIFS.Protocol
                     throw new ProtocolEncodingException("The SMB2 IOCTL response output-buffer offset must be aligned to 8 bytes.");
                 }
 
-                int relativeOutputOffset = checked((int)outputOffset - ProtocolConstants.Smb2HeaderLength);
+                int relativeOutputOffset = ProtocolLength.ToInt32(outputOffset, "The outputOffset field is larger than any SMB2 message.") - ProtocolConstants.Smb2HeaderLength;
                 int outputEnd = GetVariableLengthPayloadEnd(
                     payloadLength: payload.Length,
                     fixedBodyLength: fixedBodyLength,
                     relativeOffset: relativeOutputOffset,
-                    dataLength: checked((int)outputCount),
+                    dataLength: ProtocolLength.ToInt32(outputCount, "The outputCount field is larger than any SMB2 message."),
                     invalidOffsetMessage: "The SMB2 IOCTL response output-buffer offset is invalid.",
                     exceedsPayloadMessage: "The SMB2 IOCTL response output buffer exceeds the available payload.");
                 actualLength = Math.Max(actualLength, outputEnd);
@@ -786,7 +786,7 @@ namespace OpenCIFS.Protocol
                 payloadLength: payload.Length,
                 fixedBodyLength: fixedBodyLength,
                 relativeOffset: relativeInputBufferOffset,
-                dataLength: checked((int)inputBufferLength),
+                dataLength: ProtocolLength.ToInt32(inputBufferLength, "The inputBufferLength field is larger than any SMB2 message."),
                 invalidOffsetMessage: "The SMB2 query-info request input-buffer offset is invalid.",
                 exceedsPayloadMessage: "The SMB2 query-info request input buffer exceeds the available payload.");
         }
@@ -825,7 +825,7 @@ namespace OpenCIFS.Protocol
                 payloadLength: payload.Length,
                 fixedBodyLength: fixedBodyLength,
                 relativeOffset: relativeOutputBufferOffset,
-                dataLength: checked((int)outputBufferLength),
+                dataLength: ProtocolLength.ToInt32(outputBufferLength, "The outputBufferLength field is larger than any SMB2 message."),
                 invalidOffsetMessage: "The SMB2 query-info response output-buffer offset is invalid.",
                 exceedsPayloadMessage: "The SMB2 query-info response output buffer exceeds the available payload.");
         }
@@ -866,7 +866,7 @@ namespace OpenCIFS.Protocol
                 payloadLength: payload.Length,
                 fixedBodyLength: fixedBodyLength,
                 relativeOffset: relativeBufferOffset,
-                dataLength: checked((int)bufferLength),
+                dataLength: ProtocolLength.ToInt32(bufferLength, "The bufferLength field is larger than any SMB2 message."),
                 invalidOffsetMessage: "The SMB2 set-info request buffer offset is invalid.",
                 exceedsPayloadMessage: "The SMB2 set-info request buffer exceeds the available payload.");
         }
@@ -940,7 +940,7 @@ namespace OpenCIFS.Protocol
                 payloadLength: payload.Length,
                 fixedBodyLength: fixedBodyLength,
                 relativeOffset: relativeOutputBufferOffset,
-                dataLength: checked((int)outputBufferLength),
+                dataLength: ProtocolLength.ToInt32(outputBufferLength, "The outputBufferLength field is larger than any SMB2 message."),
                 invalidOffsetMessage: "The SMB2 query-directory response output-buffer offset is invalid.",
                 exceedsPayloadMessage: "The SMB2 query-directory response output buffer exceeds the available payload.");
         }
@@ -979,7 +979,7 @@ namespace OpenCIFS.Protocol
                 payloadLength: payload.Length,
                 fixedBodyLength: fixedBodyLength,
                 relativeOffset: relativeOutputBufferOffset,
-                dataLength: checked((int)outputBufferLength),
+                dataLength: ProtocolLength.ToInt32(outputBufferLength, "The outputBufferLength field is larger than any SMB2 message."),
                 invalidOffsetMessage: "The SMB2 CHANGE_NOTIFY response output-buffer offset is invalid.",
                 exceedsPayloadMessage: "The SMB2 CHANGE_NOTIFY response output buffer exceeds the available payload.");
         }
@@ -1001,14 +1001,14 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException(invalidOffsetMessage);
             }
 
-            int endOffset = checked(relativeOffset + dataLength);
+            long endOffset = (long)relativeOffset + dataLength;
 
-            if (endOffset > payloadLength)
+            if (dataLength < 0 || endOffset > payloadLength)
             {
                 throw new ProtocolEncodingException(exceedsPayloadMessage);
             }
 
-            return endOffset;
+            return (int)endOffset;
         }
 
         private static void EnsureTrailingPaddingIsZero(ReadOnlyMemory<byte> payload, int contentLength, string errorMessage)

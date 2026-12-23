@@ -103,10 +103,34 @@ namespace OpenCIFS.Compliance.Tests.Shared
             }
         }
 
+        /// <summary>
+        /// Close with a reset instead of a FIN, so the client port does not enter TIME_WAIT: a test that opens tens of
+        /// thousands of connections in a short time would otherwise run out of ephemeral ports.
+        /// </summary>
+        internal void UseAbortiveClose()
+        {
+            try
+            {
+                _Client.LingerState = new LingerOption(true, 0);
+            }
+            catch (SocketException)
+            {
+                // The peer already reset the connection (EINVAL on macOS); there is nothing left to linger.
+            }
+        }
+
         internal void AddSession(ComplianceSession session)
         {
             _Sessions[session.SessionId] = session;
             CurrentSession = session;
+        }
+
+        internal IReadOnlyCollection<ComplianceSession> Sessions
+        {
+            get
+            {
+                return _Sessions.Values;
+            }
         }
 
         internal bool TryGetSession(ulong sessionId, out ComplianceSession? session)
@@ -473,6 +497,26 @@ namespace OpenCIFS.Compliance.Tests.Shared
             return result;
         }
 
+        /// <summary>
+        /// Drop the connection at once with a TCP reset, as a client that crashes or loses its network does: no SMB
+        /// request is completed and nothing still queued is sent.
+        /// </summary>
+        internal void Abort()
+        {
+            try
+            {
+                _Client.Client.LingerState = new LingerOption(true, 0);
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            _Client.Dispose();
+        }
+
         public async ValueTask DisposeAsync()
         {
             try
@@ -480,6 +524,9 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 await _Stream.DisposeAsync().ConfigureAwait(false);
             }
             catch (IOException)
+            {
+            }
+            catch (SocketException)
             {
             }
 

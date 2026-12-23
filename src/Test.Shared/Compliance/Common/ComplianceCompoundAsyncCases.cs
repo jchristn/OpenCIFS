@@ -45,7 +45,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ComplianceAssert.Status(NtStatus.Success, change, "The related CHANGE_NOTIFY completes with the change");
                         await tree.CloseAsync(ComplianceCreateResponse.Parse(created.Body), token).ConfigureAwait(false);
                     }),
-                ComplianceCase.Create(dialect, "CompoundAsync.RelatedNotifyInMiddleFails", "A CHANGE_NOTIFY in the middle of a related chain fails with STATUS_INTERNAL_ERROR (3.3.5.2.7 lets the server fail operations that need asynchronous processing), the CLOSE after it takes that status (3.3.5.2.7.2), and the connection stays up",
+                ComplianceCase.Create(dialect, "CompoundAsync.RelatedNotifyInMiddleFails", "A CHANGE_NOTIFY in the middle of a related chain fails with STATUS_INTERNAL_ERROR (3.3.5.2.7 lets the server fail operations that need asynchronous processing), the CLOSE after it takes that status but still closes the directory (3.3.5.2.7.2), and the connection stays up",
                     ComplianceCase.Ids("CMD.CHANGE_NOTIFY", "FEAT.COMPOUND.RELATED_ERROR"),
                     async token =>
                     {
@@ -62,7 +62,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ComplianceAssert.Status(NtStatus.Success, created, "CREATE");
                         ComplianceAssert.Error(NtStatus.InternalError, responses[1], dialect, "CHANGE_NOTIFY in the middle of the chain");
                         ComplianceAssert.Error(NtStatus.InternalError, responses[2], dialect, "The related CLOSE after it");
-                        ComplianceAssert.Status(NtStatus.Success, await tree.CloseAsync(ComplianceCreateResponse.Parse(created.Body), token).ConfigureAwait(false), "CLOSE of the directory afterward");
+                        ComplianceAssert.Status(NtStatus.FileClosed, await tree.CloseAsync(ComplianceCreateResponse.Parse(created.Body), token).ConfigureAwait(false), "The related CLOSE closed the directory even though it failed");
                     }),
                 ComplianceCase.Create(dialect, "CompoundAsync.RelatedNotifyAfterFailedCreate", "When the CREATE of a related chain fails, the CHANGE_NOTIFY and CLOSE after it fail with the same status and the connection stays up ([MS-SMB2] 3.3.5.2.7.2)",
                     ComplianceCase.Ids("CMD.CHANGE_NOTIFY", "FEAT.COMPOUND.RELATED_ERROR"),

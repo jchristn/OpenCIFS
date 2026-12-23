@@ -4275,7 +4275,7 @@
                     new TestCaseDescriptor(
                         suiteId: "Client-Connection",
                         caseId: "ClientConnectionReconnectsDurableLeaseOpenWithDowngradedLeaseStateWhenACompetingOpenExists",
-                        displayName: "Client connection reconnects a durable lease-backed open with a downgraded lease state when a competing open exists",
+                        displayName: "Client connection: a durable lease-backed open whose lease a competing open broke while it was disconnected cannot be reconnected ([MS-SMB2] 3.3.4.7, 3.3.5.9.7)",
                         executeAsync: async token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -4333,18 +4333,29 @@
 
                                 await durableClient.ConnectAndAuthenticateAsync(CreateCredential(), token).ConfigureAwait(false);
                                 OpenCifsClientTreeHandle reconnectedTree = await durableClient.TreeConnectAsync("public", token).ConfigureAwait(false);
-                                OpenCifsClientOpenHandle reconnectedOpen = await durableClient.ReconnectDurableOpenAsync(reconnectedTree, durableOpen, token).ConfigureAwait(false);
+                                // [MS-SMB2] 3.3.4.7: the competing open breaks the lease while no connection of the durable
+                                // client is left to carry the notification, so Lease.Held becomes FALSE and the break completes
+                                // with NONE; a durable open whose lease has no handle caching cannot be reconnected
+                                // (3.3.5.9.7 step 6). smbtorture smb2.durable-open.lease expects the same.
+                                OpenCifsStatusException reconnectException;
 
-                                TestAssertions.True(reconnectedOpen.IsDurable, "Expected the reconnected direct-TCP lease-backed open to remain durable.");
-                                TestAssertions.SequenceEqual(leaseKey, reconnectedOpen.LeaseKey, "Expected the reconnected direct-TCP lease-backed open to preserve its lease key.");
-                                TestAssertions.Equal(Smb2LeaseState.ReadCaching | Smb2LeaseState.HandleCaching, reconnectedOpen.LeaseState, "Expected the competing read open to take write caching from the detached durable lease, which keeps handle caching ([MS-SMB2] 3.3.4.7).");
+                                try
+                                {
+                                    await durableClient.ReconnectDurableOpenAsync(reconnectedTree, durableOpen, token).ConfigureAwait(false);
+                                    throw new InvalidOperationException("Expected the durable reconnect to fail after its lease was broken while disconnected.");
+                                }
+                                catch (OpenCifsStatusException exception)
+                                {
+                                    reconnectException = exception;
+                                }
 
-                                byte[] actualBytes = await durableClient.ReadAsync(reconnectedOpen, 32, 0, cancellationToken: token).ConfigureAwait(false);
-                                TestAssertions.Equal("durable-lease-client-data", System.Text.Encoding.UTF8.GetString(actualBytes), "Expected the downgraded durable lease reconnect path to preserve file access.");
+                                TestAssertions.Equal(NtStatus.ObjectNameNotFound, reconnectException.Status, "Expected the durable reconnect to fail with STATUS_OBJECT_NAME_NOT_FOUND.");
+
+                                byte[] actualBytes = await competingClient.ReadAsync(competingOpen, 32, 0, cancellationToken: token).ConfigureAwait(false);
+                                TestAssertions.Equal("durable-lease-client-data", System.Text.Encoding.UTF8.GetString(actualBytes), "Expected the competing open to keep file access.");
 
                                 await competingClient.CloseAsync(competingOpen, cancellationToken: token).ConfigureAwait(false);
                                 await competingClient.TreeDisconnectAsync(competingTree, token).ConfigureAwait(false);
-                                await durableClient.CloseAsync(reconnectedOpen, cancellationToken: token).ConfigureAwait(false);
                                 await durableClient.TreeDisconnectAsync(reconnectedTree, token).ConfigureAwait(false);
                             }
                             finally

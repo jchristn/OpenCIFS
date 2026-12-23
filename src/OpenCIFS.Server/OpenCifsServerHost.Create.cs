@@ -30,6 +30,34 @@ namespace OpenCIFS.Server
             ProtocolFileAttributes.Offline |
             ProtocolFileAttributes.NotContentIndexed;
 
+        private bool IsOpenLimitReached(ServerSessionRecord sessionRecord, uint treeId)
+        {
+            int sessionOpens = sessionRecord.Opens.Count;
+
+            if (sessionOpens >= Options.MaximumOpensPerSession)
+            {
+                return true;
+            }
+
+            // Every open of the tree is an open of the session, so the tree's count matters only below the session's.
+            if (sessionOpens < Options.MaximumOpensPerTreeConnect)
+            {
+                return false;
+            }
+
+            int treeOpens = 0;
+
+            foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
+            {
+                if (openRecord.TreeId == treeId)
+                {
+                    treeOpens++;
+                }
+            }
+
+            return treeOpens >= Options.MaximumOpensPerTreeConnect;
+        }
+
         /// <summary>
         /// Handle an SMB2 create request ([MS-SMB2] 3.3.5.9).
         /// </summary>
@@ -49,6 +77,14 @@ namespace OpenCIFS.Server
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord, out ServerTreeRecord? treeRecord) || sessionRecord == null || treeRecord == null)
             {
                 return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), new Smb2CreateResponse());
+            }
+
+            // [MS-SMB2] 3.3.5.9: a CREATE beyond OpenCifsServerOptions.MaximumOpensPerSession or
+            // MaximumOpensPerTreeConnect fails with STATUS_INSUFFICIENT_RESOURCES.
+            if (IsOpenLimitReached(sessionRecord, treeId))
+            {
+                WriteDiagnostic("CREATE refused with STATUS_INSUFFICIENT_RESOURCES: the session or tree connect has reached its open limit.");
+                return CreateOperationResult(NtStatus.InsufficientResources, new Smb2CreateResponse());
             }
 
             // [MS-SMB2] 3.3.5.9.7, 3.3.5.9.12: a durable reconnect reclaims an existing open, so its DesiredAccess (zero

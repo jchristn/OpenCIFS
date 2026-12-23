@@ -44,6 +44,11 @@ namespace OpenCIFS.Telemetry.Tests.Shared
                 {
                     lock (_Sync)
                     {
+                        if (_Disposed)
+                        {
+                            return;
+                        }
+
                         _Activities.Add(activity);
                     }
                 }
@@ -139,6 +144,15 @@ namespace OpenCIFS.Telemetry.Tests.Shared
 
         public void Dispose()
         {
+            // On .NET 8 a disposed MeterListener can still receive measurements from instruments it enabled, so the
+            // capture stops recording and drops what it holds; otherwise every later operation in the process grows it.
+            lock (_Sync)
+            {
+                _Disposed = true;
+                _Measurements.Clear();
+                _Activities.Clear();
+            }
+
             _ActivityListener.Dispose();
             _MeterListener.Dispose();
         }
@@ -151,6 +165,11 @@ namespace OpenCIFS.Telemetry.Tests.Shared
         private void Record<T>(Instrument instrument, T value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
             where T : struct
         {
+            if (_Disposed)
+            {
+                return;
+            }
+
             Dictionary<string, string?> tagValues = new Dictionary<string, string?>(StringComparer.Ordinal);
 
             foreach (KeyValuePair<string, object?> tag in tags)
@@ -162,6 +181,11 @@ namespace OpenCIFS.Telemetry.Tests.Shared
 
             lock (_Sync)
             {
+                if (_Disposed)
+                {
+                    return;
+                }
+
                 _Measurements.Add(new CapturedMeasurement(instrument.Name, numericValue, tagValues));
             }
         }
@@ -172,5 +196,6 @@ namespace OpenCIFS.Telemetry.Tests.Shared
         private readonly Dictionary<string, Instrument> _Instruments = new Dictionary<string, Instrument>(StringComparer.Ordinal);
         private readonly List<CapturedMeasurement> _Measurements = new List<CapturedMeasurement>();
         private readonly List<Activity> _Activities = new List<Activity>();
+        private volatile bool _Disposed;
     }
 }
