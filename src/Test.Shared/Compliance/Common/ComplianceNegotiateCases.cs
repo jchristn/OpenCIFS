@@ -170,7 +170,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 TestAssertions.Equal(multiCreditDialect, (capabilities & ComplianceSteps.CapLeasing) != 0, "SMB2_GLOBAL_CAP_LEASING is set from 2.1, where the server supports leasing; 2.0.2 has no leasing.");
                 TestAssertions.Equal(0U, capabilities & ComplianceSteps.CapMultiChannel, "SMB2_GLOBAL_CAP_MULTI_CHANNEL is clear: the server is not multichannel capable (declined).");
                 TestAssertions.Equal(0U, capabilities & ComplianceSteps.CapPersistentHandles, "SMB2_GLOBAL_CAP_PERSISTENT_HANDLES is clear: the server does not support persistent handles (declined).");
-                TestAssertions.Equal(0U, capabilities & ComplianceSteps.CapDirectoryLeasing, "SMB2_GLOBAL_CAP_DIRECTORY_LEASING is clear: the server does not support directory leasing (declined).");
+                TestAssertions.Equal(dialect >= SmbDialect.Smb30, (capabilities & ComplianceSteps.CapDirectoryLeasing) != 0, "SMB2_GLOBAL_CAP_DIRECTORY_LEASING is set exactly for the SMB 3.x dialects, where the client set it and the server supports directory leasing ([MS-SMB2] 3.3.5.4).");
                 TestAssertions.Equal(0U, capabilities & ComplianceSteps.CapNotifications, "SMB2_GLOBAL_CAP_NOTIFICATIONS is clear: the server does not send server-to-client notifications (declined).");
                 TestAssertions.Equal(0U, capabilities & ComplianceSteps.CapDfs, "SMB2_GLOBAL_CAP_DFS is clear when the server has no DFS namespace.");
                 bool encryptionCapability = dialect == SmbDialect.Smb30 || dialect == SmbDialect.Smb302;
