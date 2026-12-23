@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-22
+## [0.3.0] - 2026-12-23
 
 Package version `0.3.0` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.Transport`, `OpenCIFS.Client`, and `OpenCIFS.Server`. The version carries no prerelease suffix, but the libraries are still alpha and the 0.x API can change between releases. SMB 3.1.1 is now the default dialect. The server serves shares from an async storage seam instead of a file-share backend, runs requests concurrently, and can share opens, locks, oplocks and leases with other instances through a shared-state store. Almost every server behavior is now checked against the specification by per-dialect compliance suites and by smbtorture, smbclient and mount.cifs runs in Docker, and the fixes those checks forced make up most of this entry.
 
@@ -249,6 +249,7 @@ Code written against 0.2.x needs changes for the items marked **Breaking** under
 - Server: the instance's connection list was copied through `ICollection<T>` (count, then copy) while connections registered and unregistered, so under connection churn a CREATE, READ, WRITE or change notification on another connection threw `ArgumentException` (reported as a malformed request, which dropped that connection) or `NullReferenceException` (a null connection in the copy). It is now an atomic snapshot. Found by `Stress-Server`; regression case `Stress-Server.ConnectionListSnapshotIsConsistentWhileConnectionsComeAndGo`.
 - Server: a detached durable open whose timeout lapsed was only closed by the next CREATE or CLOSE on the same instance, so on an idle instance it kept its storage handle, share mode, byte-range locks and shared-state entry indefinitely, and other instances sharing the store kept seeing the conflict. A durable open scavenger timer now closes each detached durable open when its timeout lapses ([MS-SMB2] 3.3.2.2, 3.3.6.2). Regression case `Stress-AbruptDisconnect.DetachedDurableOpenIsReleasedAfterItsTimeout`.
 - Server: a related CLOSE after a failed operation in the same chain took that operation's status, as [MS-SMB2] 3.3.5.2.7.2 has it, but left the open open. The Linux client sends rmdir and link(2) as CREATE, SET_INFO, CLOSE and treats the CLOSE as done, so an rmdir of a non-empty directory (STATUS_DIRECTORY_NOT_EMPTY, [MS-FSA] 2.1.5.15.3) or a declined hard link left a handle for the life of the session, and the directory or file could not be deleted until the client unmounted. The CLOSE still returns the earlier status and now also closes the open, as Samba does. Found by fsstress on a mount.cifs mount.
+- Transport: when a peer reset the connection right after sending a request, the write loop's `IOException` closed the inbound queue while the read loop was still handing it the parsed request; the read loop's `ChannelClosedException` escaped `DisposeAsync` and the server reported a routine peer reset as a listener exception. The read loop now ends quietly when the write loop has already faulted, and the connection ends with the write loop's disconnect. Found by `Stress-AbruptDisconnect`; regression case `Core-Transport.FramedPipeConnectionReadLoopEndsQuietlyAfterWriteFault`.
 
 **Path containment and handle isolation** (`docs/security.md`)
 
