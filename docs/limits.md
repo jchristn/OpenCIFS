@@ -37,6 +37,18 @@ These bounds come from the protocol or from what the server implements. They are
 
 [MS-SMB2] 3.3.5.2.6 says a request that does not match the structures of section 2 MUST fail with `STATUS_INVALID_PARAMETER`, and the server MAY disconnect. The server fails a malformed request body with `STATUS_INVALID_PARAMETER` and keeps the connection open. It disconnects when the header, compound chain, frame or transform header is malformed, and in every case where the spec says to disconnect. Every length and offset field is checked against the buffer it points into, using 64-bit arithmetic, before anything is allocated or sliced. After decryption, the server disconnects when the first request has `SMB2_FLAGS_RELATED_OPERATIONS` set, or when the first request or any later unrelated request names a session other than the TRANSFORM_HEADER's ([MS-SMB2] 3.3.5.2.1.1).
 
+## Share access
+
+Share-level authorization ([security.md](security.md#share-level-authorization)) has these limits:
+
+- **One mask per tree connect.** The server keeps no security descriptors, so TreeConnect.MaximalAccess applies to every file and directory of the share. Per-file permissions belong to the `IOpenCifsFileSystem`, which sees the identity, `ShareMaximalAccess` and the open's `GrantedAccess`.
+- **No SIDs.** NTLM sessions carry a user name and domain, not a Windows token, so an authorizer decides from `OpenCifsServerSessionIdentity` (and the client end point, dialect, signing and encryption). Group membership is the host's business.
+- **Decided at TREE_CONNECT.** A reauthentication, including one to a guest or anonymous identity, keeps the tree connects it had and their MaximalAccess. A host that revokes access must also disconnect the session.
+- **IPC$ is not checked.** Named pipe endpoints (srvsvc, the sample echo pipe) see every session that can authenticate, anonymous ones included when `AllowAnonymous` is on.
+- **LOCK has no access check.** Neither [MS-SMB2] 3.3.5.14 nor [MS-FSA] 2.1.5.8 checks the open's access, so any open on a read-only tree connect can take byte-range locks.
+- **Nothing else writes.** FSCTL_SRV_COPYCHUNK, FSCTL_SRV_COPYCHUNK_WRITE, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA, FSCTL_SET_REPARSE_POINT, FSCTL_DELETE_REPARSE_POINT, FSCTL_SET_OBJECT_ID, hard links, extended attributes, short names, security descriptors and quotas are `STATUS_NOT_SUPPORTED`, so they need no share check of their own beyond the ones in security.md.
+- **FILE_DELETE_ON_CLOSE.** A FILE_DELETE_ON_CLOSE open must include DELETE in DesiredAccess or it fails with `STATUS_INVALID_PARAMETER` before the share is checked, so on a share without DELETE the status is `STATUS_ACCESS_DENIED` from the DesiredAccess check, and the separate FILE_DELETE_ON_CLOSE check of [MS-SMB2] 3.3.5.9 (footnote 309) is a second line that no request reaches today.
+
 ## Tests
 
 - `Hardening-CodecFuzz` mutates a valid seed for every request body and for SMB2 headers, compound chains, NTLM and SPNEGO tokens, SMB1 NEGOTIATE and the three transform ciphers, and feeds each mutated input to the parser. A parser may reject input only with `ProtocolEncodingException` or `ProtocolValidationException`. It must not take more than a second, or allocate more than 1 MiB plus 64 bytes for each input byte.

@@ -97,7 +97,7 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2QueryDirectoryResponse());
             }
 
-            if (!CanListDirectory(openRecord.DesiredAccess))
+            if (!CanListDirectory(openRecord.GrantedAccess))
             {
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryDirectoryResponse());
             }

@@ -23,7 +23,7 @@ namespace OpenCIFS.Server
             for (int index = 0; index < shares.Count; index++)
             {
                 // Each file system is created once here and shared by every host this definition builds.
-                _Shares[index] = new OpenCifsServerShare(shares[index].ShareName, shares[index].Factory());
+                _Shares[index] = new OpenCifsServerShare(shares[index].ShareName, shares[index].Factory(), shares[index].Authorizer);
             }
 
             _NamedPipeEndpoints = OpenCifsServerHostBuilder.CloneNamedPipeEndpoints(namedPipeEndpoints ?? throw new ArgumentNullException(nameof(namedPipeEndpoints), "NamedPipeEndpoints cannot be null."));

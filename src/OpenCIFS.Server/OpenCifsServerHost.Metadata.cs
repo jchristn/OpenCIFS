@@ -26,6 +26,9 @@ namespace OpenCIFS.Server
         private const uint ModeSynchronousIoNonAlert = 0x00000020U;
         private const int FileBasicInformationEncodedLength = 40;
         private const FileInformationClass FileValidDataLengthInformationClass = (FileInformationClass)0x27;
+        private const FileInformationClass FileFullEaInformationClass = (FileInformationClass)0x0F;
+        private const FileInformationClass FileShortNameInformationClass = (FileInformationClass)0x28;
+        private const FileInformationClass FileLinkInformationClass = (FileInformationClass)0x0B;
 
         // [MS-SMB2] 2.2.37.1: the fixed part of SMB2_QUERY_QUOTA_INFO.
         private const int SmbQueryQuotaInfoLength = 16;
@@ -92,6 +95,12 @@ namespace OpenCIFS.Server
             {
                 // [MS-SMB2] 3.3.5.20: a quota request whose input is not an SMB2_QUERY_QUOTA_INFO (2.2.37.1).
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2QueryInfoResponse());
+            }
+
+            if (request.InfoType == Smb2InfoType.Security && !OpenCifsServerRequestChecks.CanQuerySecurity(openRecord.GrantedAccess, request.AdditionalInformation))
+            {
+                // [MS-FSA] 2.1.5.14: owner, group, label or DACL need READ_CONTROL; the SACL needs ACCESS_SYSTEM_SECURITY.
+                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryInfoResponse());
             }
 
             NtStatus infoTypeStatus = OpenCifsServerRequestChecks.CheckInfoType(request.InfoType);
@@ -296,6 +305,12 @@ namespace OpenCIFS.Server
 
         private async Task<NtStatus> ApplySetInfoAsync(ServerOpenRecord openRecord, Smb2SetInfoRequest request, CancellationToken cancellationToken)
         {
+            if (request.InfoType == Smb2InfoType.Security && !OpenCifsServerRequestChecks.CanSetSecurity(openRecord.GrantedAccess, request.AdditionalInformation))
+            {
+                // [MS-SMB2] 3.3.5.21.3 steps 1 to 6: the access checks come before the object store is called.
+                return NtStatus.AccessDenied;
+            }
+
             NtStatus infoTypeStatus = OpenCifsServerRequestChecks.CheckInfoType(request.InfoType);
 
             if (infoTypeStatus != NtStatus.Success)
@@ -325,7 +340,7 @@ namespace OpenCIFS.Server
             switch (request.FileInfoClass)
             {
                 case FileInformationClass.BasicInformation:
-                    if (!CanWriteAttributes(openRecord.DesiredAccess))
+                    if (!CanWriteAttributes(openRecord.GrantedAccess))
                     {
                         return NtStatus.AccessDenied;
                     }
@@ -335,7 +350,7 @@ namespace OpenCIFS.Server
                     request.Buffer.AsSpan(0, Math.Min(request.Buffer.Length, FileBasicInformationEncodedLength)).CopyTo(basicBuffer);
                     return await ApplyFileBasicInformationAsync(openRecord, FileBasicInformation.ReadFrom(basicBuffer), cancellationToken).ConfigureAwait(false);
                 case FileInformationClass.AllocationInformation:
-                    if (!CanWriteData(openRecord.DesiredAccess))
+                    if (!CanWriteData(openRecord.GrantedAccess))
                     {
                         return NtStatus.AccessDenied;
                     }
@@ -359,7 +374,7 @@ namespace OpenCIFS.Server
                     PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size);
                     return NtStatus.Success;
                 case FileInformationClass.EndOfFileInformation:
-                    if (!CanWriteData(openRecord.DesiredAccess))
+                    if (!CanWriteData(openRecord.GrantedAccess))
                     {
                         return NtStatus.AccessDenied;
                     }
@@ -383,7 +398,7 @@ namespace OpenCIFS.Server
                     PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size | ToChangeNotifyFilter(updates));
                     return NtStatus.Success;
                 case FileInformationClass.DispositionInformation:
-                    if (!CanDelete(openRecord.DesiredAccess))
+                    if (!CanDelete(openRecord.GrantedAccess))
                     {
                         return NtStatus.AccessDenied;
                     }
@@ -420,7 +435,14 @@ namespace OpenCIFS.Server
                         return NtStatus.InfoLengthMismatch;
                     }
 
-                    if (!CanDelete(openRecord.DesiredAccess))
+                    if (!CanDelete(openRecord.GrantedAccess))
+                    {
+                        return NtStatus.AccessDenied;
+                    }
+
+                    // [MS-FSA] 2.1.5.15.12: the new name is added to the destination directory, which needs
+                    // FILE_ADD_FILE (FILE_ADD_SUBDIRECTORY for a directory) under the share's file security.
+                    if ((openRecord.TreeMaximalAccess & (openRecord.IsDirectory ? OpenCifsShareAccessMask.FileAppendData : OpenCifsShareAccessMask.FileWriteData)) == 0)
                     {
                         return NtStatus.AccessDenied;
                     }
@@ -429,7 +451,21 @@ namespace OpenCIFS.Server
                 case FileValidDataLengthInformationClass:
                     // [MS-SMB2] 3.3.5.21.1: the access check comes before the store is asked; the store keeps no valid
                     // data length.
-                    return CanWriteData(openRecord.DesiredAccess) ? NtStatus.NotSupported : NtStatus.AccessDenied;
+                    return CanWriteData(openRecord.GrantedAccess) ? NtStatus.NotSupported : NtStatus.AccessDenied;
+                case FileFullEaInformationClass:
+                    // [MS-SMB2] 3.3.5.21.1: FileFullEaInformation needs FILE_WRITE_EA; the store keeps no extended
+                    // attributes.
+                    return (openRecord.GrantedAccess & OpenCifsShareAccessMask.FileWriteEa) != 0 ? NtStatus.NotSupported : NtStatus.AccessDenied;
+                case FileShortNameInformationClass:
+                case FileLinkInformationClass:
+                    // [MS-SMB2] 3.3.5.21.1: FileShortNameInformation needs DELETE. [MS-FSA] 2.1.5.15.6: a hard link adds a
+                    // name to the destination directory (FILE_ADD_FILE). Neither is implemented by the store.
+                    if (request.FileInfoClass == FileShortNameInformationClass ? !CanDelete(openRecord.GrantedAccess) : (openRecord.TreeMaximalAccess & OpenCifsShareAccessMask.FileWriteData) == 0)
+                    {
+                        return NtStatus.AccessDenied;
+                    }
+
+                    return NtStatus.NotSupported;
                 default:
                     // [MS-SMB2] 3.3.5.21.1: classes [MS-FSCC] 2.4 documents as settable are STATUS_NOT_SUPPORTED when the
                     // store does not implement them; every other class is STATUS_INVALID_INFO_CLASS.
@@ -449,7 +485,7 @@ namespace OpenCIFS.Server
             {
                 case FileFsControlInformationClass:
                 case FileFsObjectIdInformationClass:
-                    return CanWriteData(openRecord.DesiredAccess) ? NtStatus.InvalidParameter : NtStatus.AccessDenied;
+                    return CanWriteData(openRecord.GrantedAccess) ? NtStatus.InvalidParameter : NtStatus.AccessDenied;
                 case 0x02: // FileFsLabelInformation
                 case 0x09: // FileFsDriverPathInformation
                 case 0x0A: // FileFsVolumeFlagsInformation
@@ -512,7 +548,10 @@ namespace OpenCIFS.Server
                 case FileInformationClass.NetworkOpenInformation:
                 case FileInformationClass.AllInformation:
                 case FileInformationClass.AttributeTagInformation:
-                    return CanReadAttributes(openRecord.DesiredAccess) ? NtStatus.Success : NtStatus.AccessDenied;
+                    return CanReadAttributes(openRecord.GrantedAccess) ? NtStatus.Success : NtStatus.AccessDenied;
+                case FileFullEaInformationClass:
+                    // [MS-SMB2] 3.3.5.20.1: FileFullEaInformation needs FILE_READ_EA.
+                    return (openRecord.GrantedAccess & OpenCifsShareAccessMask.FileReadEa) != 0 ? NtStatus.Success : NtStatus.AccessDenied;
                 default:
                     return NtStatus.Success;
             }
@@ -553,7 +592,7 @@ namespace OpenCIFS.Server
                     return new byte[4];
                 case FileInformationClass.AccessInformation:
                     // [MS-FSCC] 2.4.1.
-                    return BitConverter.GetBytes(openRecord.DesiredAccess);
+                    return BitConverter.GetBytes(openRecord.GrantedAccess);
                 case FileInformationClass.PositionInformation:
                     // [MS-FSCC] 2.4.35.
                     return BitConverter.GetBytes(openRecord.CurrentByteOffset);
@@ -626,7 +665,7 @@ namespace OpenCIFS.Server
                         StandardInformation = standardInformation,
                         InternalIndexNumber = openRecord.FileId,
                         EaSize = 0,
-                        AccessFlags = openRecord.DesiredAccess,
+                        AccessFlags = openRecord.GrantedAccess,
                         CurrentByteOffset = (ulong)openRecord.CurrentByteOffset,
                         Mode = openRecord.Mode,
                         AlignmentRequirement = 0,
@@ -683,6 +722,13 @@ namespace OpenCIFS.Server
                     if (capabilities.SupportsOpenByFileId)
                     {
                         attributes |= FileSystemAttributesFlags.SupportsOpenByFileId;
+                    }
+
+                    // [MS-FSCC] 2.5.1 FILE_READ_ONLY_VOLUME: the tree connect grants no write right
+                    // (OpenCifsShareAccessMask.WriteRights), so the share is read-only for this session.
+                    if (OpenCifsShareAccessMask.IsReadOnly(openRecord.TreeMaximalAccess))
+                    {
+                        attributes |= FileSystemAttributesFlags.ReadOnlyVolume;
                     }
 
                     return new FileFsAttributeInformation
@@ -965,6 +1011,7 @@ namespace OpenCIFS.Server
                     CreateOptions = Smb2CreateOptions.DirectoryFile,
                     IsDirectory = true,
                     DesiredAccess = FileReadData,
+                    GrantedAccess = FileReadData,
                     ShareAccess = FileShareRead | FileShareWrite | FileShareDelete
                 },
                 cancellationToken).ConfigureAwait(false);

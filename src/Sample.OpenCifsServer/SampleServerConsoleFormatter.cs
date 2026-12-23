@@ -32,6 +32,8 @@ namespace Sample.OpenCifsServer
                 "Signing required: " + options.RequireSigning,
                 "NTLMv2 required: " + options.RequireNtlmV2,
                 "Anonymous allowed: " + options.AllowAnonymous,
+                "Guest allowed: " + options.AllowGuest + " (unknown users mapped to guest: " + options.MapUnknownUsersToGuest + ")",
+                "Share access: " + FormatShareAccess(configuration),
                 "SMB1 enabled: " + options.EnableSmb1,
                 "SMB 3.x encryption required: " + options.RequireEncryptionForSmb3,
                 "Maximum credits: " + options.MaximumCredits,
@@ -45,6 +47,12 @@ namespace Sample.OpenCifsServer
             lines.Add("No SMB dialect is advertised by this sample host yet.");
 
             return String.Join(Environment.NewLine, lines);
+        }
+
+        private static string FormatShareAccess(SampleServerConfiguration configuration)
+        {
+            OpenCifsShareAccessPolicy policy = configuration.CreateShareAuthorizer();
+            return "authenticated=" + policy.AuthenticatedAccess + ", guest=" + policy.GuestAccess + ", anonymous=" + policy.AnonymousAccess;
         }
 
         /// <summary>

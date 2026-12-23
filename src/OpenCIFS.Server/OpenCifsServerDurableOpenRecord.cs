@@ -48,7 +48,7 @@ namespace OpenCIFS.Server
 
         public string RelativePath { get; set; } = string.Empty;
 
-        public uint DesiredAccess { get; set; }
+        public uint GrantedAccess { get; set; }
 
         public uint ShareAccess { get; set; }
 

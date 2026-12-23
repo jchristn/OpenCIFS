@@ -133,7 +133,7 @@ namespace OpenCIFS.Server.Tests.Shared
                         using SeamTestContext context = new SeamTestContext("OpenCifsSeamSimpleClasses_");
                         Smb2CreateResponse open = context.Open("a.txt", Smb2CreateDisposition.Create, 0xC0010000U, (Smb2CreateOptions)0x00000022U);
                         TestAssertions.Equal(0U, BitConverter.ToUInt32(context.QueryFileBuffer(open, FileInformationClass.EaInformation), 0), "EaSize is zero.");
-                        TestAssertions.Equal(0xC0010000U, BitConverter.ToUInt32(context.QueryFileBuffer(open, FileInformationClass.AccessInformation), 0), "AccessFlags reports the open's access.");
+                        TestAssertions.Equal(0x0013019FU, BitConverter.ToUInt32(context.QueryFileBuffer(open, FileInformationClass.AccessInformation), 0), "AccessFlags reports Open.GrantedAccess: GENERIC_READ | GENERIC_WRITE | DELETE mapped ([MS-SMB2] 3.3.5.9, 2.2.13.1.1).");
                         TestAssertions.Equal(0x22U, BitConverter.ToUInt32(context.QueryFileBuffer(open, FileInformationClass.ModeInformation), 0), "Mode reports FILE_WRITE_THROUGH and FILE_SYNCHRONOUS_IO_NONALERT.");
                         TestAssertions.Equal(0U, BitConverter.ToUInt32(context.QueryFileBuffer(open, FileInformationClass.AlignmentInformation), 0), "Byte alignment.");
                         TestAssertions.Equal(NtStatus.ObjectNameNotFound, context.QueryFile(open, FileInformationClass.AlternateNameInformation).Status, "Without short names FileAlternateNameInformation is STATUS_OBJECT_NAME_NOT_FOUND ([MS-FSA] 2.1.5.12).");

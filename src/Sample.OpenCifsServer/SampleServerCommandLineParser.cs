@@ -2,6 +2,7 @@ namespace Sample.OpenCifsServer
 {
     using System;
     using OpenCIFS.Protocol;
+    using OpenCIFS.Server;
 
     /// <summary>
     /// Parses command-line arguments for the sample server utility.
@@ -67,6 +68,21 @@ namespace Sample.OpenCifsServer
                         break;
                     case "--allow-anonymous":
                         options.AllowAnonymous = ParseBoolean(argument, ReadValue(args, ref index, argument));
+                        break;
+                    case "--allow-guest":
+                        options.AllowGuest = ParseBoolean(argument, ReadValue(args, ref index, argument));
+                        break;
+                    case "--map-unknown-users-to-guest":
+                        options.MapUnknownUsersToGuest = ParseBoolean(argument, ReadValue(args, ref index, argument));
+                        break;
+                    case "--read-only":
+                        options.ReadOnly = ReadOptionalBoolean(args, ref index);
+                        break;
+                    case "--guest-access":
+                        options.GuestAccess = ParseAccessLevel(argument, ReadValue(args, ref index, argument));
+                        break;
+                    case "--anonymous-access":
+                        options.AnonymousAccess = ParseAccessLevel(argument, ReadValue(args, ref index, argument));
                         break;
                     case "--enable-smb1":
                         options.EnableSmb1 = ParseBoolean(argument, ReadValue(args, ref index, argument));
@@ -139,6 +155,30 @@ namespace Sample.OpenCifsServer
             if (!Boolean.TryParse(value, out bool parsedValue))
             {
                 throw new ArgumentException("Invalid Boolean value for " + argumentName + ": " + value + ".");
+            }
+
+            return parsedValue;
+        }
+
+        private static bool ReadOptionalBoolean(string[] args, ref int index)
+        {
+            // A bare switch means true; an explicit true or false that follows it is consumed.
+            if (index + 1 < args.Length && Boolean.TryParse(args[index + 1], out bool parsedValue))
+            {
+                index++;
+                return parsedValue;
+            }
+
+            return true;
+        }
+
+        private static OpenCifsShareAccessLevel ParseAccessLevel(string argumentName, string value)
+        {
+            if (!Enum.TryParse(value.Replace("-", string.Empty, StringComparison.Ordinal), ignoreCase: true, out OpenCifsShareAccessLevel parsedValue) ||
+                !Enum.IsDefined(parsedValue) ||
+                Int32.TryParse(value, out _))
+            {
+                throw new ArgumentException("Invalid share access value for " + argumentName + ": " + value + ". Use none, read-only, or read-write.");
             }
 
             return parsedValue;

@@ -1439,7 +1439,7 @@ namespace OpenCIFS.Server
                 return CreateChangeNotifyErrorResponse(requestHeader, NtStatus.InvalidParameter, requestHeader.SessionId, requestHeader.TreeId);
             }
 
-            if (!CanListDirectory(openRecord.DesiredAccess))
+            if (!CanListDirectory(openRecord.GrantedAccess))
             {
                 return CreateChangeNotifyErrorResponse(requestHeader, NtStatus.AccessDenied, requestHeader.SessionId, requestHeader.TreeId);
             }
@@ -3962,7 +3962,7 @@ namespace OpenCIFS.Server
                 case Smb2Command.TreeConnect:
                     Smb2TreeConnectRequest treeConnectRequest = Smb2TreeConnectRequest.ReadFrom(trimmedPayload);
                     ValidateAndAcceptRequestHeader(requestHeader, Smb2Command.TreeConnect, expectedSessionId: requestHeader.SessionId);
-                    OpenCifsServerTreeConnectResult treeConnectResult = HandleTreeConnect(requestHeader.SessionId, treeConnectRequest);
+                    OpenCifsServerTreeConnectResult treeConnectResult = await HandleTreeConnectAsync(requestHeader.SessionId, treeConnectRequest, cancellationToken).ConfigureAwait(false);
                     return new Smb2CompoundPacketEntry(
                         CreateResponseHeader(requestHeader, treeConnectResult.Status, sessionId: requestHeader.SessionId, treeId: treeConnectResult.TreeId),
                         treeConnectResult.Response.ToByteArray());
@@ -4277,7 +4277,7 @@ namespace OpenCIFS.Server
                 {
                     ValidateAndAcceptRequestHeader(effectiveHeader, Smb2Command.TreeConnect, expectedSessionId: effectiveHeader.SessionId, allowedRequestFlags: isFirstEntry ? Smb2HeaderFlags.None : Smb2HeaderFlags.RelatedOperations);
                     Smb2TreeConnectRequest treeConnectRequest = Smb2TreeConnectRequest.ReadFrom(trimmedPayload);
-                    OpenCifsServerTreeConnectResult treeConnectResult = HandleTreeConnect(effectiveHeader.SessionId, treeConnectRequest);
+                    OpenCifsServerTreeConnectResult treeConnectResult = await HandleTreeConnectAsync(effectiveHeader.SessionId, treeConnectRequest, cancellationToken).ConfigureAwait(false);
                     context.Update(
                         status: treeConnectResult.Status,
                         sessionId: effectiveHeader.SessionId,
@@ -6564,7 +6564,16 @@ namespace OpenCIFS.Server
 
             public string FullPath { get; set; } = string.Empty;
 
-            public uint DesiredAccess { get; set; }
+            /// <summary>
+            /// Open.GrantedAccess ([MS-SMB2] 3.3.1.10): the CREATE's DesiredAccess with generic rights mapped and
+            /// MAXIMUM_ALLOWED resolved against the tree connect's maximal access.
+            /// </summary>
+            public uint GrantedAccess { get; set; }
+
+            /// <summary>
+            /// TreeConnect.MaximalAccess of the tree connect the open was made on.
+            /// </summary>
+            public uint TreeMaximalAccess { get; set; } = OpenCifsShareAccessMask.FullAccess;
 
             public uint Mode { get; set; }
 
@@ -6663,6 +6672,8 @@ namespace OpenCIFS.Server
 
             public IOpenCifsFileSystem? FileSystem { get; set; }
 
+            public IOpenCifsShareAuthorizer? Authorizer { get; set; }
+
             public bool IsNamedPipeShare { get; set; }
 
             public bool IsImplicitOptionsShare { get; set; }
@@ -6688,6 +6699,11 @@ namespace OpenCIFS.Server
             public IOpenCifsFileSystem? FileSystem { get; set; }
 
             public bool IsNamedPipeShare { get; set; }
+
+            /// <summary>
+            /// TreeConnect.MaximalAccess ([MS-SMB2] 3.3.1.4), from the share authorizer.
+            /// </summary>
+            public uint MaximalAccess { get; set; } = OpenCifsShareAccessMask.FullAccess;
         }
 
         private sealed class PendingChangeNotifySubscription

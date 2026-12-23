@@ -33,6 +33,7 @@ namespace OpenCIFS.Server
         /// <param name="isEncrypted">Whether the request arrived inside an SMB3 transform (encrypted) packet.</param>
         /// <param name="authenticationMechanism">Mechanism that authenticated the session, or <c>null</c> when there is no authenticated session (default).</param>
         /// <param name="identity">The session identity, or <c>null</c> when there is no authenticated session (default).</param>
+        /// <param name="shareMaximalAccess">The tree connect's maximal access from the share authorizer, or <c>null</c> when the call is not tied to a tree connect (default).</param>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="shareName" />, <paramref name="userName" />, or <paramref name="userDomain" /> is null.</exception>
         public OpenCifsServerCallerContext(
             ulong sessionId,
@@ -47,7 +48,8 @@ namespace OpenCIFS.Server
             bool isSigned,
             bool isEncrypted,
             OpenCifsServerAuthenticationMechanism? authenticationMechanism = null,
-            OpenCifsServerSessionIdentity? identity = null)
+            OpenCifsServerSessionIdentity? identity = null,
+            uint? shareMaximalAccess = null)
         {
             ArgumentNullException.ThrowIfNull(shareName);
             ArgumentNullException.ThrowIfNull(userName);
@@ -65,7 +67,15 @@ namespace OpenCIFS.Server
             IsEncrypted = isEncrypted;
             AuthenticationMechanism = authenticationMechanism;
             Identity = identity;
+            ShareMaximalAccess = shareMaximalAccess;
         }
+
+        /// <summary>
+        /// The access the share authorizer granted this session on the share (TreeConnect.MaximalAccess,
+        /// [MS-SMB2] 3.3.5.7), or <c>null</c> when the call is not tied to a tree connect. The server has already
+        /// limited every open to it; a file system that keeps per-file permissions applies them on top.
+        /// </summary>
+        public uint? ShareMaximalAccess { get; }
 
         /// <summary>
         /// SMB2 session identifier, or <c>0</c> for internal maintenance calls (for example releasing an expired

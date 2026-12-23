@@ -17,6 +17,16 @@ namespace OpenCIFS.Server
         private const uint InvalidFileAttributesMask = 0xFFFF8048U;
         private const uint InvalidDesiredAccessMask = 0x0CE0FE00U;
 
+        // [MS-SMB2] 2.2.37, 2.2.39: AdditionalInformation flags of SMB2_0_INFO_SECURITY.
+        private const uint OwnerSecurityInformation = 0x00000001U;
+        private const uint GroupSecurityInformation = 0x00000002U;
+        private const uint DaclSecurityInformation = 0x00000004U;
+        private const uint SaclSecurityInformation = 0x00000008U;
+        private const uint LabelSecurityInformation = 0x00000010U;
+        private const uint AttributeSecurityInformation = 0x00000020U;
+        private const uint ScopeSecurityInformation = 0x00000040U;
+        private const uint BackupSecurityInformation = 0x00010000U;
+
         internal static NtStatus CheckCreate(Smb2CreateRequest request, bool isDurableReconnect = false)
         {
             // [MS-SMB2] 3.3.5.9.7, 3.3.5.9.12: a durable reconnect does no "Path Name Validation" or "Open Execution",
@@ -123,6 +133,47 @@ namespace OpenCIFS.Server
             }
 
             return NtStatus.Success;
+        }
+
+        /// <summary>
+        /// [MS-FSA] 2.1.5.14: querying the owner, group, label or DACL needs READ_CONTROL, and the SACL
+        /// ACCESS_SYSTEM_SECURITY. Unknown AdditionalInformation bits are ignored ([MS-SMB2] 3.3.5.20.3).
+        /// </summary>
+        internal static bool CanQuerySecurity(uint grantedAccess, uint additionalInformation)
+        {
+            if ((additionalInformation & (OwnerSecurityInformation | GroupSecurityInformation | DaclSecurityInformation | LabelSecurityInformation)) != 0 &&
+                (grantedAccess & OpenCifsShareAccessMask.ReadControl) == 0)
+            {
+                return false;
+            }
+
+            return (additionalInformation & SaclSecurityInformation) == 0 || (grantedAccess & OpenCifsShareAccessMask.AccessSystemSecurity) != 0;
+        }
+
+        /// <summary>
+        /// [MS-SMB2] 3.3.5.21.3 steps 1 to 6: the SACL and SCOPE need ACCESS_SYSTEM_SECURITY, the DACL and
+        /// ATTRIBUTE need WRITE_DAC, the owner, group and label need WRITE_OWNER, and BACKUP needs all three. Unknown
+        /// bits are ignored.
+        /// </summary>
+        internal static bool CanSetSecurity(uint grantedAccess, uint additionalInformation)
+        {
+            if ((additionalInformation & (SaclSecurityInformation | ScopeSecurityInformation)) != 0 && (grantedAccess & OpenCifsShareAccessMask.AccessSystemSecurity) == 0)
+            {
+                return false;
+            }
+
+            if ((additionalInformation & (DaclSecurityInformation | AttributeSecurityInformation)) != 0 && (grantedAccess & OpenCifsShareAccessMask.WriteDac) == 0)
+            {
+                return false;
+            }
+
+            if ((additionalInformation & (OwnerSecurityInformation | GroupSecurityInformation | LabelSecurityInformation)) != 0 && (grantedAccess & OpenCifsShareAccessMask.WriteOwner) == 0)
+            {
+                return false;
+            }
+
+            const uint backupAccess = OpenCifsShareAccessMask.WriteDac | OpenCifsShareAccessMask.WriteOwner | OpenCifsShareAccessMask.AccessSystemSecurity;
+            return (additionalInformation & BackupSecurityInformation) == 0 || (grantedAccess & backupAccess) == backupAccess;
         }
 
         internal static NtStatus CheckInfoType(Smb2InfoType infoType)

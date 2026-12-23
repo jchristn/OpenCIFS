@@ -72,6 +72,35 @@ namespace Sample.OpenCifsServer
         public bool AllowAnonymous { get; set; } = false;
 
         /// <summary>
+        /// Whether guest sessions are accepted (<see cref="OpenCifsServerOptions.AllowGuest" />). Default false.
+        /// </summary>
+        public bool AllowGuest { get; set; } = false;
+
+        /// <summary>
+        /// Whether an unknown user gets a guest session instead of STATUS_LOGON_FAILURE
+        /// (<see cref="OpenCifsServerOptions.MapUnknownUsersToGuest" />). Has no effect unless <see cref="AllowGuest" />
+        /// is true. Default false.
+        /// </summary>
+        public bool MapUnknownUsersToGuest { get; set; } = false;
+
+        /// <summary>
+        /// Whether the share is read-only for everyone ([MS-SMB2] 3.3.5.7 MaximalAccess 0x001200A9). Default false.
+        /// </summary>
+        public bool ReadOnly { get; set; } = false;
+
+        /// <summary>
+        /// Share access of guest sessions: None, ReadOnly, or ReadWrite. Default ReadOnly. Limited to ReadOnly when
+        /// <see cref="ReadOnly" /> is true.
+        /// </summary>
+        public OpenCifsShareAccessLevel GuestAccess { get; set; } = OpenCifsShareAccessLevel.ReadOnly;
+
+        /// <summary>
+        /// Share access of anonymous sessions: None, ReadOnly, or ReadWrite. Default None. Limited to ReadOnly when
+        /// <see cref="ReadOnly" /> is true.
+        /// </summary>
+        public OpenCifsShareAccessLevel AnonymousAccess { get; set; } = OpenCifsShareAccessLevel.None;
+
+        /// <summary>
         /// Whether SMB1 is enabled.
         /// </summary>
         public bool EnableSmb1 { get; set; } = false;
@@ -139,6 +168,11 @@ namespace Sample.OpenCifsServer
                 AuthenticationMechanism = AuthenticationMechanism,
                 RequireNtlmV2 = options.RequireNtlmV2 ?? RequireNtlmV2,
                 AllowAnonymous = options.AllowAnonymous ?? AllowAnonymous,
+                AllowGuest = options.AllowGuest ?? AllowGuest,
+                MapUnknownUsersToGuest = options.MapUnknownUsersToGuest ?? MapUnknownUsersToGuest,
+                ReadOnly = options.ReadOnly ?? ReadOnly,
+                GuestAccess = options.GuestAccess ?? GuestAccess,
+                AnonymousAccess = options.AnonymousAccess ?? AnonymousAccess,
                 EnableSmb1 = options.EnableSmb1 ?? EnableSmb1,
                 RequireEncryptionForSmb3 = options.RequireEncryptionForSmb3 ?? RequireEncryptionForSmb3,
                 MaximumCredits = options.MaximumCredits ?? MaximumCredits,
@@ -177,9 +211,12 @@ namespace Sample.OpenCifsServer
                 AuthenticationMechanism = AuthenticationMechanism,
                 RequireNtlmV2 = RequireNtlmV2,
                 AllowAnonymous = AllowAnonymous,
+                AllowGuest = AllowGuest,
+                MapUnknownUsersToGuest = MapUnknownUsersToGuest,
                 EnableSmb1 = EnableSmb1,
                 RequireEncryptionForSmb3 = RequireEncryptionForSmb3,
-                AllowWriteThroughWithoutNoIntermediateBuffering = AllowWriteThroughWithoutNoIntermediateBuffering
+                AllowWriteThroughWithoutNoIntermediateBuffering = AllowWriteThroughWithoutNoIntermediateBuffering,
+                ShareAuthorizer = CreateShareAuthorizer()
             };
 
             if (MaximumCredits < MinimumMaximumCredits || MaximumCredits > MaximumMaximumCredits)
@@ -190,6 +227,22 @@ namespace Sample.OpenCifsServer
             options.MaximumCredits = MaximumCredits;
             options.Validate();
             return options;
+        }
+
+        /// <summary>
+        /// The share policy the sample serves its share with: authenticated users read-write (read-only with
+        /// <see cref="ReadOnly" />), guests <see cref="GuestAccess" />, anonymous sessions <see cref="AnonymousAccess" />.
+        /// </summary>
+        /// <returns>The share access policy.</returns>
+        public OpenCifsShareAccessPolicy CreateShareAuthorizer()
+        {
+            OpenCifsShareAccessLevel authenticated = ReadOnly ? OpenCifsShareAccessLevel.ReadOnly : OpenCifsShareAccessLevel.ReadWrite;
+            return new OpenCifsShareAccessPolicy(authenticated, Limit(GuestAccess, authenticated), Limit(AnonymousAccess, authenticated));
+        }
+
+        private static OpenCifsShareAccessLevel Limit(OpenCifsShareAccessLevel level, OpenCifsShareAccessLevel ceiling)
+        {
+            return level > ceiling ? ceiling : level;
         }
 
         /// <summary>

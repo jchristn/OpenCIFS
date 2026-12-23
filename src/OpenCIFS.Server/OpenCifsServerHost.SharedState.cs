@@ -82,7 +82,7 @@ namespace OpenCIFS.Server
             return new OpenCifsSharedOpen(
                 openRecord.SharedOpenId,
                 _SharedState.InstanceId,
-                openRecord.DesiredAccess,
+                openRecord.GrantedAccess,
                 openRecord.ShareAccess,
                 openRecord.IsDirectory,
                 oplockLevel,
@@ -269,13 +269,13 @@ namespace OpenCIFS.Server
                     await BreakHoldersAsync(
                         state,
                         requester,
-                        holder => holder.OplockLevel == Smb2OplockLevel.Batch ? GetOpenBreakMask(openRecord.DesiredAccess, disposition, holder) : Smb2LeaseState.None,
+                        holder => holder.OplockLevel == Smb2OplockLevel.Batch ? GetOpenBreakMask(openRecord.GrantedAccess, disposition, holder) : Smb2LeaseState.None,
                         cancellationToken).ConfigureAwait(false))
                 {
                     continue;
                 }
 
-                if (HasSharingConflict(state, openRecord.SharedOpenId, openRecord.DesiredAccess, openRecord.ShareAccess))
+                if (HasSharingConflict(state, openRecord.SharedOpenId, openRecord.GrantedAccess, openRecord.ShareAccess))
                 {
                     // [MS-FSA] 2.1.5.1.2: on a sharing violation, opens holding handle caching are broken (OPEN_BREAK_H)
                     // and the check runs once more.
@@ -296,7 +296,7 @@ namespace OpenCIFS.Server
                     await BreakHoldersAsync(
                         state,
                         requester,
-                        holder => GetOpenBreakMask(openRecord.DesiredAccess, disposition, holder),
+                        holder => GetOpenBreakMask(openRecord.GrantedAccess, disposition, holder),
                         cancellationToken).ConfigureAwait(false))
                 {
                     continue;

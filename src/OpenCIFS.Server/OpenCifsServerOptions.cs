@@ -220,6 +220,28 @@ namespace OpenCIFS.Server
         public IOpenCifsCredentialResolver? CredentialResolver { get; set; }
 
         /// <summary>
+        /// Share authorization for disk shares that do not name their own (<see cref="OpenCifsServerShare.Authorizer" />,
+        /// <see cref="OpenCifsServerShareBuilder.WithAuthorizer(IOpenCifsShareAuthorizer?)" />), including the implicit
+        /// share of <see cref="ShareName" /> and <see cref="SharePath" />. It decides at every TREE_CONNECT whether the
+        /// session may connect and with which <c>MaximalAccess</c> ([MS-SMB2] 3.3.5.7); CREATE and every later command
+        /// are checked against that mask ([MS-SMB2] 3.3.5.9). IPC$ is not subject to it.
+        /// Default value: <see cref="OpenCifsShareAccessPolicy.Default" /> (authenticated users read-write, guest
+        /// sessions read-only, anonymous sessions denied).
+        /// </summary>
+        /// <exception cref="ArgumentNullException">Thrown when set to <c>null</c>.</exception>
+        public IOpenCifsShareAuthorizer ShareAuthorizer
+        {
+            get
+            {
+                return _ShareAuthorizer;
+            }
+            set
+            {
+                _ShareAuthorizer = value ?? throw new ArgumentNullException(nameof(ShareAuthorizer), "ShareAuthorizer cannot be null; use OpenCifsShareAccessPolicy.Default.");
+            }
+        }
+
+        /// <summary>
         /// Whether SMB 3.x sessions should require encryption.
         /// For SMB 3.0 and 3.0.2 the client must advertise <c>SMB2_GLOBAL_CAP_ENCRYPTION</c>; for SMB 3.1.1 the
         /// negotiated cipher must be non-zero. Otherwise SESSION_SETUP fails with <c>STATUS_ACCESS_DENIED</c>
@@ -786,6 +808,7 @@ namespace OpenCIFS.Server
         private string _SharePath = "SampleShare";
         private OpenCifsAuthenticationMechanism _AuthenticationMechanism = OpenCifsAuthenticationMechanism.Ntlm;
         private string _GuestUserName = "Guest";
+        private IOpenCifsShareAuthorizer _ShareAuthorizer = OpenCifsShareAccessPolicy.Default;
         private SmbCipherAlgorithmId[] _EncryptionCiphers = new SmbCipherAlgorithmId[]
         {
             SmbCipherAlgorithmId.Aes128Gcm,

@@ -52,6 +52,8 @@
                 suites.Add(ClientRobustnessSuite.Create());
                 suites.Add(ClientResponseFuzzSuite.Create());
                 suites.AddRange(ServerInMemoryBackendSuites.Create(suites));
+                suites.Add(ShareAccessSuite.Create());
+                suites.Add(ShareAccessDockerSuite.Create());
                 suites.AddRange(ComplianceTestSuites.All);
                 suites.AddRange(HardeningTestSuites.All);
                 return suites;
