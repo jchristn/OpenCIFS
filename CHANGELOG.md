@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **CHANGE_NOTIFY on a delete-pending directory.** A CHANGE_NOTIFY that reached the server after another connection had set FileDispositionInformation on the directory, or had closed a FILE_DELETE_ON_CLOSE open of it, was registered and waited forever (smbtorture `smb2.notify.rmdir3` hung now and then, mostly on slow CI runners). It now completes at once with `STATUS_DELETE_PENDING` ([MS-FSA] 2.1.5.11, 2.1.1.6), as does a CHANGE_NOTIFY on a directory open created with FILE_DELETE_ON_CLOSE (2.1.5.1.2). The check, the registration and the completion of pending notifications (2.1.5.15.3) run under one lock, and on direct TCP a final response queued for a CHANGE_NOTIFY by another connection can no longer be written before that CHANGE_NOTIFY's interim response ([MS-SMB2] 3.3.4.2).
+- **Pathname length.** A pathname longer than 32,760 characters is refused with `STATUS_OBJECT_NAME_INVALID` ([MS-FSCC] 2.1.5, [MS-FSA] 2.1.5.1) before the file system is asked, instead of whatever the host does with it (Windows accepts paths up to about 32,767 characters).
+- **Local file system on Windows: overwriting HIDDEN or SYSTEM files.** A CREATE with FILE_OVERWRITE, FILE_OVERWRITE_IF or FILE_SUPERSEDE that restates HIDDEN and SYSTEM failed with `STATUS_ACCESS_DENIED`, because Win32 refuses to truncate such a file through `FileStream` ([MS-FSA] 2.1.5.1.2 allows the overwrite). The backend lifts the two attributes for the open and sets the requested attributes after it, restoring the old ones when the open fails.
+- **Local file system on Windows: names the Win32 layer would rewrite.** Host paths are extended-length (`\\?\`), so names that end in a dot or a space (`n.`, `n `) and DOS device names (`CON`, `NUL.txt`, `COM1`) are files of their own in the share instead of aliases of another file or a device, and no MAX_PATH limit applies.
+
 ## [0.3.0] - 2026-12-23
 
 Package version `0.3.0` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.Transport`, `OpenCIFS.Client`, and `OpenCIFS.Server`. The version carries no prerelease suffix, but the libraries are still alpha and the 0.x API can change between releases. SMB 3.1.1 is now the default dialect. The server serves shares from an async storage seam instead of a file-share backend, runs requests concurrently, and can share opens, locks, oplocks and leases with other instances through a shared-state store. Almost every server behavior is now checked against the specification by per-dialect compliance suites and by smbtorture, smbclient and mount.cifs runs in Docker, and the fixes those checks forced make up most of this entry.
