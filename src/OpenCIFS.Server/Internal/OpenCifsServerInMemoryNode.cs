@@ -33,5 +33,7 @@ namespace OpenCIFS.Server
         public DateTime ChangeTimeUtc { get; set; }
 
         public bool IsDeleted { get; set; }
+
+        public byte[]? SecurityDescriptor { get; set; }
     }
 }

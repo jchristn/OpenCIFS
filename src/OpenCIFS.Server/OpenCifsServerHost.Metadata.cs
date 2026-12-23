@@ -29,6 +29,11 @@ namespace OpenCIFS.Server
         private const FileInformationClass FileFullEaInformationClass = (FileInformationClass)0x0F;
         private const FileInformationClass FileShortNameInformationClass = (FileInformationClass)0x28;
         private const FileInformationClass FileLinkInformationClass = (FileInformationClass)0x0B;
+        private const FileInformationClass FilePipeInformationClass = (FileInformationClass)0x17;
+        private const FileInformationClass FileIdInformationClass = (FileInformationClass)0x3B;
+        private const int FileIdInformationLength = 24;
+        private const int FileFullEaEntryFixedLength = 8;
+        private const byte FileNeedEa = 0x80;
 
         // [MS-SMB2] 2.2.37.1: the fixed part of SMB2_QUERY_QUOTA_INFO.
         private const int SmbQueryQuotaInfoLength = 16;
@@ -97,10 +102,9 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2QueryInfoResponse());
             }
 
-            if (request.InfoType == Smb2InfoType.Security && !OpenCifsServerRequestChecks.CanQuerySecurity(openRecord.GrantedAccess, request.AdditionalInformation))
+            if (request.InfoType == Smb2InfoType.Security)
             {
-                // [MS-FSA] 2.1.5.14: owner, group, label or DACL need READ_CONTROL; the SACL needs ACCESS_SYSTEM_SECURITY.
-                return CreateOperationResult(NtStatus.AccessDenied, new Smb2QueryInfoResponse());
+                return await HandleQuerySecurityAsync(openRecord, request, cancellationToken).ConfigureAwait(false);
             }
 
             NtStatus infoTypeStatus = OpenCifsServerRequestChecks.CheckInfoType(request.InfoType);
@@ -114,11 +118,16 @@ namespace OpenCIFS.Server
 
             if (request.InfoType == Smb2InfoType.File ? !OpenCifsServerRequestChecks.IsQueryableFileInformationClass(informationClass) : !OpenCifsServerRequestChecks.IsQueryableFileSystemInformationClass(informationClass))
             {
-                // [MS-SMB2] 3.3.5.20.1, 3.3.5.20.2: a class that cannot be queried.
-                return CreateOperationResult(NtStatus.InvalidInfoClass, new Smb2QueryInfoResponse());
+                // [MS-SMB2] 3.3.5.20.1: a class [MS-FSCC] 2.4 documents for query that 2.2.37 does not list SHOULD be
+                // STATUS_NOT_SUPPORTED; any other class that cannot be queried is STATUS_INVALID_INFO_CLASS ([MS-SMB2]
+                // 3.3.5.20.1, 3.3.5.20.2; [MS-FSCC] 2.4 for a class whose usage is not Query).
+                bool documentedNotListed = request.InfoType == Smb2InfoType.File && OpenCifsServerRequestChecks.IsDocumentedUnlistedQueryFileInformationClass(informationClass);
+                return CreateOperationResult(documentedNotListed ? NtStatus.NotSupported : NtStatus.InvalidInfoClass, new Smb2QueryInfoResponse());
             }
 
-            if (request.InputBuffer.Length != 0 || request.AdditionalInformation != 0 || request.Flags != 0)
+            // [MS-SMB2] 3.3.5.20: the input buffer of FileFullEaInformation is its EA list, and its Flags are the
+            // SL_RESTART_SCAN, SL_RETURN_SINGLE_ENTRY and SL_INDEX_SPECIFIED bits.
+            if (request.FileInfoClass != FileFullEaInformationClass && (request.InputBuffer.Length != 0 || request.AdditionalInformation != 0 || request.Flags != 0))
             {
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2QueryInfoResponse());
             }
@@ -133,6 +142,14 @@ namespace OpenCIFS.Server
                         if (request.FileInfoClass == FileInformationClass.NormalizedNameInformation && (_NegotiatedDialect == SmbDialect.Smb2002 || _NegotiatedDialect == SmbDialect.Smb21 || _NegotiatedDialect == SmbDialect.Smb302))
                         {
                             // [MS-SMB2] 3.3.5.20.1: FileNormalizedNameInformation fails on 2.0.2, 2.1 and 3.0.2 connections.
+                            return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
+                        }
+
+                        if (request.FileInfoClass == FileIdInformationClass && (_NegotiatedDialect == SmbDialect.Smb2002 || _NegotiatedDialect == SmbDialect.Smb21))
+                        {
+                            // [MS-SMB2] 3.3.5.20.1: "If the server does not implement the SMB 3.x dialect family and the
+                            // request is for the FileIdInformation information class, the server MUST fail the request
+                            // with STATUS_NOT_SUPPORTED." The connection's dialect is below 3.0.
                             return CreateOperationResult(NtStatus.NotSupported, new Smb2QueryInfoResponse());
                         }
 
@@ -305,10 +322,9 @@ namespace OpenCIFS.Server
 
         private async Task<NtStatus> ApplySetInfoAsync(ServerOpenRecord openRecord, Smb2SetInfoRequest request, CancellationToken cancellationToken)
         {
-            if (request.InfoType == Smb2InfoType.Security && !OpenCifsServerRequestChecks.CanSetSecurity(openRecord.GrantedAccess, request.AdditionalInformation))
+            if (request.InfoType == Smb2InfoType.Security)
             {
-                // [MS-SMB2] 3.3.5.21.3 steps 1 to 6: the access checks come before the object store is called.
-                return NtStatus.AccessDenied;
+                return await ApplySetSecurityAsync(openRecord, request, cancellationToken).ConfigureAwait(false);
             }
 
             NtStatus infoTypeStatus = OpenCifsServerRequestChecks.CheckInfoType(request.InfoType);
@@ -453,19 +469,33 @@ namespace OpenCIFS.Server
                     // data length.
                     return CanWriteData(openRecord.GrantedAccess) ? NtStatus.NotSupported : NtStatus.AccessDenied;
                 case FileFullEaInformationClass:
-                    // [MS-SMB2] 3.3.5.21.1: FileFullEaInformation needs FILE_WRITE_EA; the store keeps no extended
-                    // attributes.
-                    return (openRecord.GrantedAccess & OpenCifsShareAccessMask.FileWriteEa) != 0 ? NtStatus.NotSupported : NtStatus.AccessDenied;
-                case FileShortNameInformationClass:
-                case FileLinkInformationClass:
-                    // [MS-SMB2] 3.3.5.21.1: FileShortNameInformation needs DELETE. [MS-FSA] 2.1.5.15.6: a hard link adds a
-                    // name to the destination directory (FILE_ADD_FILE). Neither is implemented by the store.
-                    if (request.FileInfoClass == FileShortNameInformationClass ? !CanDelete(openRecord.GrantedAccess) : (openRecord.TreeMaximalAccess & OpenCifsShareAccessMask.FileWriteData) == 0)
+                    // [MS-SMB2] 3.3.5.21.1: FileFullEaInformation needs FILE_WRITE_EA, and on a store that supports
+                    // security an EA buffer that is not in a valid format is STATUS_EA_LIST_INCONSISTENT; then the store,
+                    // which keeps no extended attributes, does not support the class: STATUS_NOT_SUPPORTED.
+                    if ((openRecord.GrantedAccess & OpenCifsShareAccessMask.FileWriteEa) == 0)
                     {
                         return NtStatus.AccessDenied;
                     }
 
+                    if (openRecord.FileSystem is IOpenCifsFileSystemSecurity && !IsValidFullEaList(request.Buffer))
+                    {
+                        return NtStatus.EaListInconsistent;
+                    }
+
                     return NtStatus.NotSupported;
+                case FileShortNameInformationClass:
+                    // [MS-SMB2] 3.3.5.21.1: FileShortNameInformation needs DELETE; the store has no short names, so it
+                    // does not support the class.
+                    return CanDelete(openRecord.GrantedAccess) ? NtStatus.NotSupported : NtStatus.AccessDenied;
+                case FileLinkInformationClass:
+                    // [MS-SMB2] 3.3.5.21.1: "If the store does not support the information class requested, the server
+                    // MUST fail the request with STATUS_NOT_SUPPORTED." The store has no hard links, so the [MS-FSA]
+                    // 2.1.5.15.6 checks of the destination directory are never reached.
+                    return NtStatus.NotSupported;
+                case FilePipeInformationClass:
+                    // [MS-SMB2] 3.3.5.21.1: FilePipeInformation needs FILE_WRITE_ATTRIBUTES; a file open has no pipe
+                    // state, so the store does not support the class.
+                    return CanWriteAttributes(openRecord.GrantedAccess) ? NtStatus.NotSupported : NtStatus.AccessDenied;
                 default:
                     // [MS-SMB2] 3.3.5.21.1: classes [MS-FSCC] 2.4 documents as settable are STATUS_NOT_SUPPORTED when the
                     // store does not implement them; every other class is STATUS_INVALID_INFO_CLASS.
@@ -492,6 +522,47 @@ namespace OpenCIFS.Server
                     return NtStatus.NotSupported;
                 default:
                     return NtStatus.InvalidInfoClass;
+            }
+        }
+
+        /// <summary>
+        /// [MS-FSCC] 2.4.15: a FILE_FULL_EA_INFORMATION list. Every entry has its 8-byte fixed part, a non-empty name
+        /// followed by its NUL terminator, and its value inside the buffer; Flags is 0 or FILE_NEED_EA; NextEntryOffset
+        /// is 0 for the last entry and otherwise a multiple of 4 that passes the entry.
+        /// </summary>
+        private static bool IsValidFullEaList(byte[] buffer)
+        {
+            int offset = 0;
+
+            while (true)
+            {
+                if (buffer.Length - offset < FileFullEaEntryFixedLength)
+                {
+                    return false;
+                }
+
+                uint nextEntryOffset = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(offset, 4));
+                byte flags = buffer[offset + 4];
+                int nameLength = buffer[offset + 5];
+                int valueLength = BinaryPrimitives.ReadUInt16LittleEndian(buffer.AsSpan(offset + 6, 2));
+                long entryLength = FileFullEaEntryFixedLength + (long)nameLength + 1 + valueLength;
+
+                if ((flags & ~FileNeedEa) != 0 || nameLength == 0 || offset + entryLength > buffer.Length || buffer[offset + FileFullEaEntryFixedLength + nameLength] != 0)
+                {
+                    return false;
+                }
+
+                if (nextEntryOffset == 0)
+                {
+                    return true;
+                }
+
+                if ((nextEntryOffset % 4) != 0 || nextEntryOffset < entryLength || offset + (long)nextEntryOffset >= buffer.Length)
+                {
+                    return false;
+                }
+
+                offset += (int)nextEntryOffset;
             }
         }
 
@@ -605,6 +676,14 @@ namespace OpenCIFS.Server
                 case FileInformationClass.AlternateNameInformation:
                     // [MS-FSA] 2.1.5.12.3: the seam has no short names.
                     throw new OpenCifsFileSystemException(NtStatus.ObjectNameNotFound, "The file has no short name.");
+                case FileIdInformationClass:
+                    // [MS-FSA] 2.1.5.12.31, [MS-FSCC] 2.4.26: the volume serial number and the 128-bit file ID, here
+                    // the 64-bit FileId zero-extended ([MS-FSCC] 2.1.10), as the QFid create context reports it.
+                    OpenCifsFileSystemVolumeInformation volume = await openRecord.FileSystem!.GetVolumeInformationAsync(openRecord.CallerContext!, cancellationToken).ConfigureAwait(false);
+                    byte[] fileIdInformation = new byte[FileIdInformationLength];
+                    BinaryPrimitives.WriteUInt64LittleEndian(fileIdInformation.AsSpan(0, 8), volume.VolumeSerialNumber);
+                    BinaryPrimitives.WriteUInt64LittleEndian(fileIdInformation.AsSpan(8, 8), openRecord.FileId);
+                    return fileIdInformation;
                 default:
                     return null;
             }
@@ -709,7 +788,8 @@ namespace OpenCIFS.Server
                         attributes |= FileSystemAttributesFlags.UnicodeOnDisk;
                     }
 
-                    if (capabilities.SupportsPersistentAcls)
+                    // [MS-FSCC] 2.5.1 FILE_PERSISTENT_ACLS: set exactly when the store implements security.
+                    if (fileSystem is IOpenCifsFileSystemSecurity)
                     {
                         attributes |= FileSystemAttributesFlags.PersistentAcls;
                     }

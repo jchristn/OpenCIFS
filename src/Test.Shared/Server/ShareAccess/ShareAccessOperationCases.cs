@@ -31,8 +31,8 @@ namespace OpenCIFS.Server.Tests.Shared
                 cases.Add(ShareAccessWire.Case("ReadOnlyTreeOperations-" + ShareAccessWire.Suffix(dialect), name + ": through a MAXIMUM_ALLOWED open on a read-only tree connect WRITE, FLUSH and every modifying SET_INFO are STATUS_ACCESS_DENIED; READ and LOCK succeed; the volume reports FILE_READ_ONLY_VOLUME ([MS-SMB2] 3.3.5.11, 3.3.5.13, 3.3.5.21.1, [MS-FSCC] 2.5.1)", token => ReadOnlyTreeOperationsAsync(dialect, token)));
             }
 
-            cases.Add(ShareAccessWire.Case("RenameAndLinkNeedAddFile", "With DELETE but not FILE_ADD_FILE in MaximalAccess, rename and hard link are STATUS_ACCESS_DENIED; on a read-write tree connect rename succeeds ([MS-FSA] 2.1.5.15.12, 2.1.5.15.6)", RenameAndLinkAsync));
-            cases.Add(ShareAccessWire.Case("SecurityInformationAccess", "QUERY_INFO security needs READ_CONTROL (ACCESS_SYSTEM_SECURITY for the SACL) and SET_INFO security needs WRITE_DAC or WRITE_OWNER, checked before the store answers STATUS_NOT_SUPPORTED ([MS-SMB2] 3.3.5.20.3, 3.3.5.21.3, [MS-FSA] 2.1.5.14)", SecurityInformationAsync));
+            cases.Add(ShareAccessWire.Case("RenameAndLinkNeedAddFile", "With DELETE but not FILE_ADD_FILE in MaximalAccess, rename is STATUS_ACCESS_DENIED and a hard link STATUS_NOT_SUPPORTED (no hard links); on a read-write tree connect rename succeeds ([MS-FSA] 2.1.5.15.12, [MS-SMB2] 3.3.5.21.1)", RenameAndLinkAsync));
+            cases.Add(ShareAccessWire.Case("SecurityInformationAccess", "QUERY_INFO security needs READ_CONTROL (ACCESS_SYSTEM_SECURITY for the SACL) and SET_INFO security needs WRITE_DAC or WRITE_OWNER, checked before the store is asked ([MS-SMB2] 3.3.5.20.3, 3.3.5.21.3, [MS-FSA] 2.1.5.14)", SecurityInformationAsync));
             cases.Add(ShareAccessWire.Case("ExtendedAttributeAndShortNameAccess", "FileFullEaInformation needs FILE_READ_EA to query and FILE_WRITE_EA to set, and FileShortNameInformation needs DELETE, checked before the store answers STATUS_NOT_SUPPORTED ([MS-SMB2] 3.3.5.20.1, 3.3.5.21.1)", ExtendedAttributeAsync));
             return cases;
         }
@@ -99,7 +99,7 @@ namespace OpenCIFS.Server.Tests.Shared
             {
                 ComplianceCreateResponse open = await tree.OpenAsync("seed.txt", ComplianceRequests.Delete | ComplianceRequests.FileReadAttributes, token).ConfigureAwait(false);
                 ComplianceAssert.Status(NtStatus.AccessDenied, await tree.SetInfoAsync(open, ShareAccessWire.InfoTypeFile, ShareAccessWire.FileRenameInformationClass, ShareAccessWire.RenameInformation("renamed.txt"), token).ConfigureAwait(false), "[MS-FSA] 2.1.5.15.12: a rename adds a name to the destination directory, which needs FILE_ADD_FILE");
-                ComplianceAssert.Status(NtStatus.AccessDenied, await tree.SetInfoAsync(open, ShareAccessWire.InfoTypeFile, ShareAccessWire.FileLinkInformationClass, ShareAccessWire.RenameInformation("linked.txt"), token).ConfigureAwait(false), "[MS-FSA] 2.1.5.15.6: a hard link adds a name to the destination directory, which needs FILE_ADD_FILE");
+                ComplianceAssert.Status(NtStatus.NotSupported, await tree.SetInfoAsync(open, ShareAccessWire.InfoTypeFile, ShareAccessWire.FileLinkInformationClass, ShareAccessWire.RenameInformation("linked.txt"), token).ConfigureAwait(false), "[MS-SMB2] 3.3.5.21.1: the store has no hard links, so FileLinkInformation is STATUS_NOT_SUPPORTED and nothing is linked");
                 await tree.CloseAsync(open, token).ConfigureAwait(false);
             }
 
@@ -120,9 +120,9 @@ namespace OpenCIFS.Server.Tests.Shared
             await tree.CloseAsync(data, token).ConfigureAwait(false);
 
             ComplianceCreateResponse control = await tree.OpenAsync("seed.txt", ComplianceRequests.ReadControl | ShareAccessWire.WriteDac | ShareAccessWire.WriteOwner, token).ConfigureAwait(false);
-            ComplianceAssert.Status(NtStatus.NotSupported, await tree.QueryInfoAsync(control, ShareAccessWire.InfoTypeSecurity, 0, 4096, token, ShareAccessWire.OwnerSecurityInformation).ConfigureAwait(false), "With READ_CONTROL the query passes the access check; the store keeps no security descriptors");
+            ComplianceAssert.Status(NtStatus.Success, await tree.QueryInfoAsync(control, ShareAccessWire.InfoTypeSecurity, 0, 4096, token, ShareAccessWire.OwnerSecurityInformation).ConfigureAwait(false), "With READ_CONTROL the query passes the access check; the in-memory store implements security");
             ComplianceAssert.Status(NtStatus.AccessDenied, await tree.QueryInfoAsync(control, ShareAccessWire.InfoTypeSecurity, 0, 4096, token, ShareAccessWire.SaclSecurityInformation).ConfigureAwait(false), "[MS-FSA] 2.1.5.14: querying the SACL needs ACCESS_SYSTEM_SECURITY");
-            ComplianceAssert.Status(NtStatus.NotSupported, await tree.SetInfoAsync(control, ShareAccessWire.InfoTypeSecurity, 0, new byte[20], token, ShareAccessWire.DaclSecurityInformation | ShareAccessWire.OwnerSecurityInformation).ConfigureAwait(false), "With WRITE_DAC and WRITE_OWNER the set passes the access check; the store keeps no security descriptors");
+            ComplianceAssert.Status(NtStatus.InvalidSecurityDescr, await tree.SetInfoAsync(control, ShareAccessWire.InfoTypeSecurity, 0, new byte[20], token, ShareAccessWire.DaclSecurityInformation | ShareAccessWire.OwnerSecurityInformation).ConfigureAwait(false), "With WRITE_DAC and WRITE_OWNER the set passes the access check; the zeroed descriptor is then rejected ([MS-DTYP] 2.4.6)");
             ComplianceAssert.Status(NtStatus.AccessDenied, await tree.SetInfoAsync(control, ShareAccessWire.InfoTypeSecurity, 0, new byte[20], token, ShareAccessWire.SaclSecurityInformation).ConfigureAwait(false), "[MS-SMB2] 3.3.5.21.3: setting the SACL needs ACCESS_SYSTEM_SECURITY");
             await tree.CloseAsync(control, token).ConfigureAwait(false);
         }
@@ -131,7 +131,8 @@ namespace OpenCIFS.Server.Tests.Shared
         {
             await using ComplianceServer server = await ComplianceServer.StartAsync(null, token).ConfigureAwait(false);
             await using ShareAccessTree tree = await SeedAsync(server, SmbDialect.Smb311, token).ConfigureAwait(false);
-            byte[] ea = new byte[16];
+            // One FILE_FULL_EA_INFORMATION entry ([MS-FSCC] 2.4.15): name "A", no value.
+            byte[] ea = new byte[] { 0, 0, 0, 0, 0, 1, 0, 0, (byte)'A', 0 };
 
             ComplianceCreateResponse attributes = await tree.OpenAsync("seed.txt", ComplianceRequests.FileReadAttributes, token).ConfigureAwait(false);
             ComplianceAssert.Status(NtStatus.AccessDenied, await tree.QueryInfoAsync(attributes, ShareAccessWire.InfoTypeFile, ShareAccessWire.FileFullEaInformationClass, 4096, token).ConfigureAwait(false), "[MS-SMB2] 3.3.5.20.1: querying FileFullEaInformation needs FILE_READ_EA");

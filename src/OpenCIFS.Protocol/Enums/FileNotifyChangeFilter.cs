@@ -46,6 +46,11 @@ namespace OpenCIFS.Protocol
         /// <summary>
         /// Creation-time changes.
         /// </summary>
-        Creation = 0x00000040
+        Creation = 0x00000040,
+
+        /// <summary>
+        /// Security-descriptor changes. <c>FILE_NOTIFY_CHANGE_SECURITY</c> ([MS-SMB2] 2.2.35).
+        /// </summary>
+        Security = 0x00000100
     }
 }

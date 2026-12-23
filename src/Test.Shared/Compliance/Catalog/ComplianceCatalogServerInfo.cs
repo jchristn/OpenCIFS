@@ -34,7 +34,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("INFO.FILE.Q.34", ComplianceArea.InformationClass, "FileNetworkOpenInformation (34) query", "3.3.5.20.1", AllDialects),
                 Entry("INFO.FILE.Q.35", ComplianceArea.InformationClass, "FileAttributeTagInformation (35) query", "3.3.5.20.1", AllDialects),
                 Entry("INFO.FILE.Q.48", ComplianceArea.InformationClass, "FileNormalizedNameInformation (48) query; STATUS_NOT_SUPPORTED on 2.0.2, 2.1 and 3.0.2", "3.3.5.20.1", AllDialects),
-                Entry("INFO.FILE.Q.59", ComplianceArea.InformationClass, "FileIdInformation (59) query", "3.3.5.20.1", AllDialects, ComplianceSupport.Declined, "The store supplies no 128-bit file id: STATUS_NOT_SUPPORTED."),
+                Entry("INFO.FILE.Q.59", ComplianceArea.InformationClass, "FileIdInformation (59) query", "3.3.5.20.1, [MS-FSA] 2.1.5.12.31", AllDialects, ComplianceSupport.Implemented, "SMB 3.x: VolumeSerialNumber and the 64-bit FileId zero-extended; below 3.0 STATUS_NOT_SUPPORTED, as 3.3.5.20.1 requires."),
 
                 Entry("INFO.FS.Q.1", ComplianceArea.InformationClass, "FileFsVolumeInformation (1) query", "3.3.5.20.2", AllDialects),
                 Entry("INFO.FS.Q.3", ComplianceArea.InformationClass, "FileFsSizeInformation (3) query", "3.3.5.20.2", AllDialects),
@@ -47,10 +47,10 @@ namespace OpenCIFS.Compliance.Tests.Shared
 
                 Entry("INFO.FILE.S.4", ComplianceArea.InformationClass, "FileBasicInformation (4) set", "3.3.5.21.1", AllDialects),
                 Entry("INFO.FILE.S.10", ComplianceArea.InformationClass, "FileRenameInformation (10) set", "3.3.5.21.1", AllDialects),
-                Entry("INFO.FILE.S.11", ComplianceArea.InformationClass, "FileLinkInformation (11) set", "3.3.5.21.1", AllDialects, ComplianceSupport.Declined, "The store has no hard links: STATUS_NOT_SUPPORTED."),
+                Entry("INFO.FILE.S.11", ComplianceArea.InformationClass, "FileLinkInformation (11) set", "3.3.5.21.1", AllDialects, ComplianceSupport.Declined, "The store has no hard links: STATUS_NOT_SUPPORTED (MUST)."),
                 Entry("INFO.FILE.S.13", ComplianceArea.InformationClass, "FileDispositionInformation (13) set", "3.3.5.21.1", AllDialects),
                 Entry("INFO.FILE.S.14", ComplianceArea.InformationClass, "FilePositionInformation (14) set", "3.3.5.21.1", AllDialects),
-                Entry("INFO.FILE.S.15", ComplianceArea.InformationClass, "FileFullEaInformation (15) set", "3.3.5.21.1", AllDialects, ComplianceSupport.Declined, "The store has no extended attributes: STATUS_NOT_SUPPORTED."),
+                Entry("INFO.FILE.S.15", ComplianceArea.InformationClass, "FileFullEaInformation (15) set", "3.3.5.21.1", AllDialects, ComplianceSupport.Declined, "The store has no extended attributes: FILE_WRITE_EA, then STATUS_EA_LIST_INCONSISTENT for a malformed list on a store with security, then STATUS_NOT_SUPPORTED."),
                 Entry("INFO.FILE.S.16", ComplianceArea.InformationClass, "FileModeInformation (16) set", "3.3.5.21.1", AllDialects),
                 Entry("INFO.FILE.S.19", ComplianceArea.InformationClass, "FileAllocationInformation (19) set", "3.3.5.21.1", AllDialects),
                 Entry("INFO.FILE.S.20", ComplianceArea.InformationClass, "FileEndOfFileInformation (20) set", "3.3.5.21.1", AllDialects),
@@ -59,8 +59,8 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("INFO.FILE.S.40", ComplianceArea.InformationClass, "FileShortNameInformation (40) set", "3.3.5.21.1", AllDialects, ComplianceSupport.Declined, "The store has no short names: STATUS_NOT_SUPPORTED."),
                 Entry("INFO.FS.S.6", ComplianceArea.InformationClass, "FileFsControlInformation (6) set: STATUS_INVALID_PARAMETER on a store without quotas", "3.3.5.21.2, [MS-FSA] 2.1.5.16.6", AllDialects),
                 Entry("INFO.FS.S.8", ComplianceArea.InformationClass, "FileFsObjectIdInformation (8) set: STATUS_INVALID_PARAMETER on a store without object ids", "3.3.5.21.2, [MS-FSA] 2.1.5.16.8", AllDialects),
-                Entry("INFO.SECURITY.QUERY", ComplianceArea.InformationClass, "SMB2_0_INFO_SECURITY query", "3.3.5.20.3", AllDialects, ComplianceSupport.Declined, "The store keeps no security descriptors: STATUS_NOT_SUPPORTED."),
-                Entry("INFO.SECURITY.SET", ComplianceArea.InformationClass, "SMB2_0_INFO_SECURITY set", "3.3.5.21.3", AllDialects, ComplianceSupport.Declined, "The store keeps no security descriptors: STATUS_NOT_SUPPORTED."),
+                Entry("INFO.SECURITY.QUERY", ComplianceArea.InformationClass, "SMB2_0_INFO_SECURITY query", "3.3.5.20.3, [MS-FSA] 2.1.5.14", AllDialects, ComplianceSupport.Implemented, "Through IOpenCifsFileSystemSecurity; a store without it is STATUS_INVALID_DEVICE_REQUEST."),
+                Entry("INFO.SECURITY.SET", ComplianceArea.InformationClass, "SMB2_0_INFO_SECURITY set", "3.3.5.21.3, [MS-FSA] 2.1.5.17", AllDialects, ComplianceSupport.Implemented, "Through IOpenCifsFileSystemSecurity; a store without it is STATUS_INVALID_DEVICE_REQUEST."),
                 Entry("INFO.QUOTA.QUERY", ComplianceArea.InformationClass, "SMB2_0_INFO_QUOTA query", "3.3.5.20.4", AllDialects, ComplianceSupport.Declined, "The store has no quotas: STATUS_NOT_SUPPORTED."),
                 Entry("INFO.QUOTA.SET", ComplianceArea.InformationClass, "SMB2_0_INFO_QUOTA set", "3.3.5.21.4", AllDialects, ComplianceSupport.Declined, "The store has no quotas: STATUS_NOT_SUPPORTED."),
 

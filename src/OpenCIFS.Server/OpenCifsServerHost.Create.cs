@@ -120,6 +120,7 @@ namespace OpenCIFS.Server
             long requestedAllocationSize = 0;
             bool maximalAccessRequested = false;
             bool diskIdRequested = false;
+            byte[]? securityDescriptorContext = null;
             OpenCifsServerAppInstance? appInstance = null;
             bool appInstanceVersionPresent = false;
             ulong appInstanceVersionHigh = 0;
@@ -165,6 +166,13 @@ namespace OpenCIFS.Server
                     appInstanceVersionPresent = true;
                     appInstanceVersionHigh = BinaryPrimitives.ReadUInt64LittleEndian(createContext.Data.AsSpan(8, 8));
                     appInstanceVersionLow = BinaryPrimitives.ReadUInt64LittleEndian(createContext.Data.AsSpan(16, 8));
+                    continue;
+                }
+
+                if (IsCreateContextName(createContext, "SecD"))
+                {
+                    // [MS-SMB2] 2.2.13.2.2: the Data is a self-relative SECURITY_DESCRIPTOR, used for a created file.
+                    securityDescriptorContext = createContext.Data;
                     continue;
                 }
 
@@ -460,6 +468,13 @@ namespace OpenCIFS.Server
             }
 
             bool exists = isDirectoryRequest ? existsDirectory : existsFile;
+            NtStatus securityDescriptorStatus = PrepareCreateSecurityDescriptor(fileSystem, securityDescriptorContext, exists, out byte[]? createSecurityDescriptor);
+
+            if (securityDescriptorStatus != NtStatus.Success)
+            {
+                return CreateOperationResult(securityDescriptorStatus, new Smb2CreateResponse());
+            }
+
             ulong? existingFileId = exists ? existing!.FileId : null;
             bool isReadOnlyFile = exists && !isDirectoryRequest && (existing!.FileAttributes & ProtocolFileAttributes.ReadOnly) != 0;
             uint grantedAccess = OpenCifsServerAccessCheck.ComputeGrantedAccess(request.DesiredAccess, treeMaximalAccess, isReadOnlyFile);
@@ -595,7 +610,8 @@ namespace OpenCIFS.Server
                     GrantedAccess = grantedAccess,
                     ShareAccess = request.ShareAccess,
                     FileAttributes = NormalizeCreateFileAttributes(request.FileAttributes, isDirectoryRequest, existing),
-                    AllocationSize = 0
+                    AllocationSize = 0,
+                    SecurityDescriptor = createSecurityDescriptor
                 };
                 OpenCifsFileSystemCreateResult createResult;
 

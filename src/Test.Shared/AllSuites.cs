@@ -31,6 +31,7 @@
             {
                 List<TestSuiteDescriptor> suites = new List<TestSuiteDescriptor>();
                 suites.AddRange(CoreTestSuites.All);
+                suites.Add(CoreSecurityDescriptorSuite.Create());
                 suites.AddRange(ServerTestSuites.All);
                 suites.AddRange(ClientTestSuites.All);
                 suites.AddRange(InteropTestSuites.All);

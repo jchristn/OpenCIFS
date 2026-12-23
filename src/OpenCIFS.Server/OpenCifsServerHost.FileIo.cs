@@ -1,6 +1,7 @@
 namespace OpenCIFS.Server
 {
     using System;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.Threading;
     using System.Threading.Tasks;
@@ -8,6 +9,17 @@ namespace OpenCIFS.Server
 
     public sealed partial class OpenCifsServerHost
     {
+        private const uint FileDeviceFileSystem = 0x0009;
+        private const uint FsctlFileLevelTrim = 0x00098208U;
+        private const uint FsctlDuplicateExtentsToFile = 0x00098344U;
+        private const uint FsctlDuplicateExtentsToFileEx = 0x000983E8U;
+        private const uint FsctlMarkHandle = 0x000900FCU;
+        private const int DuplicateExtentsDataLength = 40;
+        private const int DuplicateExtentsDataExLength = 56;
+        private const int MarkHandleInfoLength = 24;
+        private const uint MarkHandleReadCopy = 0x00000080U;
+        private const uint MarkHandleNotReadCopy = 0x00000100U;
+
         private const uint FsctlQuerySharedVirtualDiskSupport = 0x00090300U;
         private const uint FileWriteThrough = 0x00000002U;
 
@@ -430,7 +442,7 @@ namespace OpenCIFS.Server
         /// <returns>IOCTL result.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="request" /> is null.</exception>
         /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
-        public Task<OpenCifsServerOperationResult<Smb2IoctlResponse>> HandleIoctlAsync(ulong sessionId, uint treeId, Smb2IoctlRequest request, CancellationToken cancellationToken = default)
+        public async Task<OpenCifsServerOperationResult<Smb2IoctlResponse>> HandleIoctlAsync(ulong sessionId, uint treeId, Smb2IoctlRequest request, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
@@ -439,12 +451,12 @@ namespace OpenCIFS.Server
 
             if (!TryGetAuthenticatedTree(sessionId, treeId, out ServerSessionRecord? sessionRecord) || sessionRecord == null)
             {
-                return Task.FromResult(CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), defaultResponse));
+                return CreateOperationResult(GetTreeLookupFailureStatus(sessionId, treeId), defaultResponse);
             }
 
             if (request.Flags != Smb2IoctlFlags.IsFsctl)
             {
-                return Task.FromResult(CreateOperationResult(NtStatus.NotSupported, defaultResponse));
+                return CreateOperationResult(NtStatus.NotSupported, defaultResponse);
             }
 
             bool wildcardFileId = IsWildcardIoctlFileId(request.PersistentFileId, request.VolatileFileId);
@@ -452,7 +464,7 @@ namespace OpenCIFS.Server
 
             if (connectionScopedFsctl && !wildcardFileId)
             {
-                return Task.FromResult(CreateOperationResult(NtStatus.InvalidParameter, defaultResponse));
+                return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
             }
 
             ServerOpenRecord? openRecord = null;
@@ -460,14 +472,14 @@ namespace OpenCIFS.Server
             if (!connectionScopedFsctl &&
                 (!TryGetOpen(sessionRecord, treeId, request.PersistentFileId, request.VolatileFileId, out openRecord) || openRecord == null))
             {
-                return Task.FromResult(CreateOperationResult(NtStatus.FileClosed, defaultResponse));
+                return CreateOperationResult(NtStatus.FileClosed, defaultResponse);
             }
 
             if (request.InputBuffer.Length > ImplementedMaxTransactSize ||
                 request.MaxInputResponse > ImplementedMaxTransactSize ||
                 request.MaxOutputResponse > ImplementedMaxTransactSize)
             {
-                return Task.FromResult(CreateOperationResult(NtStatus.InvalidParameter, defaultResponse));
+                return CreateOperationResult(NtStatus.InvalidParameter, defaultResponse);
             }
 
             if (Options.RequestCallbacks?.IoctlCallback != null)
@@ -488,7 +500,7 @@ namespace OpenCIFS.Server
                     callbackResponse.PersistentFileId = request.PersistentFileId;
                     callbackResponse.VolatileFileId = request.VolatileFileId;
                     Smb2IoctlResponseValidator.Validate(callbackResponse);
-                    return Task.FromResult(CreateOperationResult(callbackResult.Status, callbackResponse));
+                    return CreateOperationResult(callbackResult.Status, callbackResponse);
                 }
             }
 
@@ -507,22 +519,110 @@ namespace OpenCIFS.Server
             {
                 case FsctlCode.DfsGetReferrals:
                 case FsctlCode.DfsGetReferralsEx:
-                    return Task.FromResult(HandleDfsGetReferralsIoctl(request));
+                    return HandleDfsGetReferralsIoctl(request);
                 case FsctlCode.ValidateNegotiateInfo:
-                    return Task.FromResult(HandleValidateNegotiateInfoIoctl(request));
+                    return HandleValidateNegotiateInfoIoctl(request);
                 case FsctlCode.SrvEnumerateSnapshots:
-                    return Task.FromResult(HandleEnumerateSnapshotsIoctl(request, openRecord!));
+                    return HandleEnumerateSnapshotsIoctl(request, openRecord!);
+                case (FsctlCode)FsctlSrvRequestResumeKey:
+                    return HandleRequestResumeKeyIoctl(request, openRecord!);
+                case (FsctlCode)FsctlSrvCopyChunk:
+                case (FsctlCode)FsctlSrvCopyChunkWrite:
+                    return await HandleServerSideCopyIoctlAsync(sessionRecord, request, openRecord!, cancellationToken).ConfigureAwait(false);
                 case FsctlCode.PipeTransceive:
-                    return Task.FromResult(HandlePipeTransceiveIoctl(sessionRecord, treeId, request, openRecord));
+                    return HandlePipeTransceiveIoctl(sessionRecord, treeId, request, openRecord);
                 case (FsctlCode)FsctlQuerySharedVirtualDiskSupport:
                 case (FsctlCode)FsctlSvhdxSyncTunnelRequest:
                 case (FsctlCode)FsctlSvhdxAsyncTunnelRequest:
                     // [MS-SMB2] 3.3.5.15: IsSharedVHDSupported is FALSE.
-                    return Task.FromResult(CreateOperationResult(NtStatus.InvalidDeviceRequest, defaultResponse));
+                    return CreateOperationResult(NtStatus.InvalidDeviceRequest, defaultResponse);
+                case (FsctlCode)FsctlFileLevelTrim:
+                case (FsctlCode)FsctlDuplicateExtentsToFile:
+                case (FsctlCode)FsctlDuplicateExtentsToFileEx:
+                case (FsctlCode)FsctlMarkHandle:
+                    return CreateOperationResult(CheckPassThroughFsctl(sessionRecord, request), defaultResponse);
                 default:
-                    // [MS-SMB2] 3.3.5.15: an FSCTL the server does not allow is STATUS_NOT_SUPPORTED.
-                    return Task.FromResult(CreateOperationResult(NtStatus.NotSupported, defaultResponse));
+                    // [MS-SMB2] 3.3.5.15: an FSCTL the server does not allow is STATUS_NOT_SUPPORTED, and one that is
+                    // allowed but not supported by the file system of the handle is STATUS_INVALID_DEVICE_REQUEST. The
+                    // server passes every file system FSCTL ([MS-FSCC] 2.3, device type FILE_DEVICE_FILE_SYSTEM) to the
+                    // object store, which implements none of them, and [MS-FSA] 2.1.5.10 fails each one an object store
+                    // does not implement with STATUS_INVALID_DEVICE_REQUEST. Server, pipe, DFS and unknown FSCTLs are
+                    // not allowed.
+                    return CreateOperationResult(IsFileSystemFsctl(request.CtlCode) && openRecord != null && !openRecord.IsNamedPipeEndpoint ? NtStatus.InvalidDeviceRequest : NtStatus.NotSupported, defaultResponse);
             }
+        }
+
+        /// <summary>
+        /// The checks [MS-SMB2] makes before it passes an FSCTL to the object store as a pass-through operation
+        /// ([MS-SMB2] 3.3.5.15.8), then the object store's answer: it implements none of these FSCTLs, so a request that
+        /// passes the checks is STATUS_INVALID_DEVICE_REQUEST ([MS-FSA] 2.1.5.10.4, 2.1.5.10.5, 2.1.5.10.6,
+        /// 2.1.5.10.19).
+        /// </summary>
+        private NtStatus CheckPassThroughFsctl(ServerSessionRecord sessionRecord, Smb2IoctlRequest request)
+        {
+            byte[] input = request.InputBuffer;
+
+            switch (request.CtlCode)
+            {
+                case FsctlFileLevelTrim:
+                    // [MS-SMB2] 3.3.5.15.14 (a server that implements the SMB 3.x dialect family): a nonzero Key is
+                    // STATUS_INVALID_PARAMETER.
+                    if (input.Length >= 4 && BinaryPrimitives.ReadUInt32LittleEndian(input.AsSpan(0, 4)) != 0)
+                    {
+                        return NtStatus.InvalidParameter;
+                    }
+
+                    break;
+                case FsctlDuplicateExtentsToFile:
+                case FsctlDuplicateExtentsToFileEx:
+                    // [MS-SMB2] 3.3.5.15.17, 3.3.5.15.18: an input shorter than SMB2_DUPLICATE_EXTENTS_DATA (40 bytes) or
+                    // SMB2_DUPLICATE_EXTENTS_DATA_EX (56 bytes, SourceFileID after the 8-byte StructureSize) is
+                    // STATUS_INVALID_PARAMETER, and a SourceFileID whose volatile part is not in Session.OpenTable is
+                    // STATUS_INVALID_HANDLE.
+                    bool extended = request.CtlCode == FsctlDuplicateExtentsToFileEx;
+
+                    if (input.Length < (extended ? DuplicateExtentsDataExLength : DuplicateExtentsDataLength))
+                    {
+                        return NtStatus.InvalidParameter;
+                    }
+
+                    ulong sourceVolatile = BinaryPrimitives.ReadUInt64LittleEndian(input.AsSpan(extended ? 16 : 8, 8));
+
+                    if (!sessionRecord.Opens.ContainsKey(sourceVolatile))
+                    {
+                        return NtStatus.InvalidHandle;
+                    }
+
+                    break;
+                case FsctlMarkHandle:
+                    // [MS-SMB2] 3.3.5.15.19: an input shorter than MARK_HANDLE_INFO is STATUS_INVALID_PARAMETER; a
+                    // connection below 3.1.1, or a HandleInfo that is not exactly one of MARK_HANDLE_READ_COPY and
+                    // MARK_HANDLE_NOT_READ_COPY ([MS-FSCC] 2.3.39), is STATUS_NOT_SUPPORTED.
+                    if (input.Length < MarkHandleInfoLength)
+                    {
+                        return NtStatus.InvalidParameter;
+                    }
+
+                    uint handleInfo = BinaryPrimitives.ReadUInt32LittleEndian(input.AsSpan(16, 4));
+
+                    if (_NegotiatedDialect != SmbDialect.Smb311 || (handleInfo != MarkHandleReadCopy && handleInfo != MarkHandleNotReadCopy))
+                    {
+                        return NtStatus.NotSupported;
+                    }
+
+                    break;
+            }
+
+            return NtStatus.InvalidDeviceRequest;
+        }
+
+        /// <summary>
+        /// Whether a control code is a file system control code: its device type (the upper 16 bits, [MS-FSCC] 2.3) is
+        /// FILE_DEVICE_FILE_SYSTEM (0x0009), as for every FSCTL [MS-FSA] 2.1.5.10 lets an object store decline.
+        /// </summary>
+        private static bool IsFileSystemFsctl(uint ctlCode)
+        {
+            return (ctlCode >> 16) == FileDeviceFileSystem;
         }
 
         /// <summary>

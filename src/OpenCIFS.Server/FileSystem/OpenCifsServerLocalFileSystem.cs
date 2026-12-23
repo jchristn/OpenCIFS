@@ -81,7 +81,6 @@ namespace OpenCIFS.Server
                 IsCaseSensitive = isCaseSensitive ?? ProbeCaseSensitivity(RootPath),
                 PreservesCase = true,
                 SupportsUnicodeNames = true,
-                SupportsPersistentAcls = true,
                 SupportsOpenByFileId = false,
                 SupportsNamedStreams = false,
                 SupportsLocking = true,

@@ -6626,6 +6626,34 @@ namespace OpenCIFS.Server
             public OpenCifsSharedFileKey? FileKey { get; set; }
 
             /// <summary>
+            /// Open.ResumeKey ([MS-SMB2] 3.3.1.10): the random bytes FSCTL_SRV_REQUEST_RESUME_KEY returned for this
+            /// open, or <c>null</c> before the first such request.
+            /// </summary>
+            public byte[]? ResumeKey
+            {
+                get
+                {
+                    return Volatile.Read(ref _ResumeKey);
+                }
+            }
+
+            /// <summary>
+            /// Return Open.ResumeKey, generating it from random bytes on the first call.
+            /// </summary>
+            public byte[] GetOrCreateResumeKey(int length)
+            {
+                byte[]? existing = Volatile.Read(ref _ResumeKey);
+
+                if (existing != null)
+                {
+                    return existing;
+                }
+
+                byte[] generated = System.Security.Cryptography.RandomNumberGenerator.GetBytes(length);
+                return Interlocked.CompareExchange(ref _ResumeKey, generated, null) ?? generated;
+            }
+
+            /// <summary>
             /// Serializes the requests that use this open, so a file system never sees two calls on one handle.
             /// </summary>
             public SemaphoreSlim Gate { get; } = new SemaphoreSlim(1, 1);
@@ -6664,6 +6692,8 @@ namespace OpenCIFS.Server
             public bool SuppressModificationTimeUpdates { get; set; }
 
             public bool SuppressChangeTimeUpdates { get; set; }
+
+            private byte[]? _ResumeKey;
         }
 
         private sealed class RegisteredShareRecord

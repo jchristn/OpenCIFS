@@ -18,18 +18,13 @@ namespace OpenCIFS.Compliance.Tests.Shared
         private const uint FsctlPipePeek = 0x0011400CU;
         private const uint FsctlPipeWait = 0x00110018U;
         private const uint FsctlPipeTransceive = 0x0011C017U;
-        private const uint FsctlSrvCopyChunk = 0x001440F2U;
-        private const uint FsctlSrvCopyChunkWrite = 0x001480F2U;
         private const uint FsctlSrvEnumerateSnapshots = 0x00144064U;
-        private const uint FsctlSrvRequestResumeKey = 0x00140078U;
         private const uint FsctlSrvReadHash = 0x001441BBU;
         private const uint FsctlLmrRequestResiliency = 0x001401D4U;
         private const uint FsctlQueryNetworkInterfaceInfo = 0x001401FCU;
         private const uint FsctlSetReparsePoint = 0x000900A4U;
         private const uint FsctlFileLevelTrim = 0x00098208U;
         private const uint FsctlValidateNegotiateInfo = 0x00140204U;
-        private const uint FsctlDuplicateExtentsToFile = 0x00098344U;
-        private const uint FsctlDuplicateExtentsToFileEx = 0x000983E8U;
         private const uint FsctlQuerySharedVirtualDiskSupport = 0x00090300U;
         private const uint FsctlSvhdxSyncTunnelRequest = 0x00090304U;
         private const uint FsctlSvhdxAsyncTunnelRequest = 0x00090364U;
@@ -138,12 +133,12 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         await tree.CloseAsync(open, token).ConfigureAwait(false);
                     }),
                 ComplianceCase.Create(dialect, "Ioctl.DeclinedFsctls", "FSCTLs the server does not offer fail with STATUS_NOT_SUPPORTED or STATUS_INVALID_DEVICE_REQUEST, and never with success ([MS-SMB2] 3.3.5.15)",
-                    ComplianceCase.Ids("FSCTL.PIPE_WAIT", "FSCTL.SRV_REQUEST_RESUME_KEY", "FSCTL.SRV_COPYCHUNK", "FSCTL.SRV_COPYCHUNK_WRITE", "FSCTL.SRV_READ_HASH", "FSCTL.LMR_REQUEST_RESILIENCY", "FSCTL.QUERY_NETWORK_INTERFACE_INFO", "FSCTL.SET_REPARSE_POINT", "FSCTL.FILE_LEVEL_TRIM", "FSCTL.DUPLICATE_EXTENTS_TO_FILE", "FSCTL.DUPLICATE_EXTENTS_TO_FILE_EX", "FSCTL.SET_READ_COPY_NUMBER", "FSCTL.SVHDX", "STATUS.IOCTL.UNKNOWN_FSCTL"),
+                    ComplianceCase.Ids("FSCTL.PIPE_WAIT", "FSCTL.SRV_READ_HASH", "FSCTL.LMR_REQUEST_RESILIENCY", "FSCTL.QUERY_NETWORK_INTERFACE_INFO", "FSCTL.SET_REPARSE_POINT", "FSCTL.FILE_LEVEL_TRIM", "FSCTL.SET_READ_COPY_NUMBER", "FSCTL.SVHDX", "STATUS.IOCTL.UNKNOWN_FSCTL"),
                     async token =>
                     {
                         await using ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
                         ComplianceCreateResponse open = await tree.OpenAsync("declined.txt", token, desiredAccess: ComplianceRequests.GenericAll).ConfigureAwait(false);
-                        uint[] fileCodes = new uint[] { FsctlSrvRequestResumeKey, FsctlSrvCopyChunk, FsctlSrvCopyChunkWrite, FsctlSrvReadHash, FsctlLmrRequestResiliency, FsctlSetReparsePoint, FsctlFileLevelTrim, FsctlDuplicateExtentsToFile, FsctlDuplicateExtentsToFileEx, FsctlSetReadCopyNumber, 0x00FF0000U };
+                        uint[] fileCodes = new uint[] { FsctlSrvReadHash, FsctlLmrRequestResiliency, FsctlSetReparsePoint, FsctlFileLevelTrim, FsctlSetReadCopyNumber, 0x00FF0000U };
 
                         for (int index = 0; index < fileCodes.Length; index++)
                         {
