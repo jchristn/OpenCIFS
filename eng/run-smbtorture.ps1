@@ -72,7 +72,9 @@ $ConformanceTests = @(
     "smb2.notify",
     "smb2.session",
     "smb2.sharemode",
-    "smb2.maxfid"
+    "smb2.maxfid",
+    "smb2.acls",
+    "smb2.maximum_allowed"
 )
 
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
