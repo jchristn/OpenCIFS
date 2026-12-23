@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Server: SMB 3 directory leases.** The server advertises `SMB2_GLOBAL_CAP_DIRECTORY_LEASING` on SMB 3.0, 3.0.2 and 3.1.1 when the client sets it ([MS-SMB2] 3.3.5.4) and grants READ_CACHING and READ_CACHING|HANDLE_CACHING leases on directory opens, V1 or V2, never write caching ([MS-SMB2] 3.3.5.9.8, 3.3.5.9.11; [MS-FSA] 2.1.5.17). The leases break to none for every change to the directory's entries ([MS-FSA] 2.1.4.12 with PARENT_OBJECT): create, overwrite and supersede, the close that deletes an entry, the close of an open that wrote data, end-of-file and allocation changes, attribute changes and explicit times (2.1.5.15.2), and a rename out of or into the directory (source first, then destination). A change made through an open whose V2 lease carries the directory's lease key as ParentLeaseKey does not break it ([MS-FSA] 2.1.4.12.2). Breaks do not make the operation wait, are sent after the response of the request that caused them, and go through the shared-state store, so a change made through one instance breaks a lease granted by another. A durable handle request with a directory lease is ignored ([MS-SMB2] 3.3.5.9.6, 3.3.5.9.10). See `docs/clustering.md`.
+- **Server API.** `OpenCifsServerOptions.EnableDirectoryLeasing` (default `true`; every instance sharing a store must use the same value), `OpenCifsServerSharedState.BreakDirectoryCachingAsync(OpenCifsSharedFileKey, CancellationToken)` and `OpenCifsDirectTcpServer.BreakDirectoryCachingAsync(IOpenCifsFileSystem, ulong, CancellationToken)` for a host that changes a directory outside SMB, and `OpenCifsCachingBreakReason.DirectoryChange`.
+- **Tests.** Directory lease compliance cases at every dialect (`FEAT.DIRLEASE.*` in `docs/compliance-matrix.md`), a `Server-DirectoryLeaseCluster` suite for breaks across instances and the external entry point, and `eng/run-smbtorture.ps1 -SambaRelease trixie`, which runs smbtorture from Samba 4.22 (the first with `smb2.dirlease`). The per-dialect expected-failures files list the `smb2.dirlease` and newer `smb2.lease` subtests that fail, each with its reason.
+
+### Changed
+
+- **Server: directory lease requests.** A lease request on a directory over SMB 3.x on a connection that negotiated directory leasing is now granted instead of answered with `SMB2_OPLOCK_LEVEL_NONE`. `FEAT.CAP.DIRECTORY_LEASING` moves from Declined to Implemented in the compliance matrix.
+
+### Fixed
+
+- **Server: rename onto a file with open handles.** A rename with ReplaceIfExists onto a file that other opens hold failed at once with `STATUS_ACCESS_DENIED`. [MS-FSA] 2.1.5.15.12 first breaks the target's oplocks and leases as for SET_INFORMATION with FileEndOfFileInformation (BreakToNone, 2.1.4.12) and fails only when there was nothing to break; the server now breaks them, waits, and replaces the target when its opens were closed in answer to the break.
+- **Server: sharing conflict on a rename destination directory.** When the destination directory of a rename is open without the sharing the rename needs ([MS-FSA] 2.1.5.15.12 <185>), the server now breaks handle caching on the directory's opens (OPEN_BREAK_H, 2.1.5.1.2) and checks again before failing with `STATUS_SHARING_VIOLATION`, so a directory lease holder that closes its handle on the break lets the rename succeed.
+
 ## [0.3.1] - 2026-12-23
 
 Patch release. Client interoperability fixes found by exercising the OpenCIFS client against a real Windows SMB server, server fixes found by the first Windows CI runs and by smbtorture on slow CI runners, and a fix to the manual test tools. No public API changes; the library stays alpha and the 0.x API can still change between releases.

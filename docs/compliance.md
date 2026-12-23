@@ -14,7 +14,7 @@ The generated table of every catalog entry is in [compliance-matrix.md](complian
 - the dialects it applies to, or the one suite that covers it (NTLM, transport)
 - a support level:
   - **Implemented.** OpenCIFS does what the section says.
-  - **Declined.** OpenCIFS does not offer the feature, and refuses it with the exact status the spec gives for a server without it. Examples are persistent handles, directory leases, compression, RDMA and quota. Security descriptors are implemented when the file system implements `IOpenCifsFileSystemSecurity`, and declined with `STATUS_INVALID_DEVICE_REQUEST` ([MS-FSA] 2.1.5.14, 2.1.5.17) when it does not.
+  - **Declined.** OpenCIFS does not offer the feature, and refuses it with the exact status the spec gives for a server without it. Examples are persistent handles, compression, RDMA and quota. Security descriptors are implemented when the file system implements `IOpenCifsFileSystemSecurity`, and declined with `STATUS_INVALID_DEVICE_REQUEST` ([MS-FSA] 2.1.5.14, 2.1.5.17) when it does not.
   - **Not implemented.** OpenCIFS does not support it yet. The note says what happens instead.
 
 The catalog lists:
@@ -50,7 +50,7 @@ The kinds of check:
 - **Success fields.** StructureSize, flags, offsets, and values echoed from the request.
 - **Every error the spec names.** Each with its exact NTSTATUS, including the SMB 3.1.1 error contexts.
 - **Wrong-dialect features.** Leases on 2.0.2, V2 durable contexts below 3.0, encryption on 2.x and VALIDATE_NEGOTIATE_INFO on 3.1.1 are each sent where they do not belong, and the spec's answer is checked.
-- **Declined features.** Persistent handles, directory leases, quota, RDMA and compression must each get the status the spec gives for a server without them, as must security descriptors on a store without security.
+- **Declined features.** Persistent handles, quota, RDMA and compression must each get the status the spec gives for a server without them, as must security descriptors on a store without security.
 - **Encoding round trips.** Every structure the protocol library models is compared byte for byte with a layout built from the spec, decoded, and re-encoded.
 
 ### Interpretations in the server

@@ -8,11 +8,11 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 352 | 322 | 30 | 0 | 352 |
-| Compliance-SMB2-1 | 362 | 332 | 30 | 0 | 362 |
-| Compliance-SMB3-0 | 385 | 352 | 32 | 1 | 384 |
-| Compliance-SMB3-0-2 | 385 | 352 | 32 | 1 | 384 |
-| Compliance-SMB3-1-1 | 399 | 364 | 34 | 1 | 398 |
+| Compliance-SMB2-0-2 | 354 | 325 | 29 | 0 | 354 |
+| Compliance-SMB2-1 | 364 | 335 | 29 | 0 | 364 |
+| Compliance-SMB3-0 | 404 | 372 | 31 | 1 | 403 |
+| Compliance-SMB3-0-2 | 404 | 372 | 31 | 1 | 403 |
+| Compliance-SMB3-1-1 | 418 | 384 | 33 | 1 | 417 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
@@ -178,7 +178,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.CAP.LARGE_MTU` | SMB2_GLOBAL_CAP_LARGE_MTU when multi-credit | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.CAP.MULTI_CHANNEL` | SMB2_GLOBAL_CAP_MULTI_CHANNEL clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server is not multichannel capable. |
 | `FEAT.CAP.PERSISTENT_HANDLES` | SMB2_GLOBAL_CAP_PERSISTENT_HANDLES clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server has no persistent handles. |
-| `FEAT.CAP.DIRECTORY_LEASING` | SMB2_GLOBAL_CAP_DIRECTORY_LEASING clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server grants no directory leases. |
+| `FEAT.CAP.DIRECTORY_LEASING` | SMB2_GLOBAL_CAP_DIRECTORY_LEASING on 3.x when the client sets it | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.CAP.ENCRYPTION` | SMB2_GLOBAL_CAP_ENCRYPTION only for 3.0 and 3.0.2 | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.CAP.NOTIFICATIONS` | SMB2_GLOBAL_CAP_NOTIFICATIONS clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server sends no SERVER_TO_CLIENT_NOTIFICATION. |
 | `FEAT.SESSION.REAUTH` | Reauthentication of a valid session | 3.3.5.5, 3.3.5.5.2, 3.3.5.5.3 | x | x | x | x | x |  | Implemented: The server has no session expiry, so Session.State Expired (3.3.5.5 step 5) never occurs; the session stays Valid during the exchange and keeps its keys and security context. |
@@ -218,6 +218,26 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.PERSISTENT` | SMB2_DHANDLE_FLAG_PERSISTENT | 3.3.5.9.10 | - | - | x | x | x |  | Declined: No continuously available shares: the flag is never granted. |
 | `FEAT.CREATE.APP_INSTANCE` | SMB2_CREATE_APP_INSTANCE_ID and VERSION | 3.3.5.9.13 | - | - | x | x | x |  | Implemented |
 | `FEAT.CREATE.SVHDX` | SVHDX_OPEN_DEVICE_CONTEXT | 3.3.5.9.14 | - | - | n/i | n/i | n/i |  | Not implemented: IsSharedVHDSupported is FALSE; the context is ignored. |
+| `FEAT.DIRLEASE.NOT_BELOW_30` | No directory lease below SMB 3.0 | 3.3.5.4, 3.3.5.9.8 | x | x | - | - | - |  | Implemented |
+| `FEAT.DIRLEASE.CLIENT_CAP` | No directory leasing when the client does not set SMB2_GLOBAL_CAP_DIRECTORY_LEASING | 3.3.5.4 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.GRANT` | V2 directory lease: R or RH, never W | 3.3.5.9.11; [MS-FSA] 2.1.5.17 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.V1` | V1 directory lease at 3.x: R or RH, never W | 3.3.5.9.8; [MS-FSA] 2.1.5.17 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.NO_OPLOCK` | No oplock on a directory | 3.3.5.9; [MS-FSA] 2.1.5.17 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.NO_DURABLE` | DHnQ and DH2Q with a directory lease are ignored | 3.3.5.9.6, 3.3.5.9.10 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.CREATE` | Creating an entry breaks the directory lease to none | 3.3.4.7; [MS-FSA] 2.1.5.1.1, 2.1.4.12 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.NO_WAIT` | A directory lease break does not make the operation wait | [MS-FSA] 2.1.4.12 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.READ` | A read-only directory lease breaks without an acknowledgment | 3.3.4.7, 3.3.5.22.2 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.NO_BREAK` | Opening and reading an entry does not break the directory lease | [MS-FSA] 2.1.5.1.2, 2.1.5.3, 2.1.5.5 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.DELETE` | Deleting an entry breaks the directory lease at the final close | [MS-FSA] 2.1.5.5 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.RENAME` | A rename breaks the source and the destination directory leases | [MS-FSA] 2.1.5.15.12 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.SIZE` | End-of-file and allocation changes break the directory lease | [MS-FSA] 2.1.5.15.1, 2.1.5.15.5 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.BASIC` | Attribute changes and explicit times break the directory lease | [MS-FSA] 2.1.5.15.2 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.OVERWRITE` | An overwriting open breaks the directory lease | [MS-FSA] 2.1.5.1.2 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.CLOSE_AFTER_WRITE` | Closing an open that wrote breaks the directory lease | [MS-FSA] 2.1.5.5, 2.1.4.19 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.PARENT_KEY` | A change through an open with the directory's lease key as ParentLeaseKey does not break it | 3.3.5.9.11; [MS-FSA] 2.1.4.12.2 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.SHARING` | A sharing conflict on the directory breaks handle caching first | [MS-FSA] 2.1.5.1.2, 2.1.4.12 | - | - | x | x | x |  | Implemented |
+| `FEAT.RENAME.TARGET_BREAK` | A replacing rename breaks the target's oplock before failing for its opens | [MS-FSA] 2.1.5.15.12, 2.1.4.12 | x | x | x | x | x |  | Implemented |
+| `FEAT.RENAME.DEST_DIR_BREAK` | A sharing conflict on the rename destination directory breaks handle caching first | [MS-FSA] 2.1.5.15.12, 2.1.5.1.2 | - | - | x | x | x |  | Implemented |
 | `FEAT.SIGNING` | Message signing | 3.1.4.1, 3.3.4.1.1 | x | x | x | x | x |  | Implemented |
 | `FEAT.SIGNING.ALGORITHM` | Signing algorithm: HMAC-SHA256 (2.x), AES-128-CMAC (3.0, 3.0.2), negotiated (3.1.1) | 3.1.4.1, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.SIGNING.OPTIONAL` | A signed request is verified and answered signed when signing is not required | 3.3.4.1.1, 3.3.5.2.4 | x | x | x | x | x |  | Implemented |
