@@ -4,6 +4,10 @@ OpenCIFS is an SMB2 and SMB3 server and client written entirely in C#. It speaks
 
 **Status:** alpha. The 0.x API can still change between releases; breaking changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
+## What's new in 0.3.1
+
+- Client interoperability fixes against Windows file servers: the client now tolerates the alignment padding Windows adds to `FILE_ALL_INFORMATION`/`FILE_NAME_INFORMATION` query responses (so metadata, reads and renames work against Windows), and it no longer treats a Windows `STATUS_INTERNAL_ERROR` on a compounded flush as a failed write once the write has been acknowledged. Behavior against Samba and the OpenCIFS server is unchanged. See the [CHANGELOG](CHANGELOG.md).
+
 ## What's new in 0.3.0
 
 - SMB 3.1.1 is the default on both sides, with SHA-512 preauthentication integrity, AES-128 and AES-256 in GCM and CCM modes, and AES-GMAC signing. The old opt-in preview switch is gone.

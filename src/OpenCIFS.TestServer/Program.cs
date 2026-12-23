@@ -44,6 +44,7 @@ namespace OpenCIFS.TestServer
         public static async Task<int> Main(string[] args)
         {
             _ = args;
+            ConfigureConsoleForUtf8();
             Console.WriteLine("OpenCIFS.TestServer");
             Console.WriteLine("Type ? for help.");
             Console.WriteLine("[INFO] Temporary backing store: " + _RootPath);
@@ -83,6 +84,29 @@ namespace OpenCIFS.TestServer
             {
                 await StopAsync().ConfigureAwait(false);
                 DeleteDirectoryIfExists(_RootPath);
+            }
+        }
+
+        private static void ConfigureConsoleForUtf8()
+        {
+            // SMB paths and file contents are Unicode. On Windows the console defaults to a legacy OEM
+            // code page, which mangles non-ASCII file names on both input and display; Linux and macOS
+            // already default to UTF-8, so these assignments are harmless no-ops there. Each assignment
+            // is guarded independently because changing a redirected standard handle can throw.
+            try
+            {
+                Console.OutputEncoding = Encoding.UTF8;
+            }
+            catch (IOException)
+            {
+            }
+
+            try
+            {
+                Console.InputEncoding = Encoding.UTF8;
+            }
+            catch (IOException)
+            {
             }
         }
 

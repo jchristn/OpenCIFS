@@ -58,7 +58,11 @@ namespace OpenCIFS.Protocol
                 throw new ProtocolEncodingException("FILE_NAME_INFORMATION contains an invalid UTF-16 file-name length.");
             }
 
-            if (fileNameLength > Int32.MaxValue || FixedBodyLength + fileNameLength != buffer.Length)
+            // A server may pad the enclosing buffer past FileName for alignment (for example, Windows rounds a
+            // FILE_ALL_INFORMATION output buffer to an 8-byte boundary and leaves the trailing bytes
+            // uninitialized), so only reject a declared length that runs past the available payload; read exactly
+            // FileNameLength bytes and ignore any trailing padding.
+            if (fileNameLength > Int32.MaxValue || FixedBodyLength + fileNameLength > buffer.Length)
             {
                 throw new ProtocolEncodingException("FILE_NAME_INFORMATION length exceeds the available payload.");
             }

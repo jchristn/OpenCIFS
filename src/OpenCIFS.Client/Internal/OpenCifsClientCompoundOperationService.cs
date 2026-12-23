@@ -307,6 +307,15 @@ namespace OpenCIFS.Client
                 {
                     session.ApplyFlushResult(openState.PersistentFileId, openState.VolatileFileId, flushEntry.Header.Status, flushResponse);
                 }
+                catch (OpenCifsStatusException flushException) when (flushException.Command == Smb2Command.Flush)
+                {
+                    // The write leg has already been acknowledged by the server, so the written data is committed; the
+                    // compounded flush is only a best-effort durability barrier. Some servers (notably Windows) reject a
+                    // FLUSH that carries the related-compound file id (0xFFFF...) and return STATUS_INTERNAL_ERROR even
+                    // though the write and close succeed, so treat a flush-only status failure as non-fatal instead of
+                    // failing the whole write. Servers that accept the compounded flush (Samba, the OpenCIFS server)
+                    // still succeed here, so their behavior is unchanged.
+                }
                 catch (Exception exception)
                 {
                     compoundFailure ??= exception;

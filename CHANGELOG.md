@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+Patch release. Client interoperability fixes found by exercising the OpenCIFS client against a real Windows SMB server, plus a fix to the manual test tools. No API or wire changes, and no change to behavior against Samba or the OpenCIFS server; the library stays alpha and the 0.x API can still change between releases.
+
+### Fixed
+
+- **Client: `FILE_ALL_INFORMATION` and `FILE_NAME_INFORMATION` parsing tolerates trailing alignment padding.** Windows answers a QUERY_INFO for `FileAllInformation` with `FileNameLength` of 0 and rounds the output buffer up to an 8-byte boundary, leaving the trailing bytes uninitialized. `FileNameInformation.ReadFrom` and `FileAllInformation.ReadFrom` required the declared name length to match the buffer length exactly and threw `ProtocolEncodingException` ("length exceeds the available payload"), which failed `stat`, read, directory-change and rename against Windows. The parsers now reject only a declared length that runs past the buffer and read exactly `FileNameLength` bytes, ignoring trailing padding ([MS-FSCC] 2.4.2, [MS-SMB2] 2.2.38). Buffers without padding (Samba, the OpenCIFS server, round-tripped `ToByteArray` output) are unaffected.
+- **Client: a compounded flush that fails after an acknowledged write no longer fails the write.** In the related CREATE+WRITE+FLUSH+CLOSE compound, Windows returns `STATUS_INTERNAL_ERROR` for the FLUSH that carries the related-handle file id (`0xFFFF...`) even though the WRITE and CLOSE both succeed and the data is committed. `CompoundCreateWriteFlushClose` now treats a flush-only status failure as non-fatal once the write is acknowledged, instead of surfacing it as a failed write. Servers that accept the compounded flush (Samba, the OpenCIFS server) still succeed, so their behavior is unchanged.
+- **Test tools: `OpenCIFS.TestClient` and `OpenCIFS.TestServer` set the console to UTF-8.** On Windows the console defaulted to a legacy OEM code page, which mangled non-ASCII file names on both input and display; Linux and macOS were already UTF-8. Both tools now set `Console.OutputEncoding` and `Console.InputEncoding` to UTF-8 at startup (guarded, so a redirected handle cannot throw).
+
 ## [0.3.0] - 2026-12-23
 
 Package version `0.3.0` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.Transport`, `OpenCIFS.Client`, and `OpenCIFS.Server`. The version carries no prerelease suffix, but the libraries are still alpha and the 0.x API can change between releases. SMB 3.1.1 is now the default dialect. The server serves shares from an async storage seam instead of a file-share backend, runs requests concurrently, and can share opens, locks, oplocks and leases with other instances through a shared-state store. Almost every server behavior is now checked against the specification by per-dialect compliance suites and by smbtorture, smbclient and mount.cifs runs in Docker, and the fixes those checks forced make up most of this entry.

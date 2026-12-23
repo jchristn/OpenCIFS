@@ -101,7 +101,10 @@ namespace OpenCIFS.Protocol
                 NameInformation = nameInformation
             };
 
-            if (FixedBodyLength + nameInformation.ToByteArray().Length != buffer.Length)
+            // FileNameInformation.ReadFrom has already validated that the declared name fits; a server may append
+            // alignment padding after it (for example, Windows rounds the output buffer to an 8-byte boundary), so
+            // only reject a name that would run past the available buffer rather than requiring an exact match.
+            if (FixedBodyLength + nameInformation.ToByteArray().Length > buffer.Length)
             {
                 throw new ProtocolEncodingException("The FILE_ALL_INFORMATION name payload length does not match the available buffer.");
             }
