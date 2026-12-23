@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Kerberos session setup on the server** ([MS-SMB2] 3.3.5.5, 3.3.5.5.3, [MS-KILE], [MS-SPNG], RFC 4120, RFC 4121). SPNEGO offers Kerberos beside NTLMv2, and a bare Kerberos token is accepted as well. To enable it, set `OpenCifsServerOptions.KerberosAcceptor` (or call `OpenCifsServerBuilder.WithKerberos`) to an `IOpenCifsKerberosAcceptor`. The acceptor supplies service keys per realm, service name, encryption type and kvno (`GetServiceKeysAsync`), and maps the client principal to the session identity (`MapPrincipalAsync`). `OpenCifsKerberosKeytabAcceptor` serves keys from an MIT keytab.
+  - The server checks the ticket and authenticator: encryption type, key, decryption, client name match, ticket flags and times, clock skew, replay, and the GSS checksum.
+  - It accepts aes256-cts-hmac-sha1-96, aes128-cts-hmac-sha1-96, aes256-cts-hmac-sha384-192 and aes128-cts-hmac-sha256-128.
+  - It answers with an AP-REP when mutual authentication is requested.
+  - Session.SessionKey is the GSS key: the authenticator subkey, truncated to 16 bytes.
+  - Failures return `SEC_E_INVALID_TOKEN`, `SEC_E_NO_CREDENTIALS` or `STATUS_LOGON_FAILURE`, as tabled in docs/smb311-and-authentication.md.
+  - With Kerberos enabled, the NEGOTIATE response carries a NegTokenInit2 that lists MS-KRB5, KRB5 and NTLM ([MS-SPNG] 3.2.5.2).
+  - New options: `KerberosEncryptionTypes`, `KerberosMaximumClockSkew` (default 5 minutes) and `KerberosReplayCache`. New values `OpenCifsServerAuthenticationMechanism.SpnegoKerberos` and `RawKerberos`. `OpenCifsAuthenticationMechanism.Kerberos` makes the server Kerberos only.
+- **Kerberos on the client.** Set `OpenCifsClientCredential.KerberosCredential` to a service ticket the caller holds, for example one read with `KerberosCredentialCache.ReadFile` from an MIT credential cache. The client then sends the AP-REQ in SPNEGO, requires and verifies the AP-REP, and derives the session keys from the GSS key. It completes in one leg, or in two when the server selects Kerberos without taking the optimistic token. Reauthentication also works with Kerberos. The client does not contact a KDC.
+- **OpenCIFS.Security Kerberos primitives**, managed and with no new dependency:
+  - `KerberosCryptography`: RFC 3961 n-fold and key derivation, and RFC 3962 and RFC 8009 encryption, checksums and string-to-key.
+  - `KerberosMessageCodec`: Ticket, EncTicketPart, Authenticator, AP-REQ, AP-REP and EncAPRepPart.
+  - `KerberosGssToken` and `KerberosGssChecksum`: GSS-API framing and the 0x8003 checksum.
+  - `KerberosKeytab`: reads and writes MIT keytabs.
+  - `KerberosCredentialCache`: reads MIT ccache v3 and v4.
+  - `KerberosInitiatorContext`.
+  - `SpnegoTokenCodec.EncodeNegTokenInit2`.
+  - `NtStatus.SecInvalidToken` (0x80090308) and `NtStatus.SecNoCredentials` (0x8009030E).
+- **Tests.**
+  - `Security-KerberosCryptography`: RFC vectors and codecs.
+  - `Compliance-Kerberos`: 27 cases, in the compliance catalog and matrix.
+  - `Security-KerberosDockerInterop`: an MIT KDC in Docker (eng/docker/kerberos-interop), `smbclient --use-kerberos=required` with each AES type, a wrong service key, OpenCIFS.Client with a ticket from an MIT credential cache, and `mount.cifs sec=krb5`. The mount case skips on kernels without CONFIG_CIFS_UPCALL, such as Docker Desktop's.
+
+### Fixed
+
+- **SPNEGO: an optimistic token for a mechanism the server did not select is ignored** ([RFC4178] 3.2). A NegTokenInit that listed Kerberos first with a Kerberos mechToken, followed by NTLM, sent the server down the legacy OpenCIFS NTLM parse of the Kerberos token. The server now selects NTLM and asks for the NTLM NEGOTIATE in the next leg.
+- **SPNEGO: NegTokenInit2 decodes** ([MS-SPNG] 2.2.1). `SpnegoTokenCodec.DecodeNegTokenInit` read field [3] as mechListMIC and failed on the negHints sequence that Windows and Samba send in NEGOTIATE responses. It now skips negHints and reads mechListMIC from [4].
+- **Session keys longer than 16 bytes below SMB 3.0** ([MS-SMB2] 3.3.5.5.3, 3.2.5.3.1). Server and client used the whole GSS key as Session.SessionKey for SMB 2.0.2 and 2.1 signing. With a 32-byte Kerberos key, this disagreed with Windows and Samba. Both now use the first 16 bytes. NTLM keys are 16 bytes, so NTLM sessions are unchanged.
+
 ## [0.3.1] - 2026-12-23
 
 Patch release. Client interoperability fixes found by exercising the OpenCIFS client against a real Windows SMB server, server fixes found by the first Windows CI runs and by smbtorture on slow CI runners, and a fix to the manual test tools. No public API changes; the library stays alpha and the 0.x API can still change between releases.
