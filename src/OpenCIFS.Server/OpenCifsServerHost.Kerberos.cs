@@ -16,10 +16,8 @@ namespace OpenCIFS.Server
         /// </summary>
         internal IPEndPoint? LocalEndPoint { get; set; }
 
-        /// <summary>
-        /// SPNEGO mechanisms the server accepts, in server preference order: the Microsoft and standard Kerberos OIDs
-        /// when <see cref="OpenCifsServerOptions.KerberosAcceptor" /> is set, then NTLM unless the server is Kerberos only.
-        /// </summary>
+        // SPNEGO mechanisms the server accepts, in server preference order: the Microsoft and standard Kerberos OIDs
+        // when OpenCifsServerOptions.KerberosAcceptor is set, then NTLM unless the server is Kerberos only.
         private string[] GetSupportedSpnegoMechanisms()
         {
             bool kerberos = Options.KerberosAcceptor != null;
@@ -40,11 +38,9 @@ namespace OpenCIFS.Server
             return mechanisms.ToArray();
         }
 
-        /// <summary>
-        /// The NEGOTIATE response security buffer ([MS-SMB2] 3.3.5.4): with Kerberos enabled, a SPNEGO NegTokenInit2 that
-        /// lists Kerberos and NTLM ([MS-SPNG] 3.2.5.2); otherwise empty, which tells the client to start with its own
-        /// default mechanism ([MS-SMB2] 2.2.4).
-        /// </summary>
+        // The NEGOTIATE response security buffer ([MS-SMB2] 3.3.5.4): with Kerberos enabled, a SPNEGO NegTokenInit2 that
+        // lists Kerberos and NTLM ([MS-SPNG] 3.2.5.2); otherwise empty, which tells the client to start with its own
+        // default mechanism ([MS-SMB2] 2.2.4).
         private byte[] CreateNegotiateSecurityBuffer()
         {
             if (Options.KerberosAcceptor == null)
@@ -84,10 +80,8 @@ namespace OpenCIFS.Server
             }
         }
 
-        /// <summary>
-        /// Find the Kerberos AP-REQ a SESSION_SETUP carries, if any: a raw Kerberos initial context token, the optimistic
-        /// mechToken of a SPNEGO NegTokenInit whose first mechanism is Kerberos, or the responseToken of a negTokenResp.
-        /// </summary>
+        // Find the Kerberos AP-REQ a SESSION_SETUP carries, if any: a raw Kerberos initial context token, the optimistic
+        // mechToken of a SPNEGO NegTokenInit whose first mechanism is Kerberos, or the responseToken of a negTokenResp.
         private static byte[]? FindKerberosApRequest(ReadOnlyMemory<byte> securityBuffer)
         {
             if (securityBuffer.Length == 0)
@@ -199,11 +193,9 @@ namespace OpenCIFS.Server
             return Convert.ToHexString(SHA256.HashData(apRequest));
         }
 
-        /// <summary>
-        /// First leg of a Kerberos exchange ([MS-SMB2] 3.3.5.5.1, 3.3.5.5.3): with an AP-REQ (raw, or the optimistic
-        /// SPNEGO mechToken) the session is authenticated at once; without one the server selects Kerberos in a
-        /// negTokenResp and the AP-REQ follows in the next leg ([RFC4178] 3.2).
-        /// </summary>
+        // First leg of a Kerberos exchange ([MS-SMB2] 3.3.5.5.1, 3.3.5.5.3): with an AP-REQ (raw, or the optimistic
+        // SPNEGO mechToken) the session is authenticated at once; without one the server selects Kerberos in a
+        // negTokenResp and the AP-REQ follows in the next leg ([RFC4178] 3.2).
         private OpenCifsServerSessionSetupResult BeginKerberosSessionSetup(Smb2SessionSetupRequest request, InitialSessionSetupToken initialToken, ServerSessionRecord? reauthenticationTarget)
         {
             CurrentRequest.BeginMechanismName = GetAuthMechanismName(initialToken.Flavor);
@@ -236,10 +228,8 @@ namespace OpenCIFS.Server
             return CreateSessionSetupResult(NtStatus.MoreProcessingRequired, assignedSessionId, response);
         }
 
-        /// <summary>
-        /// The leg after <see cref="BeginKerberosSessionSetup" /> selected Kerberos without an AP-REQ: a negTokenResp whose
-        /// responseToken is the AP-REQ.
-        /// </summary>
+        // The leg after BeginKerberosSessionSetup selected Kerberos without an AP-REQ: a negTokenResp whose
+        // responseToken is the AP-REQ.
         private OpenCifsServerSessionSetupResult ContinueKerberosSessionSetup(ulong sessionId, Smb2SessionSetupRequest request, ServerSessionRecord sessionRecord)
         {
             byte[]? responseToken;

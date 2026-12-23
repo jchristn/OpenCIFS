@@ -3704,10 +3704,8 @@
             return capabilities;
         }
 
-        /// <summary>
-        /// Kerberos second leg ([RFC4178] 3.2): the server selected Kerberos in an accept-incomplete negTokenResp without
-        /// taking the optimistic token, so the AP-REQ goes in the responseToken.
-        /// </summary>
+        // Kerberos second leg ([RFC4178] 3.2): the server selected Kerberos in an accept-incomplete negTokenResp without
+        // taking the optimistic token, so the AP-REQ goes in the responseToken.
         private Smb2SessionSetupRequest CreateKerberosContinuationRequest(ulong sessionId, Smb2SessionSetupResponse challengeResponse)
         {
             if (_KerberosContext == null)
@@ -3757,10 +3755,8 @@
             return request;
         }
 
-        /// <summary>
-        /// Verify the AP-REP of a completed Kerberos session setup (RFC 4120 section 3.2.5, RFC 4121 section 4.1) and take
-        /// the GSS-API session key as Session.SessionKey ([MS-SMB2] 3.2.5.3.1). A reauthentication keeps its keys.
-        /// </summary>
+        // Verify the AP-REP of a completed Kerberos session setup (RFC 4120 section 3.2.5, RFC 4121 section 4.1) and take
+        // the GSS-API session key as Session.SessionKey ([MS-SMB2] 3.2.5.3.1). A reauthentication keeps its keys.
         private void ApplyKerberosSessionSetupResponse(Smb2SessionSetupResponse response, bool isReauthentication)
         {
             KerberosInitiatorContext context = _KerberosContext!;

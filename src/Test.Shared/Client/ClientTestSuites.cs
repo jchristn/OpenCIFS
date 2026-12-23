@@ -741,8 +741,8 @@
                         }),
                     new TestCaseDescriptor(
                         suiteId: "Client-SessionTree",
-                        caseId: "ClientAdvertisesKerberosAndFailsAuthenticateLegCleanlyUntilImplemented",
-                        displayName: "Client Kerberos session setup advertises Kerberos SPNEGO mechanisms and fails the authenticate leg cleanly until implementation lands",
+                        caseId: "ClientKerberosRequiresTicketAndSendsApRequest",
+                        displayName: "Client Kerberos session setup needs a service ticket, sends the AP-REQ as the optimistic SPNEGO token, and resends it when the server selects Kerberos in a second leg",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
@@ -750,14 +750,20 @@
                             OpenCifsClientSession session = CreateNegotiatedClient();
                             OpenCifsClientCredential credential = CreateCredential();
                             credential.AuthenticationMechanism = OpenCifsAuthenticationMechanism.Kerberos;
+                            TestAssertions.Throws<OpenCifsClientStateException>(
+                                () => session.CreateSessionSetupRequest(credential),
+                                "Kerberos without OpenCifsClientCredential.KerberosCredential must fail before sending anything.");
 
+                            credential.KerberosCredential = OpenCIFS.Security.Tests.Shared.KerberosTestTickets.Issue(
+                                OpenCIFS.Security.Tests.Shared.KerberosTestTickets.CreateServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196));
                             Smb2SessionSetupRequest initialRequest = session.CreateSessionSetupRequest(credential);
                             SpnegoNegTokenInit initialToken = SpnegoTokenCodec.DecodeNegTokenInit(initialRequest.SecurityBuffer);
-
-                            TestAssertions.Equal(2, initialToken.MechanismTypes.Length, "Expected the Kerberos path to advertise both Kerberos SPNEGO aliases.");
-                            TestAssertions.Equal(SpnegoMechanismOid.Kerberos, initialToken.MechanismTypes[0], "Expected the Kerberos V5 OID to be advertised first.");
-                            TestAssertions.Equal(SpnegoMechanismOid.MicrosoftKerberos, initialToken.MechanismTypes[1], "Expected the Microsoft Kerberos OID to be advertised second.");
-                            TestAssertions.True(initialToken.MechanismToken == null || initialToken.MechanismToken.Length == 0, "Expected the Kerberos groundwork path to avoid emitting a fake optimistic mechanism token.");
+                            TestAssertions.Equal(2, initialToken.MechanismTypes.Length, "Expected both Kerberos SPNEGO OIDs.");
+                            TestAssertions.Equal(SpnegoMechanismOid.MicrosoftKerberos, initialToken.MechanismTypes[0], "Expected the Microsoft Kerberos OID first, as Windows sends it.");
+                            TestAssertions.Equal(SpnegoMechanismOid.Kerberos, initialToken.MechanismTypes[1], "Expected the Kerberos V5 OID second.");
+                            KerberosGssToken.Unwrap(initialToken.MechanismToken!, out string _, out ushort tokenId, out ReadOnlyMemory<byte> message);
+                            TestAssertions.Equal(KerberosGssToken.TokenIdApRequest, tokenId, "The optimistic token must be a Kerberos AP-REQ.");
+                            TestAssertions.True(KerberosMessageCodec.LooksLikeApRequest(message.Span), "The token must carry an AP-REQ.");
 
                             Smb2SessionSetupResponse challengeResponse = new Smb2SessionSetupResponse
                             {
@@ -768,13 +774,13 @@
                                 })
                             };
 
-                            TestAssertions.Throws<OpenCifsClientStateException>(
-                                () => session.CreateSessionAuthenticateRequest(
-                                    credential,
-                                    sessionId: 9,
-                                    status: NtStatus.MoreProcessingRequired,
-                                    challengeResponse: challengeResponse),
-                                "Expected the bounded Kerberos groundwork path to fail explicitly until Kerberos token handling is implemented.");
+                            Smb2SessionSetupRequest second = session.CreateSessionAuthenticateRequest(
+                                credential,
+                                sessionId: 9,
+                                status: NtStatus.MoreProcessingRequired,
+                                challengeResponse: challengeResponse);
+                            SpnegoNegTokenResp secondToken = SpnegoTokenCodec.DecodeNegTokenResp(second.SecurityBuffer);
+                            TestAssertions.True(secondToken.ResponseToken != null && secondToken.ResponseToken[0] == 0x60, "The second leg must carry the AP-REQ token.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(
