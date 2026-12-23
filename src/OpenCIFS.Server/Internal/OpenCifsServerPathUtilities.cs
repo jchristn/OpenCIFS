@@ -13,6 +13,11 @@ namespace OpenCIFS.Server
     {
         internal const char Separator = '\\';
 
+        /// <summary>
+        /// Longest pathname [MS-FSCC] 2.1.5 allows: "A pathname MUST be no more than 32,760 characters in length."
+        /// </summary>
+        internal const int MaximumPathNameLength = 32760;
+
         internal static string GetLogicalShareRoot(string shareName)
         {
             return Separator + shareName;
@@ -73,7 +78,9 @@ namespace OpenCIFS.Server
         /// <summary>
         /// Normalize an SMB path from a CREATE or rename request to the share-relative form. Accepts either separator,
         /// trims leading and trailing separators, resolves "." and ".." components ([MS-FSCC] 2.1.5.1), and validates
-        /// each component per [MS-FSCC] 2.1.5.
+        /// each component per [MS-FSCC] 2.1.5. A path longer than <see cref="MaximumPathNameLength" /> characters is not a
+        /// valid pathname ([MS-FSCC] 2.1.5) and fails with STATUS_OBJECT_NAME_INVALID ([MS-FSA] 2.1.5.1), whatever the
+        /// host file system would allow.
         /// </summary>
         /// <param name="path">Path as sent by the client.</param>
         /// <param name="maximumComponentLength">Maximum component length declared by the file system.</param>
@@ -83,6 +90,13 @@ namespace OpenCIFS.Server
         internal static bool TryNormalizeRelativePath(string path, int maximumComponentLength, out string normalizedPath, out OpenCIFS.Protocol.NtStatus status)
         {
             normalizedPath = string.Empty;
+
+            if (path.Length > MaximumPathNameLength)
+            {
+                status = OpenCIFS.Protocol.NtStatus.ObjectNameInvalid;
+                return false;
+            }
+
             string trimmed = path.Replace('/', Separator).Trim(Separator);
 
             if (trimmed.Length == 0)

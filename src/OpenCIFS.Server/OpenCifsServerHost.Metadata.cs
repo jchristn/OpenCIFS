@@ -1051,6 +1051,7 @@ namespace OpenCIFS.Server
 
                 if (openRecord.IsDirectory)
                 {
+                    openRecord.ChangeNotifyDirectoryMarkedDeleted = true;
                     CompleteChangeNotifyForDeletePendingDirectory(openRecord.FullPath);
                 }
             }
@@ -1137,6 +1138,28 @@ namespace OpenCIFS.Server
                 if (IsSameFile(detachedDurableOpens[index].FileSystem, detachedDurableOpens[index].FileId, openRecord.FileSystem, openRecord.FileId))
                 {
                     detachedDurableOpens[index].IsDeletePending = deletePending;
+                }
+            }
+        }
+
+        private void MarkOtherOpensDeletePending(ServerOpenRecord closingOpen)
+        {
+            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(closingOpen.FileSystem!, closingOpen.FileId);
+
+            for (int index = 0; index < matchingOpens.Count; index++)
+            {
+                if (ReferenceEquals(matchingOpens[index], closingOpen))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    matchingOpens[index].State.SetDeletePending(true);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // That open is closing too.
                 }
             }
         }

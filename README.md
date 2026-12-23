@@ -6,18 +6,15 @@ OpenCIFS is an SMB2 and SMB3 server and client written entirely in C#. It speaks
 
 ## What's new in 0.3.1
 
-- Client interoperability fixes against Windows file servers: the client now tolerates the alignment padding Windows adds to `FILE_ALL_INFORMATION`/`FILE_NAME_INFORMATION` query responses (so metadata, reads and renames work against Windows), and it no longer treats a Windows `STATUS_INTERNAL_ERROR` on a compounded flush as a failed write once the write has been acknowledged. Behavior against Samba and the OpenCIFS server is unchanged. See the [CHANGELOG](CHANGELOG.md).
-
-## What's new in 0.3.0
-
-- SMB 3.1.1 is the default on both sides, with SHA-512 preauthentication integrity, AES-128 and AES-256 in GCM and CCM modes, and AES-GMAC signing. The old opt-in preview switch is gone.
+- Tested against real Windows. The client now works against Windows file servers, including metadata, reads, renames and compounded writes. The server now handles the Windows-specific cases that matter on a local share: hidden and system files, names Windows would otherwise rewrite, and very long paths. A rare hang in change notification on a directory being deleted is gone.
+- SMB 3.1.1 is the default on both sides, with SHA-512 preauthentication integrity, AES-128 and AES-256 in GCM and CCM modes, and AES-GMAC signing.
 - Bring your own storage. Shares are served by an `IOpenCifsFileSystem`, an async interface keyed by stable file IDs. Local-disk and in-memory implementations ship in the box.
 - Concurrency and clustering. Requests run in parallel, and several server instances can share opens, locks, oplocks and leases through an `IOpenCifsSharedStateStore`.
 - Lease V2 and session reauthentication on both sides, and app instance IDs in the server.
 - Checked against the spec and against real clients. One wire-level compliance suite per dialect, plus smbtorture, smbclient and the Linux kernel CIFS client in Docker on every CI run.
 - Native AOT. All five libraries are trim and AOT clean, and the whole test suite runs as an AOT binary on Linux, Windows and macOS.
 
-This release breaks code written against 0.2.x (the storage backend, the server host methods, some status codes). The [CHANGELOG](CHANGELOG.md) lists every breaking change first.
+The 0.3 releases break code written against 0.2.x (the storage backend, the server host methods, some status codes). The [CHANGELOG](CHANGELOG.md) lists every breaking change first.
 
 ## Who it is for
 

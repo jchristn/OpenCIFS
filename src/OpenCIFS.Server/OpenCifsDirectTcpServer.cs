@@ -433,6 +433,7 @@
             host.BeginPacket(allowAsync: true);
             DecodedPacket? packet = null;
             bool holdsSetupGate = false;
+            IReadOnlyList<ulong>? heldMessageIds = null;
 
             using (OpenCifsServerPacketScope packetScope = new OpenCifsServerPacketScope(context.PeerEndPoint, context.LocalPort, requestPayload.Length))
             {
@@ -479,6 +480,14 @@
                             holdsSetupGate = true;
                         }
 
+                        heldMessageIds = GetChangeNotifyMessageIds(packet);
+
+                        if (heldMessageIds != null)
+                        {
+                            // The response may carry the CHANGE_NOTIFY's interim response; its final response waits for it.
+                            context.HoldAsyncResponses(heldMessageIds);
+                        }
+
                         packetScope.BeginStage(OpenCifsServerTelemetry.StageDispatch);
                         responsePayload = await DispatchDecodedAsync(host, packet, packetScope, context.Token).ConfigureAwait(false);
 
@@ -493,7 +502,7 @@
                     if (responsePayload != null)
                     {
                         packetScope.BeginStage(OpenCifsServerTelemetry.StageSend);
-                        await context.SendFinalAsync(responsePayload).ConfigureAwait(false);
+                        await context.SendFinalAsync(responsePayload, heldMessageIds).ConfigureAwait(false);
                         packetScope.ResponseWritten(responsePayload.Length);
                     }
 
@@ -543,6 +552,12 @@
                     if (holdsSetupGate)
                     {
                         host.SetupGate.Release();
+                    }
+
+                    if (heldMessageIds != null)
+                    {
+                        // Also when the response was not written (the connection is ending), so nothing stays held.
+                        context.ReleaseAsyncResponses(heldMessageIds);
                     }
 
                     if (packet != null && packet.MessageIds.Count != 0)
@@ -628,17 +643,26 @@
             }
         }
 
-        private static async Task FlushReadyAsyncResponsesAsync(OpenCifsServerHost host, FramedPipeConnection connection, CancellationToken cancellationToken)
+        private static async Task FlushReadyAsyncResponsesAsync(ConnectionContext context)
         {
-            while (host.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? asyncResponse) && asyncResponse != null)
+            OpenCifsServerHost host = context.Host;
+
+            // Queued responses go in order. One for a request whose own interim response has not been written yet
+            // waits, and the ones behind it with it (see ConnectionContext.HoldAsyncResponses).
+            while (host.TryPeekAsyncResponse(out OpenCifsServerAsyncResponse? queued) && queued != null && !context.IsHeld(queued.Header.MessageId))
             {
+                if (!host.TryDequeueAsyncResponse(out OpenCifsServerAsyncResponse? asyncResponse) || asyncResponse == null)
+                {
+                    break;
+                }
+
                 using (Activity? activity = OpenCifsServerTelemetry.StartAsyncResponseSend(asyncResponse))
                 {
                     try
                     {
                         byte[] packet = CreateSingleResponsePacket(host, asyncResponse.Header, asyncResponse.Payload);
 
-                        await connection.WriteAsync(packet, cancellationToken).ConfigureAwait(false);
+                        await context.Connection.WriteAsync(packet, context.Token).ConfigureAwait(false);
                         OpenCifsServerTelemetry.RecordNetworkIo(packet.Length, transmit: true);
                         OpenCifsServerTelemetry.CompleteAsyncResponseSend(asyncResponse, activity);
                     }
@@ -649,6 +673,29 @@
                     }
                 }
             }
+        }
+
+        private static IReadOnlyList<ulong>? GetChangeNotifyMessageIds(DecodedPacket packet)
+        {
+            if (packet.Smb2Packet == null)
+            {
+                return null;
+            }
+
+            List<ulong>? messageIds = null;
+
+            for (int index = 0; index < packet.Smb2Packet.Entries.Count; index++)
+            {
+                Smb2Header header = packet.Smb2Packet.Entries[index].Header;
+
+                if (header.Command == Smb2Command.ChangeNotify)
+                {
+                    messageIds ??= new List<ulong>();
+                    messageIds.Add(header.MessageId);
+                }
+            }
+
+            return messageIds;
         }
 
         private static DecodedPacket DecodePacket(OpenCifsServerHost host, byte[] requestPayload, OpenCifsServerPacketScope packetScope)
@@ -1131,17 +1178,24 @@
             }
 
             /// <summary>
-            /// Write a final response after every queued async response, so an interim response always precedes the
-            /// final response of its request ([MS-SMB2] 3.3.4.2).
+            /// Write a packet's response after every queued async response, so an interim response queued for a
+            /// request always precedes that request's final response ([MS-SMB2] 3.3.4.2). The responses held for
+            /// the packet's message identifiers (see <see cref="HoldAsyncResponses" />) are released once it is written.
             /// </summary>
-            public async Task SendFinalAsync(byte[] responsePayload)
+            public async Task SendFinalAsync(byte[] responsePayload, IReadOnlyList<ulong>? heldMessageIds)
             {
                 await _SendGate.WaitAsync(Token).ConfigureAwait(false);
 
                 try
                 {
-                    await FlushReadyAsyncResponsesAsync(Host, Connection, Token).ConfigureAwait(false);
+                    await FlushReadyAsyncResponsesAsync(this).ConfigureAwait(false);
                     await Connection.WriteAsync(responsePayload, Token).ConfigureAwait(false);
+
+                    if (heldMessageIds != null)
+                    {
+                        ReleaseAsyncResponses(heldMessageIds);
+                        await FlushReadyAsyncResponsesAsync(this).ConfigureAwait(false);
+                    }
                 }
                 finally
                 {
@@ -1155,7 +1209,7 @@
 
                 try
                 {
-                    await FlushReadyAsyncResponsesAsync(Host, Connection, Token).ConfigureAwait(false);
+                    await FlushReadyAsyncResponsesAsync(this).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -1163,8 +1217,57 @@
                 }
             }
 
+            /// <summary>
+            /// Hold queued async responses for these message identifiers until the packet that carries them has had its
+            /// response written. A CHANGE_NOTIFY answers with its interim response inline, and its final response can be
+            /// queued from another connection (a SET_INFO that makes the directory delete-pending) before that interim
+            /// response is written; sent first, it would complete the request before its interim response arrives
+            /// ([MS-SMB2] 3.3.4.2).
+            /// </summary>
+            public void HoldAsyncResponses(IReadOnlyList<ulong> messageIds)
+            {
+                lock (_Sync)
+                {
+                    for (int index = 0; index < messageIds.Count; index++)
+                    {
+                        _HeldMessageIds.Add(messageIds[index]);
+                    }
+                }
+            }
+
+            /// <summary>
+            /// Release responses held by <see cref="HoldAsyncResponses" /> and wake the async-response writer. Releasing
+            /// identifiers that are not held does nothing.
+            /// </summary>
+            public void ReleaseAsyncResponses(IReadOnlyList<ulong> messageIds)
+            {
+                bool released = false;
+
+                lock (_Sync)
+                {
+                    for (int index = 0; index < messageIds.Count; index++)
+                    {
+                        released |= _HeldMessageIds.Remove(messageIds[index]);
+                    }
+                }
+
+                if (released)
+                {
+                    Host.SignalAsyncResponses();
+                }
+            }
+
+            public bool IsHeld(ulong messageId)
+            {
+                lock (_Sync)
+                {
+                    return _HeldMessageIds.Contains(messageId);
+                }
+            }
+
             private readonly object _Sync = new object();
             private readonly List<Task> _Packets = new List<Task>();
+            private readonly HashSet<ulong> _HeldMessageIds = new HashSet<ulong>();
             private readonly SemaphoreSlim _SendGate = new SemaphoreSlim(1, 1);
             private readonly CancellationTokenSource _Cancellation;
             private bool _Faulted;

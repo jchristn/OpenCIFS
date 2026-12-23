@@ -4,12 +4,24 @@
 
 ## [0.3.1] - 2026-12-23
 
-Patch release. Client interoperability fixes found by exercising the OpenCIFS client against a real Windows SMB server, plus a fix to the manual test tools. No API or wire changes, and no change to behavior against Samba or the OpenCIFS server; the library stays alpha and the 0.x API can still change between releases.
+Patch release. Client interoperability fixes found by exercising the OpenCIFS client against a real Windows SMB server, server fixes found by the first Windows CI runs and by smbtorture on slow CI runners, and a fix to the manual test tools. No public API changes; the library stays alpha and the 0.x API can still change between releases.
 
 ### Fixed
 
+**Client**
+
 - **Client: `FILE_ALL_INFORMATION` and `FILE_NAME_INFORMATION` parsing tolerates trailing alignment padding.** Windows answers a QUERY_INFO for `FileAllInformation` with `FileNameLength` of 0 and rounds the output buffer up to an 8-byte boundary, leaving the trailing bytes uninitialized. `FileNameInformation.ReadFrom` and `FileAllInformation.ReadFrom` required the declared name length to match the buffer length exactly and threw `ProtocolEncodingException` ("length exceeds the available payload"), which failed `stat`, read, directory-change and rename against Windows. The parsers now reject only a declared length that runs past the buffer and read exactly `FileNameLength` bytes, ignoring trailing padding ([MS-FSCC] 2.4.2, [MS-SMB2] 2.2.38). Buffers without padding (Samba, the OpenCIFS server, round-tripped `ToByteArray` output) are unaffected.
 - **Client: a compounded flush that fails after an acknowledged write no longer fails the write.** In the related CREATE+WRITE+FLUSH+CLOSE compound, Windows returns `STATUS_INTERNAL_ERROR` for the FLUSH that carries the related-handle file id (`0xFFFF...`) even though the WRITE and CLOSE both succeed and the data is committed. `CompoundCreateWriteFlushClose` now treats a flush-only status failure as non-fatal once the write is acknowledged, instead of surfacing it as a failed write. Servers that accept the compounded flush (Samba, the OpenCIFS server) still succeed, so their behavior is unchanged.
+
+**Server**
+
+- **CHANGE_NOTIFY on a delete-pending directory.** A CHANGE_NOTIFY that reached the server after another connection had set FileDispositionInformation on the directory, or had closed a FILE_DELETE_ON_CLOSE open of it, was registered and waited forever (smbtorture `smb2.notify.rmdir3` hung now and then, mostly on slow CI runners). It now completes at once with `STATUS_DELETE_PENDING` ([MS-FSA] 2.1.5.11, 2.1.1.6), as does a CHANGE_NOTIFY on a directory open created with FILE_DELETE_ON_CLOSE (2.1.5.1.2). The check, the registration and the completion of pending notifications (2.1.5.15.3) run under one lock, and on direct TCP a final response queued for a CHANGE_NOTIFY by another connection can no longer be written before that CHANGE_NOTIFY's interim response ([MS-SMB2] 3.3.4.2).
+- **Pathname length.** A pathname longer than 32,760 characters is refused with `STATUS_OBJECT_NAME_INVALID` ([MS-FSCC] 2.1.5, [MS-FSA] 2.1.5.1) before the file system is asked, instead of whatever the host does with it (Windows accepts paths up to about 32,767 characters).
+- **Local file system on Windows: overwriting HIDDEN or SYSTEM files.** A CREATE with FILE_OVERWRITE, FILE_OVERWRITE_IF or FILE_SUPERSEDE that restates HIDDEN and SYSTEM failed with `STATUS_ACCESS_DENIED`, because Win32 refuses to truncate such a file through `FileStream` ([MS-FSA] 2.1.5.1.2 allows the overwrite). The backend lifts the two attributes for the open and sets the requested attributes after it, restoring the old ones when the open fails.
+- **Local file system on Windows: names the Win32 layer would rewrite.** Host paths are extended-length (`\\?\`), so names that end in a dot or a space (`n.`, `n `) and DOS device names (`CON`, `NUL.txt`, `COM1`) are files of their own in the share instead of aliases of another file or a device, and no MAX_PATH limit applies.
+
+**Test tools**
+
 - **Test tools: `OpenCIFS.TestClient` and `OpenCIFS.TestServer` set the console to UTF-8.** On Windows the console defaulted to a legacy OEM code page, which mangled non-ASCII file names on both input and display; Linux and macOS were already UTF-8. Both tools now set `Console.OutputEncoding` and `Console.InputEncoding` to UTF-8 at startup (guarded, so a redirected handle cannot throw).
 
 ## [0.3.0] - 2026-12-23

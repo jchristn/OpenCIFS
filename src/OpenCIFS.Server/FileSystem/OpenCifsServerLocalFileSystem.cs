@@ -69,6 +69,9 @@ namespace OpenCIFS.Server
                 throw new ArgumentException("RootPath could not be resolved to a filesystem location.", nameof(rootPath), exception);
             }
 
+            // On Windows every host call uses the extended-length form, which the file system receives without Win32
+            // normalization (see OpenCifsServerLocalHostPath).
+            _HostRootPath = OperatingSystem.IsWindows() ? OpenCifsServerLocalHostPath.ToExtendedLength(RootPath) : RootPath;
             CreateRootIfMissing = createRootIfMissing;
 
             if (createRootIfMissing)
@@ -555,6 +558,7 @@ namespace OpenCIFS.Server
 
         private readonly object _Sync = new object();
         private readonly OpenCifsFileSystemCapabilities _Capabilities;
+        private readonly string _HostRootPath;
         private readonly StringComparer _PathComparer;
         private readonly Dictionary<string, ulong> _IdsByPath;
         private readonly Dictionary<ulong, string> _PathsById = new Dictionary<ulong, string>();
@@ -685,7 +689,15 @@ namespace OpenCIFS.Server
                     return OpenCifsFileSystemCreateResult.Failure(NtStatus.InvalidParameter);
             }
 
-            FileStream stream;
+            // Windows refuses to truncate or replace a file whose HIDDEN or SYSTEM attribute the caller does not restate
+            // (CreateFile with CREATE_ALWAYS or TRUNCATE_EXISTING fails with ERROR_ACCESS_DENIED), and FileStream cannot
+            // restate them. The server has already applied that rule to the attributes the client sent ([MS-FSA]
+            // 2.1.5.1.2), so the host attributes are lifted for the call and the requested ones written after it.
+            SystemFileAttributes? liftedAttributes = exists && (fileMode == FileMode.Create || fileMode == FileMode.Truncate)
+                ? LiftHiddenAndSystemForOverwrite(fullPath)
+                : null;
+            FileStream? stream = null;
+            NtStatus openFailure = NtStatus.Success;
 
             try
             {
@@ -693,19 +705,25 @@ namespace OpenCIFS.Server
             }
             catch (DirectoryNotFoundException)
             {
-                return OpenCifsFileSystemCreateResult.Failure(NtStatus.ObjectPathNotFound);
+                openFailure = NtStatus.ObjectPathNotFound;
             }
             catch (FileNotFoundException)
             {
-                return OpenCifsFileSystemCreateResult.Failure(NtStatus.ObjectNameNotFound);
+                openFailure = NtStatus.ObjectNameNotFound;
             }
             catch (UnauthorizedAccessException)
             {
-                return OpenCifsFileSystemCreateResult.Failure(NtStatus.AccessDenied);
+                openFailure = NtStatus.AccessDenied;
             }
             catch (IOException)
             {
-                return OpenCifsFileSystemCreateResult.Failure(File.Exists(fullPath) && fileMode == FileMode.CreateNew ? NtStatus.ObjectNameCollision : NtStatus.AccessDenied);
+                openFailure = File.Exists(fullPath) && fileMode == FileMode.CreateNew ? NtStatus.ObjectNameCollision : NtStatus.AccessDenied;
+            }
+
+            if (stream == null)
+            {
+                RestoreLiftedAttributes(fullPath, liftedAttributes);
+                return OpenCifsFileSystemCreateResult.Failure(openFailure);
             }
 
             ulong fileId = GetOrAssignFileId(request.Path);
@@ -740,6 +758,10 @@ namespace OpenCIFS.Server
                         {
                             ForgetPath_NoLock(request.Path);
                         }
+                    }
+                    else
+                    {
+                        RestoreLiftedAttributes(fullPath, liftedAttributes);
                     }
 
                     return OpenCifsFileSystemCreateResult.Failure(NtStatus.AccessDenied);
@@ -834,11 +856,26 @@ namespace OpenCIFS.Server
         {
             if (relativePath.Length == 0)
             {
-                return RootPath;
+                return _HostRootPath;
             }
 
-            string candidate = Path.GetFullPath(Path.Combine(RootPath, relativePath.Replace('\\', Path.DirectorySeparatorChar)));
-            string rootPrefix = RootPath.EndsWith(Path.DirectorySeparatorChar) ? RootPath : RootPath + Path.DirectorySeparatorChar;
+            string candidate;
+
+            if (OperatingSystem.IsWindows())
+            {
+                // Win32 normalization would turn "a." into "a" and "CON" into the console device, so the name is
+                // appended to the extended-length root as it is. Only a caller of this class directly passes "..".
+                if (!OpenCifsServerLocalHostPath.TryCombine(_HostRootPath, relativePath, out candidate))
+                {
+                    throw new OpenCifsFileSystemException(NtStatus.ObjectPathNotFound, "The path resolves outside the share root.");
+                }
+            }
+            else
+            {
+                candidate = Path.GetFullPath(Path.Combine(RootPath, relativePath.Replace('\\', Path.DirectorySeparatorChar)));
+            }
+
+            string rootPrefix = _HostRootPath.EndsWith(Path.DirectorySeparatorChar) ? _HostRootPath : _HostRootPath + Path.DirectorySeparatorChar;
 
             if (!candidate.StartsWith(rootPrefix, StringComparison.Ordinal))
             {
@@ -865,10 +902,17 @@ namespace OpenCIFS.Server
         /// </summary>
         private bool IsContained(string fullPath)
         {
-            if (!OpenCifsServerLocalPathResolver.TryResolve(RootPath, out string resolvedRoot) ||
+            if (!OpenCifsServerLocalPathResolver.TryResolve(_HostRootPath, out string resolvedRoot) ||
                 !OpenCifsServerLocalPathResolver.TryResolve(fullPath, out string resolvedPath))
             {
                 return false;
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                // A link target has no extended-length prefix even when the path that led to it had one.
+                resolvedRoot = OpenCifsServerLocalHostPath.StripExtendedLength(resolvedRoot);
+                resolvedPath = OpenCifsServerLocalHostPath.StripExtendedLength(resolvedPath);
             }
 
             StringComparison comparison = _Capabilities.IsCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
@@ -1266,6 +1310,49 @@ namespace OpenCIFS.Server
                 }
             }
             catch (Exception exception) when (!throwOnFailure && (exception is UnauthorizedAccessException || exception is IOException))
+            {
+            }
+        }
+
+        private static SystemFileAttributes? LiftHiddenAndSystemForOverwrite(string fullPath)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+
+            try
+            {
+                SystemFileAttributes current = File.GetAttributes(fullPath);
+                SystemFileAttributes lifted = current & ~(SystemFileAttributes.Hidden | SystemFileAttributes.System);
+
+                if (lifted == current)
+                {
+                    return null;
+                }
+
+                File.SetAttributes(fullPath, lifted == 0 ? SystemFileAttributes.Normal : lifted);
+                return current;
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException || exception is IOException)
+            {
+                // The open that follows fails with the status the host gives, as it would have without this step.
+                return null;
+            }
+        }
+
+        private static void RestoreLiftedAttributes(string fullPath, SystemFileAttributes? liftedAttributes)
+        {
+            if (!liftedAttributes.HasValue)
+            {
+                return;
+            }
+
+            try
+            {
+                File.SetAttributes(fullPath, liftedAttributes.Value);
+            }
+            catch (Exception exception) when (exception is UnauthorizedAccessException || exception is IOException)
             {
             }
         }

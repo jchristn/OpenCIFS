@@ -122,9 +122,9 @@ Run on Docker Desktop (Linux kernel 7.0.14-linuxkit, arm64) against `feat/cifs-c
 These are from `feat/cifs-secdesc` (security descriptors and server-side copy): `-Dialect all` for the list above, with
 `smb2.acls` and `smb2.maximum_allowed` (15 results per dialect, all expected failures: per-file access checks) run on
 their own and added in. `smb2.ioctl` was run again at every dialect after the FILE_EXECUTE change to the copy access
-check and matched the files. At 2.0.2 that run also had `smb2.notify.rmdir3` hang (see Intermittent results) and one
-smbtorture client crash in `smb2.create.bench-path-contention-shared`, which did not recur when `smb2.create` was run
-again.
+check and matched the files. At 2.0.2 that run also had `smb2.notify.rmdir3` hang (fixed since, see Intermittent
+results) and one smbtorture client crash in `smb2.create.bench-path-contention-shared`, which did not recur when
+`smb2.create` was run again.
 
 Entries per category (failure entries, then `exclude` entries, which are all NOT-ADVERTISED):
 
@@ -207,22 +207,19 @@ completes with NONE. The server now does that and releases the open, which canno
 caching (3.3.5.9.7). The test then passed 60 of 60 runs in a row at 3.0.2, and 50 of 50 at each of 2.1, 3.0 and 3.1.1.
 `Durable-DetachedLeaseBreak` covers it.
 
-One result depends on how two of the client's connections interleave at the server, and is not listed (a run where it
-fails reports it as an unexpected failure):
-
-- `smb2.notify.rmdir3` (a hang, about 1 in 100 runs at 2.0.2; 0 in 270 runs at 2.1, 3.0, 3.0.2 and 3.1.1). The test
-  sends CHANGE_NOTIFY on one connection, then, without waiting for it, opens the directory on a second connection,
-  sets delete-on-close and closes. Samba's client writes the NOTIFY first (`tevent_queue_add_optimize_empty` writes at
-  once on an idle connection), and in passing runs the server registers it a median of 36 microseconds after it arrives,
-  before the second connection's CREATE. A server built with timestamps at each stage showed, in the two runs out of 200
-  that hung, the NOTIFY reaching the request loop 1.0 and 1.1 ms after the second connection's CREATE and after its
-  SET_INFO had already marked the directory delete-pending. In the order the server saw, the open the NOTIFY names
-  never had a ChangeNotifyEntry when the directory was marked, and [MS-FSA] 2.1.5.11 completes a NOTIFY with
-  STATUS_DELETE_PENDING only when that open's own ChangeNotifyDirectoryMarkedDeleted is set (by the deleting open,
-  2.1.5.1.2.1 and 2.1.5.14.3), so the NOTIFY waits and smbtorture, which sets no timeout on it, waits forever.
-  [MS-SMB2] defines no order between requests on different connections (3.3.5.2), so this is the test depending on
-  timing, not a state race in the server. Running tcpdump in the server's network namespace changes the timing enough
-  that no run hung in 450 tries, so there is no packet trace of a failing run.
+`smb2.notify.rmdir3` hung now and then (about 1 in 100 runs at 2.0.2 locally, and at 2.0.2, 3.0 and 3.0.2 on the
+0.3.0 CI run). The test sends CHANGE_NOTIFY on one connection and, without waiting for it, opens the directory on a
+second connection, sets FileDispositionInformation and closes. When the CHANGE_NOTIFY reached the request loop after
+the SET_INFO, the server registered it and let it wait, and smbtorture, which sets no timeout on it, waited forever.
+[MS-SMB2] defines no order between requests on different connections (3.3.5.2), so the server must give the same
+answer in either order: [MS-FSA] 2.1.5.11 completes a CHANGE_NOTIFY at once with STATUS_DELETE_PENDING when the open is
+marked deleted (2.1.1.6, set when the directory is marked for deletion), which the server now checks when the request
+arrives, under the same lock as the completion of pending notifications in 2.1.5.15.3. A final response queued that
+way is also held until the CHANGE_NOTIFY's own interim response is written ([MS-SMB2] 3.3.4.2), so it cannot overtake
+it. A build of the old server that sleeps 20 ms before dispatching each CHANGE_NOTIFY hung in every run (10 of 10 at
+2.0.2, 3 of 3 at 3.1.1); the same delay added to the fixed server passed 100 of 100 runs at each of 2.0.2, 2.1, 3.0,
+3.0.2 and 3.1.1, and so did the fixed server without it, with server and client each limited to one CPU.
+`Server-ChangeNotifyDeletePending` covers it.
 
 ### Notify hangs below 3.1.1
 

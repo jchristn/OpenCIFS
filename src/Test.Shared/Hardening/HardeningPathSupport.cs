@@ -27,6 +27,9 @@ namespace OpenCIFS.Hardening.Tests.Shared
         internal const byte FileNamesInformationClass = 12;
         internal const byte QueryDirectoryRestartScans = 0x01;
 
+        // [MS-FSCC] 2.1.5: "A pathname MUST be no more than 32,760 characters in length."
+        internal const int MaximumPathNameLength = 32760;
+
         /// <summary>
         /// A server whose share is an <see cref="OpenCifsServerLocalFileSystem" /> rooted at
         /// <paramref name="rootPath" />, one SMB 3.1.1 connection, a session and a tree connect.

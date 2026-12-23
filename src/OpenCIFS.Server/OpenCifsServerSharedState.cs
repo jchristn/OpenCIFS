@@ -128,6 +128,12 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
+        /// Orders CHANGE_NOTIFY registration against the completion of the notifications pending on a directory that
+        /// became delete-pending, across the connections of this instance ([MS-FSA] 2.1.5.11, 2.1.5.15.3).
+        /// </summary>
+        internal object ChangeNotifySync { get; } = new object();
+
+        /// <summary>
         /// Hosts (connections) of this instance in the order they were registered, oldest first.
         /// </summary>
         internal IReadOnlyList<OpenCifsServerHost> Hosts

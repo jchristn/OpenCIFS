@@ -105,7 +105,8 @@ namespace OpenCIFS.Hardening.Tests.Shared
 
             try
             {
-                DeleteTree(BasePath);
+                // Extended-length on Windows, so names the server stores literally ("n.", "CON") are deleted too.
+                DeleteTree(OperatingSystem.IsWindows() ? OpenCIFS.Server.OpenCifsServerLocalHostPath.ToExtendedLength(BasePath) : BasePath);
             }
             catch (IOException)
             {

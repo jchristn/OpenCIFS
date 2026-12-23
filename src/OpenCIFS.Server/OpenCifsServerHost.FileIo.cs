@@ -1187,6 +1187,14 @@ namespace OpenCIFS.Server
 
                 if (openRecord.DeleteOnClose && openRecord.IsDirectory)
                 {
+                    if (!deleteNow && openRecord.FileSystem != null)
+                    {
+                        // [MS-FSA] 2.1.5.5: the close made the directory delete-pending and other opens remain. They are
+                        // marked before the pending notifications complete, so a CHANGE_NOTIFY that arrives on one of them
+                        // later completes with STATUS_DELETE_PENDING as well (2.1.5.11).
+                        MarkOtherOpensDeletePending(openRecord);
+                    }
+
                     CompleteChangeNotifyForDeletePendingDirectory(openRecord.FullPath);
                 }
 

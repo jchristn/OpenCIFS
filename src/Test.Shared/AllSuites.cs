@@ -49,6 +49,7 @@
                 suites.Add(ServerStressSuite.Create());
                 suites.Add(ServerAbruptDisconnectSuite.Create());
                 suites.Add(ServerFailedChainCloseSuite.Create());
+                suites.Add(ServerChangeNotifyDeletePendingSuite.Create());
                 suites.Add(StressDockerInteropSuite.Create());
                 suites.Add(ClientRobustnessSuite.Create());
                 suites.Add(ClientResponseFuzzSuite.Create());
