@@ -2,7 +2,7 @@
 
 Generated from the compliance catalog in `src/Test.Shared/Compliance/Catalog` by the `Compliance-Inventory` suite (`OPENCIFS_WRITE_COMPLIANCE_MATRIX=1` rewrites it). Do not edit by hand.
 
-Each entry is one requirement: an SMB2 command, a status a command returns for a condition the spec names, a feature, an FSCTL, an information class, a structure encoding, the transport, NTLM, or client behavior. **Implemented** entries and **Declined** entries (optional features answered with the exact status the spec names) must have a case in every suite they apply to; the `Compliance-Inventory.EveryImplementedEntryHasACase` case fails otherwise. **Not implemented** entries have no observable behavior to test and are listed for completeness.
+Each entry is one requirement: an SMB2 command, a status a command returns for a condition the spec names, a feature, an FSCTL, an information class, a structure encoding, the transport, NTLM, Kerberos, or client behavior. **Implemented** entries and **Declined** entries (optional features answered with the exact status the spec names) must have a case in every suite they apply to; the `Compliance-Inventory.EveryImplementedEntryHasACase` case fails otherwise. **Not implemented** entries have no observable behavior to test and are listed for completeness.
 
 ## Coverage per suite
 
@@ -14,6 +14,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | Compliance-SMB3-0-2 | 385 | 352 | 32 | 1 | 384 |
 | Compliance-SMB3-1-1 | 399 | 364 | 34 | 1 | 398 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
+| Compliance-Kerberos | 20 | 19 | 0 | 1 | 19 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
 ## Commands
@@ -461,6 +462,26 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `SPNEGO.BAD_MECH_LIST_MIC` | A wrong client mechListMIC terminates the negotiation | [RFC4178] 5 | - | - | - | - | - | Compliance-NTLM x | Implemented |
 | `SPNEGO.NO_COMMON_MECH` | NegTokenInit without NTLM fails the session setup | [RFC4178] 3.2, [MS-SMB2] 3.3.5.5.3 | - | - | - | - | - | Compliance-NTLM x | Implemented |
 | `SPNEGO.NTLM_NOT_FIRST` | NTLM offered after Kerberos without an optimistic token: server selects NTLM and the exchange completes | [RFC4178] 3.2, 4.2.2, 5 | - | - | - | - | - | Compliance-NTLM x | Implemented |
+| `KRB.SPNEGO_ONE_LEG` | SPNEGO Kerberos with the AP-REQ as optimistic mechToken completes in one leg; supportedMech is the initiator's Kerberos OID | [MS-SMB2] 3.3.5.5.3, [MS-SPNG] 3.2.5.1, [RFC4178] 3.2 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.ENCTYPES` | Tickets and session keys in aes256 and aes128 cts-hmac-sha1-96 and in aes256-cts-hmac-sha384-192 and aes128-cts-hmac-sha256-128 | [RFC3962], [RFC8009] | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.RAW_TOKEN` | A Kerberos initial context token without SPNEGO is accepted and answered with the bare AP-REP token | [RFC4121] 4.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.TWO_LEG` | Kerberos selected without an optimistic token: accept-incomplete with supportedMech, then the AP-REQ in the next leg | [RFC4178] 3.2, 4.2.2 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.AP_REP` | An AP-REP (key usage 12, ctime and cusec echoed) when mutual authentication is requested, none otherwise | [RFC4120] 3.2.4, [RFC4121] 4.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.SESSION_KEY` | Session.SessionKey is the GSS key (initiator subkey), its first 16 bytes below SMB 3.0, and signing works on both sides | [MS-SMB2] 3.3.5.5.3, 3.2.5.3.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.OPTIMISTIC_IGNORED` | An optimistic token for a mechanism the server did not select is ignored | [RFC4178] 3.2 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.INVALID_TOKEN` | An undecodable AP-REQ or a token that is not an AP-REQ: SEC_E_INVALID_TOKEN | [MS-SMB2] 3.3.5.5.3, [RFC4121] 4.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.BAD_INTEGRITY` | A modified ticket (KRB_AP_ERR_BAD_INTEGRITY): STATUS_LOGON_FAILURE | [MS-SMB2] 3.3.5.5.3, [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.WRONG_KEY` | A ticket encrypted in another service key: STATUS_LOGON_FAILURE | [MS-SMB2] 3.3.5.5.3, [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.SKEW` | An authenticator outside KerberosMaximumClockSkew (KRB_AP_ERR_SKEW): STATUS_LOGON_FAILURE | [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.REPLAY` | A replayed authenticator (KRB_AP_ERR_REPEAT), also across connections sharing the replay cache: STATUS_LOGON_FAILURE | [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.ETYPE_NOSUPP` | A ticket in an encryption type not implemented or not enabled: SEC_E_NO_CREDENTIALS | [MS-SMB2] 3.3.5.5.3, [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.NO_KEY` | No service key for the principal or kvno (KRB_AP_ERR_NOKEY, KRB_AP_ERR_BADKEYVER): SEC_E_NO_CREDENTIALS | [MS-SMB2] 3.3.5.5.3, [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.TICKET_TIME` | An expired, not yet valid or INVALID-flagged ticket: STATUS_LOGON_FAILURE | [RFC4120] 2.2, 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.MAPPING_REFUSED` | A principal the host refuses to map: STATUS_LOGON_FAILURE | [MS-SMB2] 3.3.5.5.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.NEGOTIATE_HINT` | NEGOTIATE carries a NegTokenInit2 listing the mechanisms the server accepts when Kerberos is enabled | [MS-SPNG] 2.2.1, 3.2.5.2, [MS-SMB2] 3.3.5.4 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.OPTIONS` | Kerberos options validate their ranges and a Kerberos-only server needs an acceptor | OpenCifsServerOptions | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.CLIENT` | OpenCIFS.Client authenticates with a caller-supplied ticket, verifies the AP-REP and reauthenticates | [MS-SMB2] 3.2.4.2.3, 3.2.5.3.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.MECH_LIST_MIC` | mechListMIC when Kerberos is not the initiator's first mechanism | [RFC4178] 5, [MS-SPNG] 3.1.5.1 | - | - | - | - | - | Compliance-Kerberos n/i | Not implemented: Kerberos is selected only when the initiator lists it first, so no MIC exchange happens; a later Kerberos selection gets no MIC. |
 
 ## Client
 

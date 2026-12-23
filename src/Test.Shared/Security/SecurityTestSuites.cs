@@ -25,7 +25,6 @@ namespace OpenCIFS.Security.Tests.Shared
                     SecurityLoopbackSuiteBuilder.Build(),
                     SecurityDockerInteropSuiteBuilder.Build(),
                     KerberosCryptographySuiteBuilder.Build(),
-                    KerberosSessionSetupSuiteBuilder.Build(),
                     KerberosDockerInteropSuiteBuilder.Build()
                 };
             }

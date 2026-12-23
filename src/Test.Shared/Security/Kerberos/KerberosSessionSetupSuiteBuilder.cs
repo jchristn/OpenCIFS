@@ -15,7 +15,7 @@ namespace OpenCIFS.Security.Tests.Shared
     /// </summary>
     internal static class KerberosSessionSetupSuiteBuilder
     {
-        private const string SuiteId = "Security-KerberosSessionSetup";
+        private const string SuiteId = OpenCIFS.Compliance.Tests.Shared.ComplianceTestSuites.KerberosSuiteId;
 
         private static readonly SmbCipherAlgorithmId[] AllCiphers = new SmbCipherAlgorithmId[]
         {
@@ -43,64 +43,64 @@ namespace OpenCIFS.Security.Tests.Shared
             foreach (KerberosEncryptionType type in KerberosTestTickets.AesTypes)
             {
                 KerberosEncryptionType captured = type;
-                cases.Add(Case(
+                cases.Add(Case(new[] { "KRB.SPNEGO_ONE_LEG", "KRB.ENCTYPES", "KRB.AP_REP", "KRB.SESSION_KEY" },
                     "SpnegoKerberosSucceedsWith" + captured,
                     "SPNEGO Kerberos with a " + captured + " ticket and session key succeeds in one leg with a verifiable AP-REP and the initiator subkey as Session.SessionKey ([MS-SMB2] 3.3.5.5.3, RFC 4121 4.1)",
                     () => SpnegoSucceeds(captured)));
             }
 
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.RAW_TOKEN" },
                 "RawKerberosTokenSucceedsAndAnswersWithRawApRep",
                 "A Kerberos initial context token without SPNEGO succeeds and the response carries the bare AP-REP token (RFC 4121 4.1)",
                 RawKerberosSucceeds));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.TWO_LEG" },
                 "KerberosWithoutOptimisticTokenTakesTwoLegs",
                 "A NegTokenInit listing Kerberos without a mechToken gets accept-incomplete with supportedMech Kerberos, then the AP-REP in the next leg ([RFC4178] 3.2, 4.2.2)",
                 TwoLegKerberosSucceeds));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.AP_REP" },
                 "KerberosWithoutMutualRequestHasNoApRep",
                 "An AP-REQ that requests no mutual authentication completes with no responseToken (RFC 4120 3.2.4)",
                 NoMutualHasNoApRep));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.OPTIMISTIC_IGNORED" },
                 "OptimisticKerberosTokenIgnoredWhenNtlmSelected",
                 "A Kerberos optimistic token is ignored when the server selects NTLM, and the exchange continues as NTLM ([RFC4178] 3.2)",
                 OptimisticTokenIgnoredForNtlm));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.INVALID_TOKEN" },
                 "MalformedApRequestFailsWithSecInvalidToken",
                 "An undecodable AP-REQ fails with SEC_E_INVALID_TOKEN (GSS_S_DEFECTIVE_TOKEN, [MS-SMB2] 3.3.5.5.3)",
                 MalformedFailsInvalidToken));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.INVALID_TOKEN" },
                 "NonApRequestKerberosTokenFailsWithSecInvalidToken",
                 "A Kerberos token whose TOK_ID is not 01 00 fails with SEC_E_INVALID_TOKEN (RFC 4121 4.1)",
                 WrongTokenIdFailsInvalidToken));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.BAD_INTEGRITY" },
                 "TamperedTicketFailsWithLogonFailure",
                 "A ticket whose ciphertext was modified fails integrity (KRB_AP_ERR_BAD_INTEGRITY) with STATUS_LOGON_FAILURE ([MS-SMB2] 3.3.5.5.3)",
                 () => FailsWith(KerberosTestTickets.Issue(ServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196), tamper: true), NtStatus.LogonFailure, null)));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.WRONG_KEY" },
                 "WrongServiceKeyFailsWithLogonFailure",
                 "A ticket encrypted in another key of the same type and kvno fails with STATUS_LOGON_FAILURE ([MS-SMB2] 3.3.5.5.3)",
                 () => FailsWith(KerberosTestTickets.Issue(KerberosTestTickets.CreateServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196)), NtStatus.LogonFailure, null)));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.SKEW" },
                 "ClockSkewFailsWithLogonFailure",
                 "An authenticator ten minutes away from the server clock fails with KRB_AP_ERR_SKEW as STATUS_LOGON_FAILURE (RFC 4120 3.2.3)",
                 ClockSkewFails));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.REPLAY" },
                 "ReplayedAuthenticatorFailsWithLogonFailure",
                 "Replaying an accepted AP-REQ fails with KRB_AP_ERR_REPEAT as STATUS_LOGON_FAILURE (RFC 4120 3.2.3)",
                 ReplayFails));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.ETYPE_NOSUPP" },
                 "UnsupportedTicketEncryptionTypeFailsWithSecNoCredentials",
                 "A ticket in rc4-hmac (not implemented) fails with KDC_ERR_ETYPE_NOSUPP as SEC_E_NO_CREDENTIALS (GSS_S_NO_CRED, [MS-SMB2] 3.3.5.5.3)",
                 () => FailsWith(KerberosTestTickets.Issue(ServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196), ticketEncryptionTypeOverride: (int)KerberosEncryptionType.Rc4Hmac), NtStatus.SecNoCredentials, null)));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.ETYPE_NOSUPP" },
                 "DisabledTicketEncryptionTypeFailsWithSecNoCredentials",
                 "A ticket in an encryption type left out of KerberosEncryptionTypes fails with SEC_E_NO_CREDENTIALS",
                 () => FailsWith(
                     KerberosTestTickets.Issue(ServiceKey(KerberosEncryptionType.Aes128CtsHmacSha196)),
                     NtStatus.SecNoCredentials,
                     options => options.KerberosEncryptionTypes = new KerberosEncryptionType[] { KerberosEncryptionType.Aes256CtsHmacSha196 })));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.NO_KEY" },
                 "NoServiceKeyFailsWithSecNoCredentials",
                 "A ticket for a principal the acceptor has no key for fails with KRB_AP_ERR_NOKEY as SEC_E_NO_CREDENTIALS",
                 () => FailsWith(
@@ -110,61 +110,69 @@ namespace OpenCIFS.Security.Tests.Shared
                     {
                         new KerberosKeytabEntry(KerberosTestTickets.Realm, new KerberosPrincipalName(KerberosPrincipalName.NameServiceInstance, new string[] { "cifs", "other.test" }), ServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196), DateTimeOffset.UtcNow)
                     }))));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.NO_KEY" },
                 "WrongKeyVersionFailsWithSecNoCredentials",
                 "A ticket whose kvno names no key the acceptor holds fails with KRB_AP_ERR_BADKEYVER as SEC_E_NO_CREDENTIALS",
                 () => FailsWith(KerberosTestTickets.Issue(KerberosTestTickets.CreateServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196, 9)), NtStatus.SecNoCredentials, null)));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.TICKET_TIME" },
                 "ExpiredTicketFailsWithLogonFailure",
                 "A ticket that ended an hour ago fails with KRB_AP_ERR_TKT_EXPIRED as STATUS_LOGON_FAILURE (RFC 4120 3.2.3)",
                 () => FailsWith(KerberosTestTickets.Issue(ServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196), endTime: DateTimeOffset.UtcNow.AddHours(-1)), NtStatus.LogonFailure, null)));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.TICKET_TIME" },
                 "NotYetValidTicketFailsWithLogonFailure",
                 "A ticket that starts in an hour fails with KRB_AP_ERR_TKT_NYV as STATUS_LOGON_FAILURE (RFC 4120 3.2.3)",
                 () => FailsWith(KerberosTestTickets.Issue(ServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196), startTime: DateTimeOffset.UtcNow.AddHours(1)), NtStatus.LogonFailure, null)));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.TICKET_TIME" },
                 "InvalidTicketFlagFailsWithLogonFailure",
                 "A ticket with the INVALID flag fails with KRB_AP_ERR_TKT_NYV as STATUS_LOGON_FAILURE (RFC 4120 2.2)",
                 () => FailsWith(KerberosTestTickets.Issue(ServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196), flags: 0x01000000), NtStatus.LogonFailure, null)));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.STATUS.MAPPING_REFUSED" },
                 "RefusedPrincipalMappingFailsWithLogonFailure",
                 "A principal the host refuses to map fails with STATUS_LOGON_FAILURE",
                 () => FailsWith(
                     KerberosTestTickets.Issue(ServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196)),
                     NtStatus.LogonFailure,
                     options => options.KerberosAcceptor = new OpenCifsKerberosKeytabAcceptor(KerberosTestTickets.CreateKeytab(AllServiceKeys()), context => null))));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.NEGOTIATE_HINT" },
                 "NegotiateOffersKerberosHintOnlyWithAcceptor",
                 "The NEGOTIATE response carries a NegTokenInit2 listing MS-KRB5, KRB5 and NTLM with an acceptor, and an empty buffer without one ([MS-SPNG] 3.2.5.2, [MS-SMB2] 3.3.5.4)",
                 NegotiateHint));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.NEGOTIATE_HINT", "KRB.OPTIONS" },
                 "KerberosOnlyServerRefusesNtlm",
                 "With AuthenticationMechanism Kerberos the NEGOTIATE hint lists only Kerberos and an NTLM-only NegTokenInit is refused",
                 KerberosOnlyRefusesNtlm));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.OPTIONS" },
                 "KerberosOptionsValidate",
                 "Kerberos options reject a Kerberos-only server without an acceptor, unimplemented, duplicate or empty encryption types, and a clock skew out of range",
                 OptionsValidate));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.CLIENT", "KRB.SESSION_KEY" },
                 "ClientAuthenticatesWithKerberosOverDirectTcp",
                 "OpenCIFS.Client authenticates with a Kerberos ticket over direct TCP (SMB 3.1.1, signed and encrypted), verifies the AP-REP, and reads back a file",
                 () => ClientOverTcp(SmbDialect.Smb311)));
-            cases.Add(Case(
+            cases.Add(Case(new[] { "KRB.CLIENT", "KRB.SESSION_KEY" },
                 "ClientAuthenticatesWithKerberosAtSmb21",
                 "At SMB 2.1 the 32-byte AES-256 GSS key is truncated to 16 bytes for signing on both sides ([MS-SMB2] 3.2.5.3.1, 3.3.5.5.3)",
                 () => ClientOverTcp(SmbDialect.Smb21)));
             return new TestSuiteDescriptor(
                 suiteId: SuiteId,
-                displayName: "Kerberos session setup (SPNEGO, AP-REQ validation, NTSTATUS mapping)",
+                displayName: "Protocol compliance, Kerberos session setup ([MS-SMB2] 3.3.5.5.3, [MS-KILE], [MS-SPNG], RFC 4120, RFC 4121)",
                 cases: cases);
         }
 
-        private static TestCaseDescriptor Case(string caseId, string displayName, Func<Task> body)
+        private static TestCaseDescriptor Case(string[] catalogIds, string caseId, string displayName, Func<Task> body)
         {
+            string[] tags = new string[catalogIds.Length];
+
+            for (int index = 0; index < catalogIds.Length; index++)
+            {
+                tags[index] = "catalog:" + catalogIds[index];
+            }
+
             return new TestCaseDescriptor(
                 suiteId: SuiteId,
                 caseId: caseId,
                 displayName: displayName,
+                tags: tags,
                 executeAsync: async token =>
                 {
                     token.ThrowIfCancellationRequested();
