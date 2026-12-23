@@ -260,6 +260,20 @@ namespace OpenCIFS.Server
         public bool AllowWriteThroughWithoutNoIntermediateBuffering { get; set; }
 
         /// <summary>
+        /// Whether the server supports directory leasing ([MS-SMB2] 3.3.5.4, 3.3.5.9.8, 3.3.5.9.11). When <c>true</c>,
+        /// <c>SMB2_GLOBAL_CAP_DIRECTORY_LEASING</c> is advertised on SMB 3.0, 3.0.2 and 3.1.1 connections whose client
+        /// sets it, and a lease requested on a directory open of such a connection is granted read caching, or read
+        /// and handle caching (write caching is never granted on a directory, [MS-FSA] 2.1.5.17). The lease is broken
+        /// to none when an entry of the directory is created, deleted, renamed into or out of it, or has its
+        /// attributes, size or times changed, unless the change is made through an open whose parent lease key is the
+        /// directory lease's key ([MS-FSA] 2.1.4.12 with PARENT_OBJECT, 2.1.4.12.2). A host that changes a directory
+        /// outside SMB breaks its leases with <see cref="OpenCifsServerSharedState.BreakDirectoryCachingAsync" />.
+        /// Every instance sharing one <see cref="SharedStateStore" /> must use the same value.
+        /// Default value: <c>true</c>.
+        /// </summary>
+        public bool EnableDirectoryLeasing { get; set; } = true;
+
+        /// <summary>
         /// Whether SMB1 is enabled.
         /// Default value: <c>false</c>.
         /// </summary>

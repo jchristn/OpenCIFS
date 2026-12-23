@@ -616,10 +616,82 @@ namespace OpenCIFS.Server
                 }
 
                 broken += holders;
-                await BreakHoldersAsync(state, null, holder => mask, cancellationToken).ConfigureAwait(false);
+                await BreakHoldersAsync(state, (OpenCifsSharedOpen?)null, holder => mask, cancellationToken).ConfigureAwait(false);
             }
 
             return broken;
+        }
+
+        /// <summary>
+        /// Break the directory leases held on a directory, on any instance sharing <see cref="Store" />, because
+        /// something outside SMB changed the directory's entries: it created, deleted, or renamed an entry, moved one
+        /// into or out of the directory, or changed an entry's attributes, size, or times (for example an NFS
+        /// <c>CREATE</c> or <c>REMOVE</c>, or an S3 <c>PutObject</c> of a new key). Read caching is broken, so read-handle
+        /// leases break to none ([MS-FSA] 2.1.4.12 with PARENT_OBJECT: BreakCacheState is READ_CACHING|WRITE_CACHING).
+        /// The breaks are sent and the call returns without waiting for acknowledgments, as [MS-FSA] 2.1.4.12 does not
+        /// wait for a break that leaves handle caching alone; when it returns, no open of the directory holds read
+        /// caching. Equivalent to <see cref="BreakFileCachingAsync" /> with
+        /// <see cref="OpenCifsCachingBreakReason.DirectoryChange" />.
+        /// </summary>
+        /// <param name="directory">Directory key, as <see cref="GetFileKey" /> computes it from the share's file system and the directory's stable identifier.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Number of opens whose caching was broken.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="directory" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public Task<int> BreakDirectoryCachingAsync(OpenCifsSharedFileKey directory, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(directory);
+            return BreakDirectoryCachingForParentKeyAsync(directory, null, cancellationToken);
+        }
+
+        /// <summary>
+        /// [MS-FSA] 2.1.4.12 with PARENT_OBJECT: break the read caching of the opens of a directory because an entry of
+        /// it changed through an open whose ParentOplockKey is <paramref name="parentLeaseKey" />. Opens whose lease key
+        /// equals that key are left alone ([MS-FSA] 2.1.4.12.2); an empty key exempts nothing.
+        /// </summary>
+        internal async Task<int> BreakDirectoryCachingForParentKeyAsync(OpenCifsSharedFileKey directory, Guid? parentLeaseKey, CancellationToken cancellationToken)
+        {
+            Smb2LeaseState mask = GetBreakMask(OpenCifsCachingBreakReason.DirectoryChange);
+            int broken = 0;
+
+            for (int attempt = 0; attempt < MaximumBreakRounds; attempt++)
+            {
+                OpenCifsSharedFileState state = await GetFileStateAsync(directory, cancellationToken).ConfigureAwait(false);
+                int holders = 0;
+
+                for (int index = 0; index < state.Opens.Count; index++)
+                {
+                    OpenCifsSharedOpen holder = state.Opens[index];
+
+                    if ((holder.EffectiveCaching & mask) != 0 && !IsExemptFromParentBreak(holder, parentLeaseKey))
+                    {
+                        holders++;
+                    }
+                }
+
+                if (holders == 0)
+                {
+                    return broken;
+                }
+
+                broken += holders;
+                await BreakHoldersAsync(state, holder => IsExemptFromParentBreak(holder, parentLeaseKey), holder => mask, cancellationToken).ConfigureAwait(false);
+            }
+
+            return broken;
+        }
+
+        /// <summary>
+        /// [MS-FSA] 2.1.4.12.2 with PARENT_OBJECT: an operation whose open carries ParentOplockKey leaves the oplock of
+        /// an open of the parent whose TargetOplockKey (the lease key, [MS-SMB2] 3.3.5.9 and &lt;146&gt;) equals it alone.
+        /// An empty key on either side is equal to nothing.
+        /// </summary>
+        internal static bool IsExemptFromParentBreak(OpenCifsSharedOpen holder, Guid? parentLeaseKey)
+        {
+            return parentLeaseKey.HasValue &&
+                parentLeaseKey.Value != Guid.Empty &&
+                holder.LeaseKey.HasValue &&
+                holder.LeaseKey.Value == parentLeaseKey.Value;
         }
 
         /// <summary>
@@ -638,6 +710,8 @@ namespace OpenCIFS.Server
                     return Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching;
                 case OpenCifsCachingBreakReason.NamespaceChange:
                     return Smb2LeaseState.HandleCaching;
+                case OpenCifsCachingBreakReason.DirectoryChange:
+                    return Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching;
                 case OpenCifsCachingBreakReason.All:
                     return Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching | Smb2LeaseState.HandleCaching;
                 default:
@@ -671,7 +745,17 @@ namespace OpenCIFS.Server
         /// except those <see cref="IsExemptFromBreak" /> exempts, and wait for them.
         /// </summary>
         /// <returns><c>true</c> when at least one break was sent.</returns>
-        internal async Task<bool> BreakHoldersAsync(OpenCifsSharedFileState state, OpenCifsSharedOpen? requester, Func<OpenCifsSharedOpen, Smb2LeaseState> maskSelector, CancellationToken cancellationToken)
+        internal Task<bool> BreakHoldersAsync(OpenCifsSharedFileState state, OpenCifsSharedOpen? requester, Func<OpenCifsSharedOpen, Smb2LeaseState> maskSelector, CancellationToken cancellationToken)
+        {
+            return BreakHoldersAsync(state, holder => IsExemptFromBreak(holder, requester), maskSelector, cancellationToken);
+        }
+
+        /// <summary>
+        /// Send breaks to the opens of <paramref name="state" /> whose caching intersects the mask chosen for them,
+        /// except those <paramref name="isExempt" /> exempts, and wait for them.
+        /// </summary>
+        /// <returns><c>true</c> when at least one break was sent.</returns>
+        internal async Task<bool> BreakHoldersAsync(OpenCifsSharedFileState state, Func<OpenCifsSharedOpen, bool> isExempt, Func<OpenCifsSharedOpen, Smb2LeaseState> maskSelector, CancellationToken cancellationToken)
         {
             List<Task<OpenCifsSharedBreakResult>> breaks = new List<Task<OpenCifsSharedBreakResult>>();
             HashSet<string> leases = new HashSet<string>(StringComparer.Ordinal);
@@ -680,7 +764,7 @@ namespace OpenCIFS.Server
             {
                 OpenCifsSharedOpen holder = state.Opens[index];
 
-                if (IsExemptFromBreak(holder, requester))
+                if (isExempt(holder))
                 {
                     continue;
                 }

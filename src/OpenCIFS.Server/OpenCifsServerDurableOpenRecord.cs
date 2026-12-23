@@ -107,6 +107,21 @@ namespace OpenCIFS.Server
 
         public OpenCifsSharedFileKey? FileKey { get; set; }
 
+        /// <summary>
+        /// Stable file ID of the directory holding the file, when the open recorded it.
+        /// </summary>
+        public ulong? ParentFileId { get; set; }
+
+        /// <summary>
+        /// Open.ParentOplockKey of the original CREATE ([MS-FSA] 2.1.1.6).
+        /// </summary>
+        public Guid? ParentLeaseKey { get; set; }
+
+        /// <summary>
+        /// Whether data was written through the open before it was detached.
+        /// </summary>
+        public bool WroteData { get; set; }
+
 
         public bool IsExpired(DateTimeOffset utcNow)
         {

@@ -354,7 +354,8 @@ namespace OpenCIFS.Server
         {
             _RequestContext.Value = new RequestContext
             {
-                AllowAsync = allowAsync
+                AllowAsync = allowAsync,
+                DeferredDirectoryBreaks = new OpenCifsServerDeferredDirectoryBreaks()
             };
         }
 
@@ -3496,6 +3497,15 @@ namespace OpenCIFS.Server
                 }
             }
 
+            // [MS-SMB2] 3.3.5.4: SMB2_GLOBAL_CAP_DIRECTORY_LEASING is advertised when the dialect belongs to the SMB 3.x
+            // family, the server supports directory leasing, and the client set the capability.
+            if (negotiatedDialect >= SmbDialect.Smb30 &&
+                Options.EnableDirectoryLeasing &&
+                (clientCapabilities & Smb2GlobalCapabilities.DirectoryLeasing) != 0)
+            {
+                capabilities |= Smb2GlobalCapabilities.DirectoryLeasing;
+            }
+
             // [MS-SMB2] 3.3.5.4: SMB2_GLOBAL_CAP_ENCRYPTION is advertised only for SMB 3.0 and 3.0.2, and only when the
             // client set it. For SMB 3.1.1 encryption is negotiated through SMB2_ENCRYPTION_CAPABILITIES instead.
             if ((negotiatedDialect == SmbDialect.Smb30 || negotiatedDialect == SmbDialect.Smb302) &&
@@ -6473,6 +6483,11 @@ namespace OpenCIFS.Server
         {
             public bool Signed { get; set; }
 
+            /// <summary>
+            /// Directory lease breaks sent once the packet's response is written, when the transport sends them.
+            /// </summary>
+            public OpenCifsServerDeferredDirectoryBreaks? DeferredDirectoryBreaks { get; set; }
+
             public bool Encrypted { get; set; }
 
             public bool CompoundEntryIsLast { get; set; }
@@ -6732,6 +6747,24 @@ namespace OpenCIFS.Server
             public bool SuppressModificationTimeUpdates { get; set; }
 
             public bool SuppressChangeTimeUpdates { get; set; }
+
+            /// <summary>
+            /// Stable file ID of the directory that holds this open's file, or <c>null</c> when it is not known yet (a
+            /// reconnected durable open) or the open is of the share root. Kept up to date by renames.
+            /// </summary>
+            public ulong? ParentFileId { get; set; }
+
+            /// <summary>
+            /// Open.ParentOplockKey ([MS-FSA] 2.1.1.6; [MS-SMB2] 3.3.5.9): the parent lease key of the
+            /// SMB2_CREATE_REQUEST_LEASE_V2 that opened the file, or <c>null</c> when the request carried none.
+            /// </summary>
+            public Guid? ParentLeaseKey { get; set; }
+
+            /// <summary>
+            /// Whether data was written through this open, so its close changes the directory entry of the file
+            /// ([MS-FSA] 2.1.5.5 updates the duplicated information on close).
+            /// </summary>
+            public bool WroteData { get; set; }
 
             private byte[]? _ResumeKey;
         }

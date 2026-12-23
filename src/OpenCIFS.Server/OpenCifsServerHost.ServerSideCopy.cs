@@ -318,6 +318,7 @@ namespace OpenCIFS.Server
             if (totalBytesWritten != 0)
             {
                 OpenCifsServerTelemetry.RecordIoBytes(totalBytesWritten, write: true);
+                destination.WroteData = true;
                 PublishModifiedNotification(destination.FullPath, FileNotifyChangeFilter.Size | ToChangeNotifyFilter(destinationUpdates));
             }
 

@@ -448,6 +448,8 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.ObjectNameInvalid, new Smb2CreateResponse());
             }
 
+            ulong? parentFileId = null;
+
             if (relativePath.Length != 0)
             {
                 OpenCifsFileInformation? parent;
@@ -465,6 +467,8 @@ namespace OpenCIFS.Server
                 {
                     return CreateOperationResult(NtStatus.ObjectPathNotFound, new Smb2CreateResponse());
                 }
+
+                parentFileId = parent.FileId;
             }
 
             bool exists = isDirectoryRequest ? existsDirectory : existsFile;
@@ -483,7 +487,9 @@ namespace OpenCIFS.Server
             bool canWriteData = CanWriteData(grantedAccess);
             bool canReadData = CanReadData(grantedAccess);
             bool canDelete = CanDelete(grantedAccess);
-            bool leaseRequested = !isDirectoryRequest &&
+            // [MS-SMB2] 3.3.5.9.8, 3.3.5.9.11: a directory open is leased only when the server supports directory
+            // leasing on this connection (SMB2_GLOBAL_CAP_DIRECTORY_LEASING, 3.3.5.4).
+            bool leaseRequested = (!isDirectoryRequest || IsDirectoryLeasingNegotiated) &&
                 request.RequestedOplockLevel == Smb2OplockLevel.Lease &&
                 leaseRequestContext != null &&
                 _NegotiatedDialect.HasValue &&
@@ -571,7 +577,9 @@ namespace OpenCIFS.Server
                 PendingOplockBreakLevel = leaseRequested ? Smb2OplockLevel.Lease : Smb2OplockLevel.None,
                 LeaseRecord = attachedLeaseRecord,
                 LeaseRequestIsVersion2 = attachedLeaseRecord != null && leaseRequestContext!.IsVersion2,
-                SharedOpenId = CreateSharedOpenId(fileId)
+                SharedOpenId = CreateSharedOpenId(fileId),
+                ParentFileId = parentFileId,
+                ParentLeaseKey = GetParentOplockKey(leaseRequestContext, leaseContextPresent)
             };
             Smb2LeaseState requestedLeaseState = leaseRequestContext != null ? NormalizeLeaseState(leaseRequestContext.LeaseState) : Smb2LeaseState.None;
             bool registered = false;
@@ -848,10 +856,18 @@ namespace OpenCIFS.Server
 
                 if (createAction == Smb2CreateAction.Created)
                 {
+                    // [MS-FSA] 2.1.5.1.1: inserting the new link into the parent's DirectoryList breaks the parent's
+                    // oplock (2.1.4.12, Operation OPEN, Flags PARENT_OBJECT).
+                    await BreakParentDirectoryLeasesAsync(openRecord, cancellationToken).ConfigureAwait(false);
                     PublishNameChangeNotification(fullPath, isDirectoryRequest, FileNotifyAction.Added);
                 }
                 else if (createAction == Smb2CreateAction.Overwritten || createAction == Smb2CreateAction.Superseded)
                 {
+                    // [MS-FSA] 2.1.5.1.2.1: overwriting or superseding truncates the file and replaces its attributes,
+                    // which changes its entry in the parent directory as setting FileEndOfFileInformation does
+                    // (2.1.5.15.5): the parent's oplock is checked with PARENT_OBJECT (2.1.4.12, footnote <42>: Windows 8
+                    // and later treat OPEN as a parent-object operation).
+                    await BreakParentDirectoryLeasesAsync(openRecord, cancellationToken).ConfigureAwait(false);
                     PublishModifiedNotification(
                         fullPath,
                         FileNotifyChangeFilter.Size |
@@ -1298,6 +1314,9 @@ namespace OpenCIFS.Server
                     SuppressAccessTimeUpdates = durableOpenRecord.SuppressAccessTimeUpdates,
                     SuppressModificationTimeUpdates = durableOpenRecord.SuppressModificationTimeUpdates,
                     SuppressChangeTimeUpdates = durableOpenRecord.SuppressChangeTimeUpdates,
+                    ParentFileId = durableOpenRecord.ParentFileId,
+                    ParentLeaseKey = durableOpenRecord.ParentLeaseKey,
+                    WroteData = durableOpenRecord.WroteData,
                     CurrentByteOffset = durableOpenRecord.CurrentByteOffset,
                     AppInstance = durableOpenRecord.AppInstance,
                     CreateOptions = durableOpenRecord.CreateOptions,

@@ -100,6 +100,23 @@
         }
 
         /// <summary>
+        /// Break the directory leases held on a directory, on this instance and on every other instance sharing its
+        /// store, after something outside SMB changed the directory's entries (see
+        /// <see cref="OpenCifsServerSharedState.BreakDirectoryCachingAsync" />).
+        /// </summary>
+        /// <param name="fileSystem">File system of the share that holds the directory.</param>
+        /// <param name="directoryFileId">Stable file identifier of the directory (<see cref="OpenCifsFileInformation.FileId" />).</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Number of opens whose caching was broken.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="fileSystem" /> is null.</exception>
+        /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken" /> is canceled.</exception>
+        public Task<int> BreakDirectoryCachingAsync(IOpenCifsFileSystem fileSystem, ulong directoryFileId, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(fileSystem);
+            return SharedState.BreakDirectoryCachingAsync(OpenCifsServerSharedState.GetFileKey(fileSystem, directoryFileId), cancellationToken);
+        }
+
+        /// <summary>
         /// Run the listener until cancellation is requested. While it runs the instance stays registered in its
         /// shared-state store (<see cref="OpenCifsServerSharedState.RunInstanceLeaseAsync" />); when it stops, the
         /// instance unregisters, which releases everything it still holds there.
@@ -559,6 +576,10 @@
                         // Also when the response was not written (the connection is ending), so nothing stays held.
                         context.ReleaseAsyncResponses(heldMessageIds);
                     }
+
+                    // Directory lease breaks of the packet follow its response; they also go out when the response was
+                    // not written, since they reach other connections' leases.
+                    await host.SendDeferredDirectoryLeaseBreaksAsync(CancellationToken.None).ConfigureAwait(false);
 
                     if (packet != null && packet.MessageIds.Count != 0)
                     {

@@ -294,6 +294,7 @@
                 EnableSmb1 = options.EnableSmb1,
                 RequireEncryptionForSmb3 = options.RequireEncryptionForSmb3,
                 AllowWriteThroughWithoutNoIntermediateBuffering = options.AllowWriteThroughWithoutNoIntermediateBuffering,
+                EnableDirectoryLeasing = options.EnableDirectoryLeasing,
                 EncryptionCiphers = options.EncryptionCiphers,
                 SigningAlgorithms = options.SigningAlgorithms,
                 MaximumCredits = options.MaximumCredits,

@@ -383,8 +383,10 @@ namespace OpenCIFS.Server
                         return NtStatus.InvalidParameter;
                     }
 
-                    // [MS-FSA] 2.1.5.15.1: setting the allocation breaks other opens' read and write caching.
+                    // [MS-FSA] 2.1.5.15.1: setting the allocation breaks other opens' read and write caching, and the
+                    // parent directory's oplock (2.1.4.12 with PARENT_OBJECT).
                     await BreakForOperationAsync(openRecord, Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
+                    await BreakParentDirectoryLeasesAsync(openRecord, cancellationToken).ConfigureAwait(false);
                     await openRecord.FileSystem!.SetAllocationSizeAsync(openRecord.CallerContext!, openRecord.Handle!, (long)allocationInformation.AllocationSize, cancellationToken).ConfigureAwait(false);
                     await NoteChangeTimeAsync(openRecord, cancellationToken).ConfigureAwait(false);
                     PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size);
@@ -407,8 +409,10 @@ namespace OpenCIFS.Server
                         return NtStatus.InvalidParameter;
                     }
 
-                    // [MS-FSA] 2.1.5.15.4: setting the end of file breaks other opens' read and write caching.
+                    // [MS-FSA] 2.1.5.15.5: setting the end of file breaks other opens' read and write caching, and the
+                    // parent directory's oplock (2.1.4.12 with PARENT_OBJECT).
                     await BreakForOperationAsync(openRecord, Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
+                    await BreakParentDirectoryLeasesAsync(openRecord, cancellationToken).ConfigureAwait(false);
                     OpenCifsFileTimestampUpdates updates = GetModificationTimestampUpdates(openRecord, updateLastWrite: true);
                     await openRecord.FileSystem!.SetEndOfFileAsync(openRecord.CallerContext!, openRecord.Handle!, (long)endOfFileInformation.EndOfFile, updates, cancellationToken).ConfigureAwait(false);
                     PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size | ToChangeNotifyFilter(updates));
@@ -982,9 +986,25 @@ namespace OpenCIFS.Server
                 change.ChangeTimeUtc = DateTime.UtcNow;
             }
 
+            // [MS-FSA] 2.1.5.15.2: BreakParentOplock is set when the attributes change or a time is set to an explicit
+            // value; the attributes before the change are needed only when directory leasing can be in use.
+            bool timeSetExplicitly = mutatedCreation || mutatedAccess || mutatedWrite || ShouldApplyExplicitFileTime(information.ChangeTime);
+            ProtocolFileAttributes? originalAttributes = null;
+
+            if (Options.EnableDirectoryLeasing && !timeSetExplicitly && mutatedAttributes)
+            {
+                OpenCifsFileInformation before = await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle!, cancellationToken).ConfigureAwait(false);
+                originalAttributes = before.FileAttributes;
+            }
+
             if (!change.IsEmpty)
             {
                 await openRecord.FileSystem!.SetBasicInformationAsync(openRecord.CallerContext!, openRecord.Handle!, change, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (BasicInformationBreaksParent(information, timeSetExplicitly, originalAttributes, SettableFileAttributes))
+            {
+                await BreakParentDirectoryLeasesAsync(openRecord, cancellationToken).ConfigureAwait(false);
             }
 
             openRecord.SuppressAccessTimeUpdates = suppressAccess;
@@ -1270,6 +1290,7 @@ namespace OpenCIFS.Server
 
             string sourceFullPath = openRecord.FullPath;
             string destinationFullPath = OpenCifsServerPathUtilities.CombineLogical(openRecord.ShareName, destinationPath);
+            ulong? sourceParentFileId = Options.EnableDirectoryLeasing ? await GetParentFileIdAsync(openRecord, cancellationToken).ConfigureAwait(false) : openRecord.ParentFileId;
 
             using (OpenCifsServerStorageScope storage = OpenCifsServerStorageScope.Start(OpenCifsServerTelemetry.StorageRename))
             {
@@ -1285,8 +1306,21 @@ namespace OpenCIFS.Server
                 }
             }
 
-            UpdateOpenRecordsForRename(openRecord, destinationPath, destinationFullPath);
+            UpdateOpenRecordsForRename(openRecord, destinationPath, destinationFullPath, destinationParent.FileId);
             await NoteChangeTimeAsync(openRecord, cancellationToken).ConfigureAwait(false);
+
+            // [MS-FSA] 2.1.5.15.12: the rename breaks the oplock of the source directory and, when the file moves to
+            // another directory (MoveToNewDir), of the destination directory, each with PARENT_OBJECT (2.1.4.12). The
+            // source directory's break is sent first.
+            if (sourceParentFileId.HasValue)
+            {
+                await BreakDirectoryLeasesAsync(fileSystem, sourceParentFileId.Value, openRecord.ParentLeaseKey, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!sourceParentFileId.HasValue || sourceParentFileId.Value != destinationParent.FileId)
+            {
+                await BreakDirectoryLeasesAsync(fileSystem, destinationParent.FileId, openRecord.ParentLeaseKey, cancellationToken).ConfigureAwait(false);
+            }
 
             if (!string.Equals(sourceFullPath, destinationFullPath, StringComparison.Ordinal))
             {
@@ -1337,7 +1371,7 @@ namespace OpenCIFS.Server
             return false;
         }
 
-        private void UpdateOpenRecordsForRename(ServerOpenRecord renamedOpenRecord, string destinationPath, string destinationFullPath)
+        private void UpdateOpenRecordsForRename(ServerOpenRecord renamedOpenRecord, string destinationPath, string destinationFullPath, ulong destinationParentFileId)
         {
             List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(renamedOpenRecord.FileSystem!, renamedOpenRecord.FileId);
 
@@ -1352,6 +1386,7 @@ namespace OpenCIFS.Server
 
                 openRecord.RelativePath = destinationPath;
                 openRecord.FullPath = destinationFullPath;
+                openRecord.ParentFileId = destinationParentFileId;
                 openRecord.State.UpdatePath(destinationPath);
 
                 // [MS-SMB2] 3.3.5.21.1: a rename moves the lease to the new name.
@@ -1372,6 +1407,7 @@ namespace OpenCIFS.Server
                     durableOpenRecord.ShareRelativePath = destinationPath;
                     durableOpenRecord.FullPath = destinationFullPath;
                     durableOpenRecord.RelativePath = destinationPath;
+                    durableOpenRecord.ParentFileId = destinationParentFileId;
                 }
             }
         }
