@@ -107,7 +107,7 @@ check without Docker (`ComplianceDockerExpectedFailures`) fails on an entry with
 
 ## Latest results
 
-Run on Docker Desktop (Linux kernel 7.0.14-linuxkit, arm64) against `feat/cifs-compliance-2` 531799e, Samba 4.17.12 (Debian bookworm), with `eng/run-smbtorture.ps1 -Dialect <dialect>` for each dialect (the server runs with `--maximum-credits 8192 --allow-anonymous true`). The suites ran on c2dbad6; 531799e changes only the failed re-authentication path, and `smb2.notify` and `smb2.session` were run again on it.
+Run on Docker Desktop (Linux kernel 7.0.14-linuxkit, arm64) against `feat/cifs-compliance-2` 531799e, Samba 4.17.12 (Debian bookworm), with `eng/run-smbtorture.ps1 -Dialect <dialect>` for each dialect (the server runs with `--maximum-credits 8192 --allow-anonymous true`). The suites ran on c2dbad6; 531799e changes only the failed re-authentication path, and `smb2.notify` and `smb2.session` were run again on it. All five dialects were run again on `feat/cifs-hardening` 33dcdc8 with `-Dialect all`: the counts are the same except at 3.0.2, where `smb2.durable-open.lease` (which failed intermittently there) now passes.
 
 ### smbtorture
 
@@ -116,7 +116,7 @@ Run on Docker Desktop (Linux kernel 7.0.14-linuxkit, arm64) against `feat/cifs-c
 | 2.0.2 (`SMB2_02`) | 339 | 144 | 83 | 10 | 3 | 112 | 86 |
 | 2.1 (`SMB2_10`) | 379 | 176 | 86 | 10 | 3 | 117 | 87 |
 | 3.0 (`SMB3_00`) | 394 | 197 | 96 | 10 | 0 | 101 | 96 |
-| 3.0.2 (`SMB3_02`) | 394 | 196 | 96 | 10 | 0 | 102 | 95 |
+| 3.0.2 (`SMB3_02`) | 394 | 197 | 95 | 10 | 0 | 102 | 95 |
 | 3.1.1 (`SMB3_11`) | 394 | 212 | 120 | 0 | 0 | 62 | 120 |
 
 Entries per category (failure entries, then `exclude` entries, which are all NOT-ADVERTISED):
