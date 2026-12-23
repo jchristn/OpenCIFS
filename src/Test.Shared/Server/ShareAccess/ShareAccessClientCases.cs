@@ -35,6 +35,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 cases.Add(ShareAccessWire.Case("ClientReadOnlyShare-" + ShareAccessWire.Suffix(dialect), "OpenCIFS.Client at " + ComplianceDialects.Name(dialect) + ": a file put through the read-write share is read through the read-only share, and a put through the read-only share fails with STATUS_ACCESS_DENIED, OpenCifsErrorCategory.AccessDenied ([MS-SMB2] 3.3.5.7, 3.3.5.9)", token => ReadOnlyShareAsync(dialect, token)));
             }
 
+            cases.Add(ShareAccessWire.Case("ClientDurableReconnectKeepsShareLimit", "OpenCIFS.Client: a durable open made read-write and reconnected through a read-only tree connect keeps only the read-only part of its access, so READ works and WRITE fails with STATUS_ACCESS_DENIED ([MS-SMB2] 3.3.5.9.7, 3.3.5.13)", DurableReconnectAsync));
             cases.Add(ShareAccessWire.Case("ClientGuestPerShare", "OpenCIFS.Client as a guest: the default policy lets it read and refuses its writes, and a share with DenyGuestAndAnonymous refuses its TREE_CONNECT with STATUS_ACCESS_DENIED ([MS-SMB2] 3.3.5.7)", GuestPerShareAsync));
             return cases;
         }
@@ -156,6 +157,42 @@ namespace OpenCIFS.Server.Tests.Shared
                     byte[] unchanged = await client.ReadAsync(again, 4096, 0, cancellationToken: token).ConfigureAwait(false);
                     TestAssertions.SequenceEqual(payload, unchanged, "The refused writes changed nothing.");
                     await client.CloseAsync(again, cancellationToken: token).ConfigureAwait(false);
+                },
+                token).ConfigureAwait(false);
+        }
+
+        private static async Task DurableReconnectAsync(CancellationToken token)
+        {
+            ShareAccessDelegateAuthorizer authorizer = new ShareAccessDelegateAuthorizer(OpenCifsShareAuthorizationResult.ReadWrite);
+            byte[] payload = Encoding.UTF8.GetBytes("written before the loss");
+
+            await RunServerAsync(
+                builder =>
+                {
+                    builder.WithShareAuthorizer(authorizer);
+                    builder.AddShare(ReadWriteShare, share => share.UseInMemoryFileSystem());
+                },
+                async port =>
+                {
+                    await using OpenCifsClientConnection client = await ConnectAsync(port, SmbDialect.Smb311, SecurityTestSupport.UserName, SecurityTestSupport.Password, token).ConfigureAwait(false);
+                    OpenCifsClientTreeHandle tree = await client.TreeConnectAsync(ReadWriteShare, token).ConfigureAwait(false);
+                    OpenCifsClientOpenHandle durable = await client.OpenAsync(tree, "durable.txt", desiredAccess: 0xC0010000U, shareAccess: 0x7U, createDisposition: Smb2CreateDisposition.OverwriteIf, cancellationToken: token, requestedOplockLevel: Smb2OplockLevel.Batch, requestDurableHandle: true).ConfigureAwait(false);
+                    TestAssertions.True(durable.IsDurable, "Setup: the server granted a durable handle.");
+                    await client.WriteAsync(durable, payload, 0, token).ConfigureAwait(false);
+                    await client.FlushAsync(durable, token).ConfigureAwait(false);
+                    await client.SimulateTransportDisconnectAsync().ConfigureAwait(false);
+                    await Task.Delay(200, token).ConfigureAwait(false);
+
+                    authorizer.Answer(OpenCifsShareAuthorizationResult.ReadOnly);
+                    await client.ConnectAndAuthenticateAsync(new OpenCifsClientCredential { UserName = SecurityTestSupport.UserName, UserDomain = SecurityTestSupport.UserDomain, Password = SecurityTestSupport.Password }, token).ConfigureAwait(false);
+                    OpenCifsClientTreeHandle readOnly = await client.TreeConnectAsync(ReadWriteShare, token).ConfigureAwait(false);
+                    OpenCifsClientOpenHandle reopened = await client.ReconnectDurableOpenAsync(readOnly, durable, token).ConfigureAwait(false);
+                    byte[] access = await client.QueryInfoAsync(reopened, FileInformationClass.AccessInformation, cancellationToken: token).ConfigureAwait(false);
+                    TestAssertions.Equal(0x00120089U, BitConverter.ToUInt32(access, 0), "The reconnected open keeps GENERIC_READ | GENERIC_WRITE | DELETE (0x0013019F) only as far as MaximalAccess 0x001200A9 allows.");
+                    byte[] read = await client.ReadAsync(reopened, 4096, 0, cancellationToken: token).ConfigureAwait(false);
+                    TestAssertions.SequenceEqual(payload, read, "READ through the reconnected open works.");
+                    await ExpectAccessDeniedAsync(() => client.WriteAsync(reopened, payload, 0, token), "WRITE through an open reconnected on a read-only tree connect").ConfigureAwait(false);
+                    await client.CloseAsync(reopened, cancellationToken: token).ConfigureAwait(false);
                 },
                 token).ConfigureAwait(false);
         }
