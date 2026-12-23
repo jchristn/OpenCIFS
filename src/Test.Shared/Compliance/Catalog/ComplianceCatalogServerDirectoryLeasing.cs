@@ -5,7 +5,8 @@ namespace OpenCIFS.Compliance.Tests.Shared
     using static OpenCIFS.Compliance.Tests.Shared.ComplianceCatalog;
 
     /// <summary>
-    /// SMB 3 directory leases ([MS-SMB2] 3.3.5.4, 3.3.5.9.8, 3.3.5.9.11, 3.3.4.7; [MS-FSA] 2.1.4.12 with PARENT_OBJECT).
+    /// SMB 3 directory leases ([MS-SMB2] 3.3.5.4, 3.3.5.9.8, 3.3.5.9.11, 3.3.4.7; [MS-FSA] 2.1.4.12 with PARENT_OBJECT),
+    /// and the breaks a rename makes before it checks its target and destination directory ([MS-FSA] 2.1.5.15.12).
     /// </summary>
     internal static class ComplianceCatalogServerDirectoryLeasing
     {
@@ -30,7 +31,9 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("FEAT.DIRLEASE.BREAK.OVERWRITE", ComplianceArea.Feature, "An overwriting open breaks the directory lease", "[MS-FSA] 2.1.5.1.2", Smb3x),
                 Entry("FEAT.DIRLEASE.BREAK.CLOSE_AFTER_WRITE", ComplianceArea.Feature, "Closing an open that wrote breaks the directory lease", "[MS-FSA] 2.1.5.5, 2.1.4.19", Smb3x),
                 Entry("FEAT.DIRLEASE.PARENT_KEY", ComplianceArea.Feature, "A change through an open with the directory's lease key as ParentLeaseKey does not break it", "3.3.5.9.11; [MS-FSA] 2.1.4.12.2", Smb3x),
-                Entry("FEAT.DIRLEASE.BREAK.SHARING", ComplianceArea.Feature, "A sharing conflict on the directory breaks handle caching first", "[MS-FSA] 2.1.5.1.2, 2.1.4.12", Smb3x)
+                Entry("FEAT.DIRLEASE.BREAK.SHARING", ComplianceArea.Feature, "A sharing conflict on the directory breaks handle caching first", "[MS-FSA] 2.1.5.1.2, 2.1.4.12", Smb3x),
+                Entry("FEAT.RENAME.TARGET_BREAK", ComplianceArea.Feature, "A replacing rename breaks the target's oplock before failing for its opens", "[MS-FSA] 2.1.5.15.12, 2.1.4.12", AllDialects),
+                Entry("FEAT.RENAME.DEST_DIR_BREAK", ComplianceArea.Feature, "A sharing conflict on the rename destination directory breaks handle caching first", "[MS-FSA] 2.1.5.15.12, 2.1.5.1.2", Smb3x)
             };
         }
     }

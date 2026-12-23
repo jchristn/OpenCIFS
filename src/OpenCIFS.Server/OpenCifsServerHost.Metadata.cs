@@ -1281,7 +1281,17 @@ namespace OpenCIFS.Server
 
                 if (await HasSharedOpensAsync(fileSystem, destination.FileId, excludedOpenId: null, cancellationToken).ConfigureAwait(false))
                 {
-                    return NtStatus.AccessDenied;
+                    // [MS-FSA] 2.1.5.15.12: the opens of the target are broken as for SET_INFORMATION with
+                    // FileEndOfFileInformation (2.1.4.12: BreakCacheState READ_CACHING|WRITE_CACHING), and the rename
+                    // fails with STATUS_ACCESS_DENIED when there was nothing to break. Once the breaks are
+                    // acknowledged, an open that is still there keeps the target from being replaced.
+                    OpenCifsSharedFileState targetState = await _SharedState.GetFileStateAsync(OpenCifsServerSharedState.GetFileKey(fileSystem, destination.FileId), cancellationToken).ConfigureAwait(false);
+                    bool broken = await _SharedState.BreakHoldersAsync(targetState, (OpenCifsSharedOpen?)null, holder => Smb2LeaseState.ReadCaching | Smb2LeaseState.WriteCaching, cancellationToken).ConfigureAwait(false);
+
+                    if (!broken || await HasSharedOpensAsync(fileSystem, destination.FileId, excludedOpenId: null, cancellationToken).ConfigureAwait(false))
+                    {
+                        return NtStatus.AccessDenied;
+                    }
                 }
             }
 
