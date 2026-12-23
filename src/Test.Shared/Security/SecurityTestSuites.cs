@@ -23,7 +23,10 @@ namespace OpenCIFS.Security.Tests.Shared
                     SecurityNegotiateDialectSuiteBuilder.Build(),
                     SecuritySessionSuiteBuilder.Build(),
                     SecurityLoopbackSuiteBuilder.Build(),
-                    SecurityDockerInteropSuiteBuilder.Build()
+                    SecurityDockerInteropSuiteBuilder.Build(),
+                    KerberosCryptographySuiteBuilder.Build(),
+                    KerberosSessionSetupSuiteBuilder.Build(),
+                    KerberosDockerInteropSuiteBuilder.Build()
                 };
             }
         }

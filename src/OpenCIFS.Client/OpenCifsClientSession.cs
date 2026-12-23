@@ -37,6 +37,7 @@
         private byte[]? _SessionEncryptionKey;
         private byte[]? _SessionDecryptionKey;
         private byte[]? _StandardNegotiateMessage;
+        private KerberosInitiatorContext? _KerberosContext;
         private ulong? _SessionId;
         private ulong _NextMessageIdToGrant = 1;
         private bool _IsSessionEncryptionRequired;
@@ -1070,10 +1071,33 @@
                 throw new OpenCifsClientStateException("Negotiate must complete before session setup can begin.");
             }
 
-            SpnegoNegTokenInit initToken = OpenCifsClientSessionProtocolSupport.CreateInitialSessionSetupNegTokenInit(credential, out byte[]? negotiateMessageBytes);
-            _StandardNegotiateMessage = negotiateMessageBytes == null
-                ? null
-                : (byte[])negotiateMessageBytes.Clone();
+            SpnegoNegTokenInit initToken;
+            _KerberosContext = null;
+
+            if (credential.AuthenticationMechanism == OpenCifsAuthenticationMechanism.Kerberos)
+            {
+                // [MS-SMB2] 3.2.4.2.3, [MS-SPNG] 3.1.5.1, RFC 4121 section 4.1: SPNEGO with the Kerberos OIDs and the
+                // AP-REQ as the optimistic token; mutual authentication is always requested.
+                if (credential.KerberosCredential == null)
+                {
+                    throw new OpenCifsClientStateException("Kerberos session setup needs OpenCifsClientCredential.KerberosCredential (a service ticket).");
+                }
+
+                _KerberosContext = KerberosInitiatorContext.Create(credential.KerberosCredential, requestMutualAuthentication: true);
+                _StandardNegotiateMessage = null;
+                initToken = new SpnegoNegTokenInit
+                {
+                    MechanismTypes = new string[] { SpnegoMechanismOid.MicrosoftKerberos, SpnegoMechanismOid.Kerberos },
+                    MechanismToken = _KerberosContext.GetInitialContextToken()
+                };
+            }
+            else
+            {
+                initToken = OpenCifsClientSessionProtocolSupport.CreateInitialSessionSetupNegTokenInit(credential, out byte[]? negotiateMessageBytes);
+                _StandardNegotiateMessage = negotiateMessageBytes == null
+                    ? null
+                    : (byte[])negotiateMessageBytes.Clone();
+            }
 
             Smb2SessionSetupRequest request = new Smb2SessionSetupRequest
             {
@@ -1140,7 +1164,7 @@
 
             if (credential.AuthenticationMechanism == OpenCifsAuthenticationMechanism.Kerberos)
             {
-                OpenCifsClientSessionProtocolSupport.ThrowKerberosNotImplemented();
+                return CreateKerberosContinuationRequest(sessionId, challengeResponse);
             }
 
             bool isReauthentication = _SessionState.IsAuthenticated;
@@ -1347,6 +1371,13 @@
                 throw new OpenCifsClientStateException("The reauthentication response names session " + sessionId + ", not the authenticated session " + SessionId + " ([MS-SMB2] 3.2.5.3.2).");
             }
 
+            bool isKerberos = _KerberosContext != null;
+
+            if (isKerberos)
+            {
+                ApplyKerberosSessionSetupResponse(response, isReauthentication);
+            }
+
             if (_SessionBaseKey == null || _SessionBaseKey.Length == 0)
             {
                 throw new OpenCifsClientStateException("The client does not have a session base key for the authenticated session.");
@@ -1382,8 +1413,11 @@
                     throw new OpenCifsClientStateException("The server session-setup response did not complete SPNEGO negotiation.");
                 }
 
-                if (!string.IsNullOrEmpty(responseToken.SupportedMechanism) &&
-                    !string.Equals(responseToken.SupportedMechanism, SpnegoMechanismOid.Ntlm, StringComparison.Ordinal))
+                bool mechanismMatches = isKerberos
+                    ? KerberosGssToken.IsKerberosOid(responseToken.SupportedMechanism)
+                    : string.Equals(responseToken.SupportedMechanism, SpnegoMechanismOid.Ntlm, StringComparison.Ordinal);
+
+                if (!string.IsNullOrEmpty(responseToken.SupportedMechanism) && !mechanismMatches)
                 {
                     throw new OpenCifsClientStateException("The server completed session setup with an unsupported mechanism.");
                 }
@@ -3573,6 +3607,7 @@
             _SessionState.Dispose();
             _SessionState = new SessionState();
             _SessionBaseKey = null;
+            _KerberosContext = null;
             _SessionSigningKey = null;
             _SessionEncryptionKey = null;
             _SessionDecryptionKey = null;
@@ -3669,6 +3704,112 @@
             return capabilities;
         }
 
+        /// <summary>
+        /// Kerberos second leg ([RFC4178] 3.2): the server selected Kerberos in an accept-incomplete negTokenResp without
+        /// taking the optimistic token, so the AP-REQ goes in the responseToken.
+        /// </summary>
+        private Smb2SessionSetupRequest CreateKerberosContinuationRequest(ulong sessionId, Smb2SessionSetupResponse challengeResponse)
+        {
+            if (_KerberosContext == null)
+            {
+                throw new OpenCifsClientStateException("Kerberos session setup must start with CreateSessionSetupRequest.");
+            }
+
+            SpnegoNegTokenResp serverToken;
+
+            try
+            {
+                serverToken = SpnegoTokenCodec.DecodeNegTokenResp(challengeResponse.SecurityBuffer);
+            }
+            catch (ProtocolEncodingException exception)
+            {
+                throw new OpenCifsClientProtocolException("The server session-setup response is not a valid SPNEGO response token.", exception);
+            }
+
+            if (serverToken.NegotiationState != SpnegoNegState.AcceptIncomplete ||
+                serverToken.SupportedMechanism == null ||
+                !KerberosGssToken.IsKerberosOid(serverToken.SupportedMechanism) ||
+                serverToken.ResponseToken != null)
+            {
+                throw new OpenCifsClientStateException("The server did not select Kerberos for the next session-setup leg.");
+            }
+
+            if (_SessionState.IsAuthenticated && SessionId != sessionId)
+            {
+                throw new OpenCifsClientStateException("The reauthentication challenge names session " + sessionId + ", not the authenticated session " + SessionId + " ([MS-SMB2] 3.2.5.3.2).");
+            }
+
+            Smb2SessionSetupRequest request = new Smb2SessionSetupRequest
+            {
+                Flags = 0,
+                SecurityMode = IsSigningRequired
+                    ? (Smb2SecurityMode.SigningEnabled | Smb2SecurityMode.SigningRequired)
+                    : Smb2SecurityMode.SigningEnabled,
+                Capabilities = Smb2GlobalCapabilities.None,
+                Channel = 0,
+                PreviousSessionId = 0,
+                SecurityBuffer = SpnegoTokenCodec.EncodeNegTokenResp(new SpnegoNegTokenResp
+                {
+                    ResponseToken = _KerberosContext.GetInitialContextToken()
+                })
+            };
+            Smb2SessionSetupRequestValidator.Validate(request);
+            return request;
+        }
+
+        /// <summary>
+        /// Verify the AP-REP of a completed Kerberos session setup (RFC 4120 section 3.2.5, RFC 4121 section 4.1) and take
+        /// the GSS-API session key as Session.SessionKey ([MS-SMB2] 3.2.5.3.1). A reauthentication keeps its keys.
+        /// </summary>
+        private void ApplyKerberosSessionSetupResponse(Smb2SessionSetupResponse response, bool isReauthentication)
+        {
+            KerberosInitiatorContext context = _KerberosContext!;
+            byte[]? replyToken = null;
+
+            if (response == null)
+            {
+                throw new ArgumentNullException(nameof(response), "Response cannot be null.");
+            }
+
+            if (response.SecurityBuffer.Length > 0)
+            {
+                try
+                {
+                    replyToken = response.SecurityBuffer[0] == 0x60
+                        ? response.SecurityBuffer
+                        : SpnegoTokenCodec.DecodeNegTokenResp(response.SecurityBuffer).ResponseToken;
+                }
+                catch (ProtocolEncodingException exception)
+                {
+                    throw new OpenCifsClientProtocolException("The server session-setup response is not a valid SPNEGO response token.", exception);
+                }
+            }
+
+            if (replyToken == null)
+            {
+                // RFC 4121 section 4.1: mutual authentication was requested, so the acceptor must answer with an AP-REP.
+                throw new OpenCifsClientProtocolException("The server completed Kerberos session setup without the AP-REP that mutual authentication requires.");
+            }
+
+            byte[] sessionKey;
+
+            try
+            {
+                sessionKey = context.VerifyApReply(replyToken);
+            }
+            catch (ProtocolEncodingException exception)
+            {
+                throw new OpenCifsClientProtocolException("The server's Kerberos AP-REP did not verify: " + exception.Message, exception);
+            }
+
+            _KerberosContext = null;
+
+            if (!isReauthentication)
+            {
+                _SessionBaseKey = sessionKey;
+            }
+        }
+
         private void ApplyAuthenticatedSessionKeys(Smb2SessionFlags sessionFlags)
         {
             if (_SessionBaseKey == null || _SessionBaseKey.Length == 0)
@@ -3680,7 +3821,9 @@
 
             if (!NegotiatedDialect.HasValue || NegotiatedDialect.Value < SmbDialect.Smb30)
             {
-                _SessionSigningKey = (byte[])_SessionBaseKey.Clone();
+                // [MS-SMB2] 3.2.5.3.1: Session.SessionKey is the first 16 bytes of the GSS key, zero padded.
+                _SessionSigningKey = new byte[16];
+                Buffer.BlockCopy(_SessionBaseKey, 0, _SessionSigningKey, 0, Math.Min(16, _SessionBaseKey.Length));
                 _SessionEncryptionKey = null;
                 _SessionDecryptionKey = null;
                 return;

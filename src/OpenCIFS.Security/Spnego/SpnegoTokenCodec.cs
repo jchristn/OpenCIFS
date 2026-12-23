@@ -15,6 +15,7 @@ namespace OpenCIFS.Security
         private static readonly Asn1Tag ContextOneTag = new Asn1Tag(TagClass.ContextSpecific, 1, true);
         private static readonly Asn1Tag ContextTwoTag = new Asn1Tag(TagClass.ContextSpecific, 2, true);
         private static readonly Asn1Tag ContextThreeTag = new Asn1Tag(TagClass.ContextSpecific, 3, true);
+        private static readonly Asn1Tag ContextFourTag = new Asn1Tag(TagClass.ContextSpecific, 4, true);
 
         /// <summary>
         /// Encode a SPNEGO <c>NegTokenInit</c> message.
@@ -150,7 +151,25 @@ namespace OpenCIFS.Security
 
                 if (sequence.HasData && sequence.PeekTag().HasSameClassAndValue(ContextThreeTag))
                 {
-                    token.MechanismListMic = ReadOctetString(sequence, ContextThreeTag);
+                    // [MS-SPNG] 2.2.1: in NegTokenInit2 field [3] is negHints (a SEQUENCE) and mechListMIC moves to
+                    // [4]; in the RFC 4178 NegTokenInit field [3] is mechListMIC (an OCTET STRING).
+                    AsnReader field = sequence.ReadSequence(ContextThreeTag);
+
+                    if (field.PeekTag().HasSameClassAndValue(Asn1Tag.Sequence))
+                    {
+                        field.ReadEncodedValue();
+                    }
+                    else
+                    {
+                        token.MechanismListMic = field.ReadOctetString();
+                    }
+
+                    field.ThrowIfNotEmpty();
+                }
+
+                if (sequence.HasData && sequence.PeekTag().HasSameClassAndValue(ContextFourTag))
+                {
+                    token.MechanismListMic = ReadOctetString(sequence, ContextFourTag);
                 }
 
                 sequence.ThrowIfNotEmpty();

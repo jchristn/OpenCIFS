@@ -44,7 +44,7 @@ namespace OpenCIFS.Client
         }
 
         /// <summary>
-        /// Clear-text password used to produce the NTLMv2 response set.
+        /// Clear-text password used to produce the NTLMv2 response set. Not used for Kerberos.
         /// </summary>
         public string Password
         {
@@ -83,6 +83,16 @@ namespace OpenCIFS.Client
                 _AuthenticationMechanism = value;
             }
         }
+
+        /// <summary>
+        /// Kerberos service ticket for <see cref="OpenCifsAuthenticationMechanism.Kerberos" /> session setup: a ticket
+        /// for the server's service principal (normally <c>cifs/host@REALM</c>) with its session key, as read from a
+        /// credential cache with <see cref="KerberosCredentialCache" />. The client builds the AP-REQ from it and does not
+        /// contact a KDC; <see cref="Password" /> is not used. The credential is reused for reauthentication, so a host
+        /// that renews tickets replaces it before the ticket ends.
+        /// Default value: <c>null</c>.
+        /// </summary>
+        public KerberosCredential? KerberosCredential { get; set; }
 
         private string _UserName = string.Empty;
         private string _UserDomain = string.Empty;

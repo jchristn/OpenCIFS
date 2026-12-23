@@ -9,6 +9,7 @@
     using System.Threading.Channels;
     using System.Threading.Tasks;
     using OpenCIFS.Protocol;
+    using OpenCIFS.Security;
     using OpenCIFS.Transport;
 
     /// <summary>
@@ -231,6 +232,20 @@
                     initialRequestBody,
                     cancellationToken).ConfigureAwait(false);
 
+                if (challengeResponseHeader.Status == NtStatus.Success &&
+                    credential.AuthenticationMechanism == OpenCifsAuthenticationMechanism.Kerberos)
+                {
+                    // Kerberos completes in one leg ([MS-SMB2] 3.2.5.3.1): the final response is not part of the
+                    // preauthentication hash.
+                    _Session.ApplySessionSetupResult(
+                        challengeResponseHeader.SessionId,
+                        challengeResponseHeader.Status,
+                        Smb2SessionSetupResponse.ReadFrom(challengeResponsePayload));
+                    _Session.ValidateFinalSessionSetupResponse(_LastSessionSetupResponsePacket ?? Array.Empty<byte>());
+                    _SessionCredential = credential;
+                    return;
+                }
+
                 if (challengeResponseHeader.Status != NtStatus.MoreProcessingRequired)
                 {
                     throw OpenCifsStatusException.CreateFromResponsePayload(
@@ -346,6 +361,17 @@
                     challengeHeader,
                     initialRequest.ToByteArray(),
                     cancellationToken).ConfigureAwait(false);
+
+                if (challengeResponseHeader.Status == NtStatus.Success &&
+                    effectiveCredential.AuthenticationMechanism == OpenCifsAuthenticationMechanism.Kerberos)
+                {
+                    _Session.ApplySessionSetupResult(
+                        challengeResponseHeader.SessionId,
+                        challengeResponseHeader.Status,
+                        Smb2SessionSetupResponse.ReadFrom(challengeResponsePayload));
+                    _SessionCredential = effectiveCredential;
+                    return;
+                }
 
                 if (challengeResponseHeader.Status != NtStatus.MoreProcessingRequired)
                 {
