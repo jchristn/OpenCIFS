@@ -741,7 +741,7 @@
                         }),
                     new TestCaseDescriptor(
                         suiteId: "Client-SessionTree",
-                        caseId: "ClientKerberosRequiresTicketAndSendsApRequest",
+                        caseId: "ClientKerberosAdvertisesApRequestAndRejectsMissingTicket",
                         displayName: "Client Kerberos session setup needs a service ticket, sends the AP-REQ as the optimistic SPNEGO token, and resends it when the server selects Kerberos in a second leg",
                         executeAsync: token =>
                         {
