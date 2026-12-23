@@ -8,11 +8,11 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 316 | 280 | 36 | 0 | 316 |
-| Compliance-SMB2-1 | 326 | 290 | 36 | 0 | 326 |
-| Compliance-SMB3-0 | 349 | 310 | 38 | 1 | 348 |
-| Compliance-SMB3-0-2 | 349 | 310 | 38 | 1 | 348 |
-| Compliance-SMB3-1-1 | 363 | 322 | 40 | 1 | 362 |
+| Compliance-SMB2-0-2 | 352 | 322 | 30 | 0 | 352 |
+| Compliance-SMB2-1 | 362 | 332 | 30 | 0 | 362 |
+| Compliance-SMB3-0 | 385 | 352 | 32 | 1 | 384 |
+| Compliance-SMB3-0-2 | 385 | 352 | 32 | 1 | 384 |
+| Compliance-SMB3-1-1 | 399 | 364 | 34 | 1 | 398 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
@@ -142,6 +142,28 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `STATUS.SET_INFO.FILE_CLOSED` | SET_INFO on an unknown FileId: STATUS_FILE_CLOSED | 3.3.5.21 | x | x | x | x | x |  | Implemented |
 | `STATUS.SET_INFO.INVALID_PARAMETER` | SET_INFO BufferLength 0: STATUS_INVALID_PARAMETER | 3.3.5.21 | x | x | x | x | x |  | Implemented |
 | `STATUS.STRUCTURE_SIZE.SET_INFO` | SET_INFO StructureSize: STATUS_INVALID_PARAMETER | 3.3.5.2.6 | x | x | x | x | x |  | Implemented |
+| `SECURITY.QUERY.BUFFER_TOO_SMALL` | Security query that does not fit: STATUS_BUFFER_TOO_SMALL with the required size (error context on 3.1.1, 4 bytes below) | 3.3.5.20.3, 2.2.2 | x | x | x | x | x |  | Implemented |
+| `SECURITY.QUERY.ACCESS` | Security query without READ_CONTROL or ACCESS_SYSTEM_SECURITY: STATUS_ACCESS_DENIED | 3.3.5.20.3 | x | x | x | x | x |  | Implemented |
+| `SECURITY.SET.ACCESS` | Security set without WRITE_DAC, WRITE_OWNER or ACCESS_SYSTEM_SECURITY: STATUS_ACCESS_DENIED | 3.3.5.21.3 | x | x | x | x | x |  | Implemented |
+| `SECURITY.SET.INVALID` | Security set with a malformed self-relative descriptor: STATUS_INVALID_SECURITY_DESCR | [MS-FSA] 2.1.5.17, [MS-DTYP] 2.4.6 | x | x | x | x | x |  | Implemented |
+| `SECURITY.NO_STORE.QUERY` | Security query on a store without security: STATUS_INVALID_DEVICE_REQUEST | [MS-FSA] 2.1.5.14 | x | x | x | x | x |  | Implemented |
+| `SECURITY.NO_STORE.SET` | Security set on a store without security: STATUS_INVALID_DEVICE_REQUEST | [MS-FSA] 2.1.5.17 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.RESUME_KEY.MAX_OUTPUT` | FSCTL_SRV_REQUEST_RESUME_KEY with MaxOutputResponse below 32: STATUS_INVALID_PARAMETER | 3.3.5.15.5 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.ACCESS` | Server-side copy without FILE_READ_DATA on the source, write access on the destination, or (FSCTL_SRV_COPYCHUNK) FILE_READ_DATA on the destination: STATUS_ACCESS_DENIED | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.INVALID_PARAMETER` | Server-side copy beyond the limits or with a short input: STATUS_INVALID_PARAMETER with the server's limits | 3.3.5.15.6, 3.3.5.15.6.2 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.MAX_OUTPUT` | Server-side copy with MaxOutputResponse below 12: STATUS_INVALID_PARAMETER | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.UNKNOWN_KEY` | Server-side copy with a SourceKey no open has: STATUS_OBJECT_NAME_NOT_FOUND | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.OTHER_SESSION` | Server-side copy from an open of another session: STATUS_OBJECT_NAME_NOT_FOUND | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.LOCK_CONFLICT` | Server-side copy that conflicts with a byte-range lock: STATUS_FILE_LOCK_CONFLICT before anything is copied | 3.3.5.15.6, 3.3.5.15.6.1 | x | x | x | x | x |  | Implemented |
+| `AUDIT.QUERY_INFO.DOCUMENTED_UNLISTED` | QUERY_INFO class documented for query in [MS-FSCC] 2.4 and not in 2.2.37: STATUS_NOT_SUPPORTED | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
+| `AUDIT.QUERY_INFO.USAGE_MISMATCH` | QUERY_INFO class that is set-only, LOCAL or undocumented: STATUS_INVALID_INFO_CLASS | 3.3.5.20.1, [MS-FSCC] 2.4 | x | x | x | x | x |  | Implemented |
+| `AUDIT.QUERY_INFO.FULL_EA` | QUERY_INFO FileFullEaInformation with an EA list on a store without EAs: STATUS_NOT_SUPPORTED | 2.2.37, 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
+| `AUDIT.SET_INFO.LINK` | SET_INFO FileLinkInformation on a store without hard links: STATUS_NOT_SUPPORTED | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
+| `AUDIT.SET_INFO.SHORT_NAME` | SET_INFO FileShortNameInformation: DELETE, then STATUS_NOT_SUPPORTED | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
+| `AUDIT.SET_INFO.FULL_EA` | SET_INFO FileFullEaInformation: FILE_WRITE_EA, STATUS_EA_LIST_INCONSISTENT on a store with security, then STATUS_NOT_SUPPORTED | 3.3.5.21.1, [MS-FSCC] 2.4.15 | x | x | x | x | x |  | Implemented |
+| `AUDIT.IOCTL.FILE_SYSTEM_FSCTL` | File system FSCTL the object store does not implement: STATUS_INVALID_DEVICE_REQUEST | 3.3.5.15, [MS-FSA] 2.1.5.10 | x | x | x | x | x |  | Implemented |
+| `AUDIT.IOCTL.SERVER_FSCTL` | Server, network, pipe or undefined FSCTL the server does not support, and an IOCTL: STATUS_NOT_SUPPORTED | 3.3.5.15, 3.3.5.15.8 | x | x | x | x | x |  | Implemented |
+| `AUDIT.IOCTL.PASS_THROUGH_CHECKS` | FSCTL_FILE_LEVEL_TRIM, FSCTL_DUPLICATE_EXTENTS_TO_FILE and FSCTL_MARK_HANDLE checks before the object store | 3.3.5.15.14, 3.3.5.15.17, 3.3.5.15.19 | x | x | x | x | x |  | Implemented |
 
 ## Features
 
@@ -210,6 +232,9 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.RDMA_TRANSFORM` | SMB2_RDMA_TRANSFORM_CAPABILITIES | 2.2.3.1.6, 3.3.5.4 | - | - | - | - | x |  | Declined: No RDMA transport. |
 | `FEAT.NEGOTIATE.NETNAME` | SMB2_NETNAME_NEGOTIATE_CONTEXT_ID is accepted and not answered | 2.2.3.1.4, 3.3.5.4 | - | - | - | - | x |  | Implemented |
 | `FEAT.SIGNING.CONTEXT_AES_GMAC` | AES-GMAC signing through SMB2_SIGNING_CAPABILITIES | 2.2.3.1.7, 3.3.5.4 | - | - | - | - | x |  | Implemented |
+| `FEAT.CREATE.SECD` | SMB2_CREATE_SD_BUFFER | 2.2.13.2.2, 3.3.5.9.2 | x | x | x | x | x |  | Implemented |
+| `SECURITY.CREATE.SECD` | SMB2_CREATE_SD_BUFFER is ignored for an existing file; a malformed one is STATUS_INVALID_SECURITY_DESCR | 3.3.5.9.2, [MS-FSA] 2.1.5.1 | x | x | x | x | x |  | Implemented |
+| `SECURITY.NO_STORE.SECD` | SMB2_CREATE_SD_BUFFER on a store without security is ignored | 3.3.5.9.2, note 329 | x | x | x | x | x |  | Implemented |
 | `CONF.SMBTORTURE` | Samba smbtorture smb2 suites pinned to the dialect match the expected-failures list | 3.3 | x | x | x | x | x |  | Implemented: eng/run-smbtorture.ps1 -Dialect; eng/smbtorture/expected-failures-<dialect>.txt |
 | `CONF.SMBCLIENT` | smbclient pinned to the dialect: connect, ls, put, get, mkdir, rename, rm, rmdir, content compare | 3.3.5 | x | x | x | x | x |  | Implemented: eng/run-samba-interop.ps1 -Conformance |
 | `CONF.SMBCLIENT.SIGN` | smbclient with signing required on both ends | 3.3.4.1.1, 3.3.5.2.4 | x | x | x | x | x |  | Implemented: eng/run-samba-interop.ps1 -Conformance -Variants sign |
@@ -228,21 +253,26 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FSCTL.PIPE_TRANSCEIVE` | FSCTL_PIPE_TRANSCEIVE on a file: STATUS_NOT_SUPPORTED | 3.3.5.15.3 | x | x | x | x | x |  | Implemented |
 | `FSCTL.PIPE_PEEK` | FSCTL_PIPE_PEEK on a file: STATUS_NOT_SUPPORTED | 3.3.5.15.4 | x | x | x | x | x |  | Implemented |
 | `FSCTL.PIPE_WAIT` | FSCTL_PIPE_WAIT | 3.3.5.15.10 | x | x | x | x | x |  | Declined: The server does not wait for pipe instances. |
-| `FSCTL.SRV_REQUEST_RESUME_KEY` | FSCTL_SRV_REQUEST_RESUME_KEY | 3.3.5.15.5 | x | x | x | x | x |  | Declined: No server-side copy. |
-| `FSCTL.SRV_COPYCHUNK` | FSCTL_SRV_COPYCHUNK | 3.3.5.15.6 | x | x | x | x | x |  | Declined: No server-side copy. |
-| `FSCTL.SRV_COPYCHUNK_WRITE` | FSCTL_SRV_COPYCHUNK_WRITE | 3.3.5.15.6 | x | x | x | x | x |  | Declined: No server-side copy. |
+| `FSCTL.SRV_REQUEST_RESUME_KEY` | FSCTL_SRV_REQUEST_RESUME_KEY | 3.3.5.15.5 | x | x | x | x | x |  | Implemented |
+| `FSCTL.SRV_COPYCHUNK` | FSCTL_SRV_COPYCHUNK | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
+| `FSCTL.SRV_COPYCHUNK_WRITE` | FSCTL_SRV_COPYCHUNK_WRITE | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
 | `FSCTL.SRV_READ_HASH` | FSCTL_SRV_READ_HASH | 3.3.5.15.7 | x | x | x | x | x |  | Declined: No BranchCache content information. |
 | `FSCTL.LMR_REQUEST_RESILIENCY` | FSCTL_LMR_REQUEST_RESILIENCY | 3.3.5.15.9 | x | x | x | x | x |  | Declined: No resilient handles: STATUS_NOT_SUPPORTED. |
 | `FSCTL.QUERY_NETWORK_INTERFACE_INFO` | FSCTL_QUERY_NETWORK_INTERFACE_INFO | 3.3.5.15.11 | x | x | x | x | x |  | Declined: Not multichannel capable: STATUS_NOT_SUPPORTED. |
-| `FSCTL.SET_REPARSE_POINT` | FSCTL_SET_REPARSE_POINT | 3.3.5.15.13 | x | x | x | x | x |  | Declined: No reparse points. |
-| `FSCTL.FILE_LEVEL_TRIM` | FSCTL_FILE_LEVEL_TRIM | 3.3.5.15.14 | x | x | x | x | x |  | Declined: No trim. |
-| `FSCTL.DUPLICATE_EXTENTS_TO_FILE` | FSCTL_DUPLICATE_EXTENTS_TO_FILE | 3.3.5.15.17 | x | x | x | x | x |  | Declined: No block cloning. |
-| `FSCTL.DUPLICATE_EXTENTS_TO_FILE_EX` | FSCTL_DUPLICATE_EXTENTS_TO_FILE_EX | 3.3.5.15.18 | x | x | x | x | x |  | Declined: No block cloning. |
-| `FSCTL.SET_READ_COPY_NUMBER` | FSCTL_SET_READ_COPY_NUMBER | 3.3.5.15.19 | x | x | x | x | x |  | Declined: No storage copies. |
+| `FSCTL.SET_REPARSE_POINT` | FSCTL_SET_REPARSE_POINT | 3.3.5.15.13 | x | x | x | x | x |  | Declined: No reparse points: passed through to the object store, STATUS_INVALID_DEVICE_REQUEST ([MS-FSA] 2.1.5.10.37). |
+| `FSCTL.FILE_LEVEL_TRIM` | FSCTL_FILE_LEVEL_TRIM | 3.3.5.15.14 | x | x | x | x | x |  | Declined: No trim: a nonzero Key is STATUS_INVALID_PARAMETER, otherwise STATUS_INVALID_DEVICE_REQUEST ([MS-FSA] 2.1.5.10.6). |
+| `FSCTL.DUPLICATE_EXTENTS_TO_FILE` | FSCTL_DUPLICATE_EXTENTS_TO_FILE | 3.3.5.15.17 | x | x | x | x | x |  | Declined: No block cloning: after the input and SourceFileID checks, STATUS_INVALID_DEVICE_REQUEST ([MS-FSA] 2.1.5.10.4). |
+| `FSCTL.DUPLICATE_EXTENTS_TO_FILE_EX` | FSCTL_DUPLICATE_EXTENTS_TO_FILE_EX | 3.3.5.15.18 | x | x | x | x | x |  | Declined: No block cloning: after the input and SourceFileID checks, STATUS_INVALID_DEVICE_REQUEST ([MS-FSA] 2.1.5.10.5). |
+| `FSCTL.SET_READ_COPY_NUMBER` | FSCTL_SET_READ_COPY_NUMBER | 3.3.5.15.19 | x | x | x | x | x |  | Declined: No storage copies: FSCTL_MARK_HANDLE is STATUS_NOT_SUPPORTED below 3.1.1 or with an undefined HandleInfo, otherwise STATUS_INVALID_DEVICE_REQUEST ([MS-FSA] 2.1.5.10.19). |
 | `FSCTL.SVHDX` | Shared virtual disk FSCTLs: STATUS_INVALID_DEVICE_REQUEST | 3.3.5.15, 3.3.5.15.15, 3.3.5.15.16 | x | x | x | x | x |  | Implemented |
 | `FSCTL.VALIDATE_NEGOTIATE_INFO` | FSCTL_VALIDATE_NEGOTIATE_INFO response | 2.2.32.6, 3.3.5.15.12 | x | x | x | x | - |  | Implemented |
 | `FSCTL.VALIDATE_NEGOTIATE_INFO.MISMATCH` | FSCTL_VALIDATE_NEGOTIATE_INFO mismatch terminates the connection | 3.3.5.15.12 | x | x | x | x | - |  | Implemented |
 | `FSCTL.VALIDATE_NEGOTIATE_INFO.SMB311` | FSCTL_VALIDATE_NEGOTIATE_INFO on 3.1.1 terminates the connection | 3.3.5.15.12 | - | - | - | - | x |  | Implemented |
+| `COPYCHUNK.RESUME_KEY.UNIQUE` | FSCTL_SRV_REQUEST_RESUME_KEY: 24 bytes unique to the open, OutputCount 32 | 3.3.5.15.5, 2.2.32.3 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.SUCCESS` | Server-side copy: ChunksWritten, ChunkBytesWritten 0, TotalBytesWritten in OutputCount 12 | 3.3.5.15.6, 2.2.32.1 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.FALLBACK` | Server-side copy through reads and writes on a store without IOpenCifsFileSystemServerSideCopy | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.SAME_FILE` | Server-side copy of overlapping ranges within one file | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
+| `COPYCHUNK.FAILURE_RESPONSE` | A chunk that cannot be copied: the failure status with the chunks written so far | 3.3.5.15.6.1 | x | x | x | x | x |  | Implemented |
 
 ## Information classes
 
@@ -278,7 +308,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `INFO.FILE.Q.34` | FileNetworkOpenInformation (34) query | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.Q.35` | FileAttributeTagInformation (35) query | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.Q.48` | FileNormalizedNameInformation (48) query; STATUS_NOT_SUPPORTED on 2.0.2, 2.1 and 3.0.2 | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
-| `INFO.FILE.Q.59` | FileIdInformation (59) query | 3.3.5.20.1 | x | x | x | x | x |  | Declined: The store supplies no 128-bit file id: STATUS_NOT_SUPPORTED. |
+| `INFO.FILE.Q.59` | FileIdInformation (59) query | 3.3.5.20.1, [MS-FSA] 2.1.5.12.31 | x | x | x | x | x |  | Implemented: SMB 3.x: VolumeSerialNumber and the 64-bit FileId zero-extended; below 3.0 STATUS_NOT_SUPPORTED, as 3.3.5.20.1 requires. |
 | `INFO.FS.Q.1` | FileFsVolumeInformation (1) query | 3.3.5.20.2 | x | x | x | x | x |  | Implemented |
 | `INFO.FS.Q.3` | FileFsSizeInformation (3) query | 3.3.5.20.2 | x | x | x | x | x |  | Implemented |
 | `INFO.FS.Q.4` | FileFsDeviceInformation (4) query | 3.3.5.20.2 | x | x | x | x | x |  | Implemented |
@@ -289,10 +319,10 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `INFO.FS.Q.11` | FileFsSectorSizeInformation (11) query | 3.3.5.20.2 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.S.4` | FileBasicInformation (4) set | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.S.10` | FileRenameInformation (10) set | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
-| `INFO.FILE.S.11` | FileLinkInformation (11) set | 3.3.5.21.1 | x | x | x | x | x |  | Declined: The store has no hard links: STATUS_NOT_SUPPORTED. |
+| `INFO.FILE.S.11` | FileLinkInformation (11) set | 3.3.5.21.1 | x | x | x | x | x |  | Declined: The store has no hard links: STATUS_NOT_SUPPORTED (MUST). |
 | `INFO.FILE.S.13` | FileDispositionInformation (13) set | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.S.14` | FilePositionInformation (14) set | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
-| `INFO.FILE.S.15` | FileFullEaInformation (15) set | 3.3.5.21.1 | x | x | x | x | x |  | Declined: The store has no extended attributes: STATUS_NOT_SUPPORTED. |
+| `INFO.FILE.S.15` | FileFullEaInformation (15) set | 3.3.5.21.1 | x | x | x | x | x |  | Declined: The store has no extended attributes: FILE_WRITE_EA, then STATUS_EA_LIST_INCONSISTENT for a malformed list on a store with security, then STATUS_NOT_SUPPORTED. |
 | `INFO.FILE.S.16` | FileModeInformation (16) set | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.S.19` | FileAllocationInformation (19) set | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.S.20` | FileEndOfFileInformation (20) set | 3.3.5.21.1 | x | x | x | x | x |  | Implemented |
@@ -301,10 +331,16 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `INFO.FILE.S.40` | FileShortNameInformation (40) set | 3.3.5.21.1 | x | x | x | x | x |  | Declined: The store has no short names: STATUS_NOT_SUPPORTED. |
 | `INFO.FS.S.6` | FileFsControlInformation (6) set: STATUS_INVALID_PARAMETER on a store without quotas | 3.3.5.21.2, [MS-FSA] 2.1.5.16.6 | x | x | x | x | x |  | Implemented |
 | `INFO.FS.S.8` | FileFsObjectIdInformation (8) set: STATUS_INVALID_PARAMETER on a store without object ids | 3.3.5.21.2, [MS-FSA] 2.1.5.16.8 | x | x | x | x | x |  | Implemented |
-| `INFO.SECURITY.QUERY` | SMB2_0_INFO_SECURITY query | 3.3.5.20.3 | x | x | x | x | x |  | Declined: The store keeps no security descriptors: STATUS_NOT_SUPPORTED. |
-| `INFO.SECURITY.SET` | SMB2_0_INFO_SECURITY set | 3.3.5.21.3 | x | x | x | x | x |  | Declined: The store keeps no security descriptors: STATUS_NOT_SUPPORTED. |
+| `INFO.SECURITY.QUERY` | SMB2_0_INFO_SECURITY query | 3.3.5.20.3, [MS-FSA] 2.1.5.14 | x | x | x | x | x |  | Implemented: Through IOpenCifsFileSystemSecurity; a store without it is STATUS_INVALID_DEVICE_REQUEST. |
+| `INFO.SECURITY.SET` | SMB2_0_INFO_SECURITY set | 3.3.5.21.3, [MS-FSA] 2.1.5.17 | x | x | x | x | x |  | Implemented: Through IOpenCifsFileSystemSecurity; a store without it is STATUS_INVALID_DEVICE_REQUEST. |
 | `INFO.QUOTA.QUERY` | SMB2_0_INFO_QUOTA query | 3.3.5.20.4 | x | x | x | x | x |  | Declined: The store has no quotas: STATUS_NOT_SUPPORTED. |
 | `INFO.QUOTA.SET` | SMB2_0_INFO_QUOTA set | 3.3.5.21.4 | x | x | x | x | x |  | Declined: The store has no quotas: STATUS_NOT_SUPPORTED. |
+| `SECURITY.QUERY.SELECT` | Security query returns only the owner, group, DACL and SACL AdditionalInformation names, with their control bits | [MS-FSA] 2.1.5.14 | x | x | x | x | x |  | Implemented |
+| `SECURITY.QUERY.EMPTY` | Security query of no parts: Revision 1 and SE_SELF_RELATIVE alone | [MS-FSA] 2.1.5.14 | x | x | x | x | x |  | Implemented |
+| `SECURITY.QUERY.UNKNOWN_FLAGS` | Security query ignores AdditionalInformation flags 2.2.37 does not define | 3.3.5.20.3 | x | x | x | x | x |  | Implemented |
+| `SECURITY.SET.MERGE` | Security set replaces only the parts AdditionalInformation names | 3.3.5.21.3, [MS-FSA] 2.1.5.17 | x | x | x | x | x |  | Implemented |
+| `SECURITY.SET.ARCHIVE` | Security set on a file sets FILE_ATTRIBUTE_ARCHIVE; an owner flag without an owner is STATUS_INVALID_OWNER | [MS-FSA] 2.1.5.17 | x | x | x | x | x |  | Implemented |
+| `SECURITY.FS.PERSISTENT_ACLS` | FILE_PERSISTENT_ACLS if and only if the store implements security | [MS-FSCC] 2.5.1 | x | x | x | x | x |  | Implemented |
 
 ## Structure encodings
 

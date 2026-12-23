@@ -117,17 +117,18 @@ Guest and anonymous sessions are off unless the host turns on `AllowGuest` or `A
 | MxAc create context | MaximalAccess, less the read-only file rights above | | [MS-SMB2] 3.3.5.9.5 |
 | READ, WRITE, FLUSH, SET_INFO, QUERY_DIRECTORY | The rights of [Access checks on write paths](#access-checks-on-write-paths), against Open.GrantedAccess. FLUSH needs FILE_WRITE_DATA or FILE_APPEND_DATA. | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.11 to 3.3.5.21 |
 | SET_INFO FileRenameInformation | DELETE on the open, and FILE_ADD_FILE (FILE_ADD_SUBDIRECTORY for a directory) in MaximalAccess for the new name | `STATUS_ACCESS_DENIED` | [MS-FSA] 2.1.5.15.12 |
-| SET_INFO FileLinkInformation | FILE_ADD_FILE in MaximalAccess; then `STATUS_NOT_SUPPORTED` (no hard links) | `STATUS_ACCESS_DENIED` | [MS-FSA] 2.1.5.15.6 |
-| SET_INFO FileFullEaInformation, FileShortNameInformation | FILE_WRITE_EA, DELETE; then `STATUS_NOT_SUPPORTED` | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.21.1 |
+| SET_INFO FileLinkInformation | None: the store has no hard links, so the request is `STATUS_NOT_SUPPORTED` ([MS-SMB2] 3.3.5.21.1 MUST) and nothing is linked | | [MS-SMB2] 3.3.5.21.1 |
+| SET_INFO FileFullEaInformation, FileShortNameInformation | FILE_WRITE_EA, DELETE; then, for FileFullEaInformation on a store with security, `STATUS_EA_LIST_INCONSISTENT` for a malformed list; then `STATUS_NOT_SUPPORTED` | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.21.1 |
 | QUERY_INFO FileFullEaInformation | FILE_READ_EA | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.20.1 |
-| QUERY_INFO security | READ_CONTROL for the owner, group, DACL and label; ACCESS_SYSTEM_SECURITY for the SACL; then `STATUS_NOT_SUPPORTED` (no security descriptors) | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.20.3, [MS-FSA] 2.1.5.14 |
-| SET_INFO security | ACCESS_SYSTEM_SECURITY for the SACL, WRITE_DAC for the DACL, WRITE_OWNER for the owner, group and label; then `STATUS_NOT_SUPPORTED` | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.21.3 |
+| QUERY_INFO security | On a store without `IOpenCifsFileSystemSecurity`, `STATUS_INVALID_DEVICE_REQUEST` first. Otherwise READ_CONTROL for the owner, group, DACL and label; ACCESS_SYSTEM_SECURITY for the SACL | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.20.3, [MS-FSA] 2.1.5.14 |
+| SET_INFO security | ACCESS_SYSTEM_SECURITY for the SACL, WRITE_DAC for the DACL, WRITE_OWNER for the owner, group and label (WRITE_OWNER only when the store implements security, step 3); then `STATUS_INVALID_DEVICE_REQUEST` on a store without security | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.21.3, [MS-FSA] 2.1.5.17 |
+| FSCTL_SRV_COPYCHUNK, FSCTL_SRV_COPYCHUNK_WRITE | FILE_READ_DATA on the source open; FILE_WRITE_DATA or FILE_APPEND_DATA on the destination; FILE_READ_DATA on the destination for FSCTL_SRV_COPYCHUNK. FILE_EXECUTE alone does not allow the source to be read, as the section says (Windows allows it). The source must be an open of the same session. | `STATUS_ACCESS_DENIED`, `STATUS_OBJECT_NAME_NOT_FOUND` | [MS-SMB2] 3.3.5.15.6 |
 | QUERY_INFO FileFsAttributeInformation | A tree connect with no write right reports FILE_READ_ONLY_VOLUME (`0x00080000`) | | [MS-FSCC] 2.5.1 |
 | Durable reconnect | The reconnected open's GrantedAccess is limited to the new tree connect's MaximalAccess, so reconnecting through a read-only tree connect does not bring write access back | | Implementation choice; [MS-SMB2] 3.3.5.9.7 restores Open.GrantedAccess as it was |
 
 ### Per-file access in the file system
 
-The server keeps no security descriptors, so MaximalAccess applies to every object of the share. A file system that keeps per-file permissions applies them itself:
+The server does not evaluate security descriptors when it grants an open, so MaximalAccess applies to every object of the share. A file system that implements `IOpenCifsFileSystemSecurity` stores the descriptors clients set (see [storage-seam.md](storage-seam.md)), and enforcing them is its job, as for any per-file permission:
 
 - `OpenCifsServerCallerContext` carries the session identity (`Identity`, `UserName`, `UserDomain`, `IsGuest`, `IsAnonymous`), the share name, the dialect, whether the request was signed or encrypted, and `ShareMaximalAccess`, the tree connect's MaximalAccess.
 - `OpenCifsFileSystemCreateRequest.GrantedAccess` is Open.GrantedAccess, after the share check and the MAXIMUM_ALLOWED and generic mapping. `DesiredAccess` is the request's field as sent.
