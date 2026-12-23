@@ -340,7 +340,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `SECURITY.QUERY.UNKNOWN_FLAGS` | Security query ignores AdditionalInformation flags 2.2.37 does not define | 3.3.5.20.3 | x | x | x | x | x |  | Implemented |
 | `SECURITY.SET.MERGE` | Security set replaces only the parts AdditionalInformation names | 3.3.5.21.3, [MS-FSA] 2.1.5.17 | x | x | x | x | x |  | Implemented |
 | `SECURITY.SET.ARCHIVE` | Security set on a file sets FILE_ATTRIBUTE_ARCHIVE; an owner flag without an owner is STATUS_INVALID_OWNER | [MS-FSA] 2.1.5.17 | x | x | x | x | x |  | Implemented |
-| `SECURITY.FS.PERSISTENT_ACLS` | FILE_PERSISTENT_ACLS if and only if the store implements security | [MS-FSCC] 2.5.1 | x | x | x | x | x |  | Implemented |
+| `SECURITY.FS.PERSISTENT_ACLS` | FILE_PERSISTENT_ACLS if and only if the store implements security and enforces its DACLs | [MS-FSCC] 2.5.1 | x | x | x | x | x |  | Implemented |
 
 ## Structure encodings
 

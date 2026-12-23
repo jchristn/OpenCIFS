@@ -11,9 +11,8 @@ namespace OpenCIFS.Server
     /// <remarks>
     /// <para>
     /// A file system that implements it is one whose object store "implements security" in the sense of [MS-FSA]
-    /// 2.1.5.14 and 2.1.5.17. The server then reports FILE_PERSISTENT_ACLS in FileFsAttributeInformation ([MS-FSCC]
-    /// 2.5.1), answers QUERY_INFO and SET_INFO with InfoType SMB2_0_INFO_SECURITY ([MS-SMB2] 3.3.5.20.3, 3.3.5.21.3)
-    /// from it, and passes the descriptor of an SMB2_CREATE_SD_BUFFER create context to
+    /// 2.1.5.14 and 2.1.5.17: it stores descriptors. The server then answers QUERY_INFO and SET_INFO with InfoType
+    /// SMB2_0_INFO_SECURITY ([MS-SMB2] 3.3.5.20.3, 3.3.5.21.3) from it, and passes the descriptor of an SMB2_CREATE_SD_BUFFER create context to
     /// <see cref="IOpenCifsFileSystem.CreateAsync" /> as <see cref="OpenCifsFileSystemCreateRequest.SecurityDescriptor" />
     /// ([MS-SMB2] 3.3.5.9.2). A file system that does not implement it has no security: those requests fail with
     /// STATUS_INVALID_DEVICE_REQUEST, FILE_PERSISTENT_ACLS is clear, and SMB2_CREATE_SD_BUFFER is ignored.
@@ -23,10 +22,15 @@ namespace OpenCIFS.Server
     /// (owner, group, DACL, SACL, label), merges the parts a set names into the stored descriptor, and makes the
     /// access checks of Open.GrantedAccess (READ_CONTROL, WRITE_DAC, WRITE_OWNER, ACCESS_SYSTEM_SECURITY). The file
     /// system only stores and returns whole descriptors. The server does not evaluate DACLs when it grants access to
-    /// an open; [MS-FSCC] 2.5.1 defines FILE_PERSISTENT_ACLS as "preserves and enforces", so a file system that
-    /// implements this interface enforces the descriptors it stores itself, in
-    /// <see cref="IOpenCifsFileSystem.CreateAsync" /> (which receives the caller and the desired access), or serves
-    /// shares whose access is decided by share-level authorization alone (see docs/security.md).
+    /// an open.
+    /// </para>
+    /// <para>
+    /// [MS-FSCC] 2.5.1 defines FILE_PERSISTENT_ACLS as "The file system preserves and enforces access control lists".
+    /// Storing descriptors is preserving them, not enforcing them, so the server sets FILE_PERSISTENT_ACLS in
+    /// FileFsAttributeInformation if and only if the file system implements this interface and
+    /// <see cref="EnforcesAccessControlLists" /> is <c>true</c>. A file system that only preserves descriptors leaves it
+    /// <c>false</c>: its shares are protected by share-level authorization alone (see docs/security.md), and security
+    /// queries and sets still work.
     /// </para>
     /// <para>
     /// Thread safety: the same rules as <see cref="IOpenCifsFileSystem" />. The server never makes two concurrent calls
@@ -35,6 +39,21 @@ namespace OpenCIFS.Server
     /// </remarks>
     public interface IOpenCifsFileSystemSecurity
     {
+        /// <summary>
+        /// Whether the file system itself enforces the DACLs it stores: it evaluates the stored descriptor against the
+        /// caller and the access asked for, by the access check algorithm of [MS-DTYP] 2.5.3.2, and refuses access the
+        /// DACL does not grant, for example in <see cref="IOpenCifsFileSystem.CreateAsync" />, which receives the caller
+        /// context and the desired access.
+        /// </summary>
+        /// <remarks>
+        /// When <c>true</c>, the server sets FILE_PERSISTENT_ACLS in FileFsAttributeInformation ([MS-FSCC] 2.5.1: "The
+        /// file system preserves and enforces access control lists"). When <c>false</c>, the file system only preserves
+        /// descriptors and the flag is clear. Either way the server answers security queries and sets ([MS-FSA]
+        /// 2.1.5.14, 2.1.5.17) through this interface. The server reads the value on every FileFsAttributeInformation
+        /// query; it must not change while the file system is registered.
+        /// </remarks>
+        bool EnforcesAccessControlLists { get; }
+
         /// <summary>
         /// Return the security descriptor of an open file or directory.
         /// </summary>

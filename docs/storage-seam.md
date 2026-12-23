@@ -70,8 +70,9 @@ failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server
 - **Capabilities** (`OpenCifsFileSystemCapabilities`) are read on every request and must not change while the file
   system is registered: `IsCaseSensitive`, `PreservesCase`, `SupportsUnicodeNames`, `SupportsNamedStreams`,
   `SupportsOpenByFileId`, `SupportsLocking`, `SupportsNotifications`. They drive FileFsAttributeInformation and the
-  server's name comparison. FILE_PERSISTENT_ACLS is not a capability: the server sets it exactly when the file system
-  implements `IOpenCifsFileSystemSecurity` ([MS-FSCC] 2.5.1), so it cannot claim ACLs it does not keep.
+  server's name comparison. FILE_PERSISTENT_ACLS is not a capability: the server sets it if and only if the file
+  system implements `IOpenCifsFileSystemSecurity` and its `EnforcesAccessControlLists` is `true` ([MS-FSCC] 2.5.1),
+  so it cannot claim ACLs it does not keep or does not enforce.
 - **Security descriptors (optional).** A file system that implements `IOpenCifsFileSystemSecurity` has an object
   store that "implements security" ([MS-FSA] 2.1.5.14, 2.1.5.17). It stores one self-relative SECURITY_DESCRIPTOR
   ([MS-DTYP] 2.4.6) per file and returns it whole:
@@ -91,9 +92,14 @@ failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server
   that makes a new file reaches `CreateAsync` as `OpenCifsFileSystemCreateRequest.SecurityDescriptor`, validated; it
   is ignored for a file that exists ([MS-SMB2] 3.3.5.9.2).
 
-  The server does not evaluate DACLs. [MS-FSCC] 2.5.1 defines FILE_PERSISTENT_ACLS as "preserves and enforces ACLs",
-  so a file system that implements the interface either enforces the descriptors itself in `CreateAsync` (which has
-  the caller and the desired access) or serves shares whose access is decided by share-level authorization alone.
+  The server does not evaluate DACLs. [MS-FSCC] 2.5.1 defines FILE_PERSISTENT_ACLS as "The file system preserves and
+  enforces access control lists", and storing descriptors is only preserving them. The interface therefore has a
+  read-only `bool EnforcesAccessControlLists`: `true` only when the file system itself evaluates the stored DACLs
+  against the caller and the desired access ([MS-DTYP] 2.5.3.2), for example in `CreateAsync`, which has both. The
+  server sets FILE_PERSISTENT_ACLS if and only if the interface is implemented and the property is `true`. A file
+  system that only preserves descriptors returns `false`: its shares are protected by share-level authorization
+  alone, the flag is clear, and security queries and sets still work. `OpenCifsServerInMemoryFileSystem` is such a
+  store and always returns `false`.
   ATTRIBUTE_SECURITY_INFORMATION and SCOPE_SECURITY_INFORMATION are accepted and not stored.
 
   Without the interface the store has no security: QUERY_INFO and SET_INFO with SMB2_0_INFO_SECURITY are

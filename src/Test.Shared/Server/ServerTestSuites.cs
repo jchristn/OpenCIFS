@@ -5016,7 +5016,7 @@
                                 FileFsAttributeInformation fileSystemAttributeInformation = FileFsAttributeInformation.ReadFrom(fileSystemAttributeResult.Response.OutputBuffer);
                                 TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.CasePreservedNames) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to preserve filename casing.");
                                 TestAssertions.True((fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.UnicodeOnDisk) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise Unicode support.");
-                                TestAssertions.Equal(ServerTestBackend.Current == ServerTestBackendKind.InMemory, (fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.PersistentAcls) != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION to advertise persistent ACL support exactly when the file system implements IOpenCifsFileSystemSecurity ([MS-FSCC] 2.5.1).");
+                                TestAssertions.Equal(FileSystemAttributesFlags.None, fileSystemAttributeInformation.FileSystemAttributes & FileSystemAttributesFlags.PersistentAcls, "Expected FILE_FS_ATTRIBUTE_INFORMATION not to advertise FILE_PERSISTENT_ACLS: neither the local-disk nor the in-memory file system enforces DACLs ([MS-FSCC] 2.5.1).");
                                 TestAssertions.True(fileSystemAttributeInformation.MaximumComponentNameLength > 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION maximum component lengths to be positive.");
                                 TestAssertions.True(fileSystemAttributeInformation.FileSystemName.Length != 0, "Expected FILE_FS_ATTRIBUTE_INFORMATION filesystem names to be non-empty.");
 

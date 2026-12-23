@@ -24,7 +24,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("SECURITY.SET.INVALID", ComplianceArea.Status, "Security set with a malformed self-relative descriptor: STATUS_INVALID_SECURITY_DESCR", "[MS-FSA] 2.1.5.17, [MS-DTYP] 2.4.6", AllDialects),
                 Entry("FEAT.CREATE.SECD", ComplianceArea.Feature, "SMB2_CREATE_SD_BUFFER", "2.2.13.2.2, 3.3.5.9.2", AllDialects),
                 Entry("SECURITY.CREATE.SECD", ComplianceArea.Feature, "SMB2_CREATE_SD_BUFFER is ignored for an existing file; a malformed one is STATUS_INVALID_SECURITY_DESCR", "3.3.5.9.2, [MS-FSA] 2.1.5.1", AllDialects),
-                Entry("SECURITY.FS.PERSISTENT_ACLS", ComplianceArea.InformationClass, "FILE_PERSISTENT_ACLS if and only if the store implements security", "[MS-FSCC] 2.5.1", AllDialects),
+                Entry("SECURITY.FS.PERSISTENT_ACLS", ComplianceArea.InformationClass, "FILE_PERSISTENT_ACLS if and only if the store implements security and enforces its DACLs", "[MS-FSCC] 2.5.1", AllDialects),
                 Entry("SECURITY.NO_STORE.QUERY", ComplianceArea.Status, "Security query on a store without security: STATUS_INVALID_DEVICE_REQUEST", "[MS-FSA] 2.1.5.14", AllDialects),
                 Entry("SECURITY.NO_STORE.SET", ComplianceArea.Status, "Security set on a store without security: STATUS_INVALID_DEVICE_REQUEST", "[MS-FSA] 2.1.5.17", AllDialects),
                 Entry("SECURITY.NO_STORE.SECD", ComplianceArea.Feature, "SMB2_CREATE_SD_BUFFER on a store without security is ignored", "3.3.5.9.2, note 329", AllDialects),

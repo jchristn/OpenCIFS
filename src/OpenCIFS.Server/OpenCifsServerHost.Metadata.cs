@@ -788,8 +788,10 @@ namespace OpenCIFS.Server
                         attributes |= FileSystemAttributesFlags.UnicodeOnDisk;
                     }
 
-                    // [MS-FSCC] 2.5.1 FILE_PERSISTENT_ACLS: set exactly when the store implements security.
-                    if (fileSystem is IOpenCifsFileSystemSecurity)
+                    // [MS-FSCC] 2.5.1 FILE_PERSISTENT_ACLS: "preserves and enforces access control lists". Set only
+                    // when the store keeps descriptors (IOpenCifsFileSystemSecurity) and itself evaluates their DACLs;
+                    // the server does not, so a store that only preserves descriptors leaves the flag clear.
+                    if (fileSystem is IOpenCifsFileSystemSecurity security && security.EnforcesAccessControlLists)
                     {
                         attributes |= FileSystemAttributesFlags.PersistentAcls;
                     }

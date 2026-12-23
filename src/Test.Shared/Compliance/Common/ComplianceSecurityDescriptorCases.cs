@@ -210,12 +210,18 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ComplianceMessage missing = await tree.CreateAsync("sd-create-bad.txt", token, ComplianceRequests.GenericRead, disposition: ComplianceRequests.DispositionOpen).ConfigureAwait(false);
                         ComplianceAssert.Status(NtStatus.ObjectNameNotFound, missing, "The rejected CREATE made no file");
                     }),
-                ComplianceCase.Create(dialect, "SecurityDescriptor.PersistentAcls", "FileFsAttributeInformation has FILE_PERSISTENT_ACLS if and only if the store implements security ([MS-FSCC] 2.5.1)",
+                ComplianceCase.Create(dialect, "SecurityDescriptor.PersistentAcls", "FileFsAttributeInformation has FILE_PERSISTENT_ACLS if and only if the store implements security and declares that it enforces the DACLs it stores; a store that only preserves descriptors still answers security queries ([MS-FSCC] 2.5.1, [MS-FSA] 2.1.5.14)",
                     ComplianceCase.Ids("SECURITY.FS.PERSISTENT_ACLS"),
                     async token =>
                     {
-                        await using ComplianceTreeContext secure = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
-                        TestAssertions.True((await QueryFileSystemAttributesAsync(secure, token).ConfigureAwait(false) & FilePersistentAcls) != 0, "The in-memory store implements security: FILE_PERSISTENT_ACLS is set.");
+                        await using ComplianceTreeContext preserving = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
+                        TestAssertions.Equal(0U, await QueryFileSystemAttributesAsync(preserving, token).ConfigureAwait(false) & FilePersistentAcls, "The in-memory store preserves descriptors but does not enforce them: FILE_PERSISTENT_ACLS is clear.");
+                        ComplianceCreateResponse open = await preserving.OpenAsync("sd-persistent.txt", token, desiredAccess: ComplianceRequests.GenericRead | ComplianceRequests.ReadControl).ConfigureAwait(false);
+                        byte[] descriptor = await QueryAsync(preserving, open, Owner | Group | Dacl, token).ConfigureAwait(false);
+                        TestAssertions.True(ReadOffset(descriptor, 4) != 0, "A store that only preserves descriptors still answers security queries ([MS-FSA] 2.1.5.14).");
+                        await preserving.CloseAsync(open, token).ConfigureAwait(false);
+                        await using ComplianceTreeContext enforcing = await ComplianceTreeContext.OpenAsync(dialect, token, wrapFileSystem: inner => new ComplianceAclEnforcingFileSystem(inner)).ConfigureAwait(false);
+                        TestAssertions.True((await QueryFileSystemAttributesAsync(enforcing, token).ConfigureAwait(false) & FilePersistentAcls) != 0, "A store that implements security and declares enforcement: FILE_PERSISTENT_ACLS is set.");
                         await using ComplianceTreeContext plain = await ComplianceTreeContext.OpenAsync(dialect, token, wrapFileSystem: inner => new ComplianceFlushCountingFileSystem(inner)).ConfigureAwait(false);
                         TestAssertions.Equal(0U, await QueryFileSystemAttributesAsync(plain, token).ConfigureAwait(false) & FilePersistentAcls, "A store without IOpenCifsFileSystemSecurity does not implement security: FILE_PERSISTENT_ACLS is clear.");
                     }),

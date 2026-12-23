@@ -19,11 +19,13 @@ namespace OpenCIFS.Server
     /// <see cref="OpenCifsFileTimestampUpdates" /> requests exactly. Capacity is bounded by
     /// <see cref="CapacityBytes" />; a write or size change that would exceed it fails with STATUS_DISK_FULL.
     /// Thread safety: safe for concurrent use; every operation runs under one instance-wide lock.
-    /// Security: the instance implements <see cref="IOpenCifsFileSystemSecurity" />, so the share reports
-    /// FILE_PERSISTENT_ACLS and stores a security descriptor for every file and directory. A new file or directory
+    /// Security: the instance implements <see cref="IOpenCifsFileSystemSecurity" /> and stores a security descriptor
+    /// for every file and directory, so security queries and sets work. A new file or directory
     /// gets the client's SMB2_CREATE_SD_BUFFER descriptor, with the owner, group and DACL it leaves out taken from
     /// <see cref="DefaultSecurityDescriptor" />, or that default when the client sent none. Descriptors are stored, not
-    /// enforced: access is decided by the server's share-level authorization.
+    /// enforced: access is decided by the server's share-level authorization, so
+    /// <see cref="EnforcesAccessControlLists" /> is <c>false</c> and the share does not report FILE_PERSISTENT_ACLS
+    /// ([MS-FSCC] 2.5.1).
     /// </remarks>
     public sealed class OpenCifsServerInMemoryFileSystem : IOpenCifsFileSystem, IOpenCifsFileSystemSecurity, IOpenCifsFileSystemServerSideCopy
     {
@@ -129,6 +131,19 @@ namespace OpenCIFS.Server
         /// Maximum total bytes of file data the instance holds.
         /// </summary>
         public long CapacityBytes { get; }
+
+        /// <summary>
+        /// Whether the instance enforces the DACLs it stores. Always <c>false</c>: the instance preserves descriptors but
+        /// never evaluates them ([MS-DTYP] 2.5.3.2), so the server leaves FILE_PERSISTENT_ACLS clear for its shares
+        /// ([MS-FSCC] 2.5.1). Not settable, because a host cannot make the instance enforce them.
+        /// </summary>
+        public bool EnforcesAccessControlLists
+        {
+            get
+            {
+                return false;
+            }
+        }
 
         /// <summary>
         /// Total bytes of file data currently held (allocation sizes, which are at least the file lengths).
