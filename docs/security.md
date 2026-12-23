@@ -1,6 +1,6 @@
 # Path containment and handle isolation
 
-This page covers two guarantees. First, no client request reaches a host path outside a share's root. Second, the identifiers the server hands out (FileIds, TreeIds, SessionIds, durable handles) work only for the session, tree connect and connection that received them. It describes what the server checks, the status a client gets when a check fails, and what the checks do not cover. Resource limits and malformed input are covered in [limits.md](limits.md).
+This page covers three guarantees. First, no client request reaches a host path outside a share's root. Second, the identifiers the server hands out (FileIds, TreeIds, SessionIds, durable handles) work only for the session, tree connect and connection that received them. Third, a session gets only the access its share policy grants: read-only shares, guest and anonymous policy, and the access checks that follow from them ([Share-level authorization](#share-level-authorization)). It describes what the server checks, the status a client gets when a check fails, and what the checks do not cover. Resource limits and malformed input are covered in [limits.md](limits.md).
 
 The suites that check all of this are `Hardening-PathNames`, `Hardening-Symlinks` and `Hardening-HandleIsolation` in `src/Test.Shared/Hardening`:
 
@@ -74,4 +74,63 @@ The server keeps the access each open was granted and checks it on every write p
 
 LOCK has no access check ([MS-FSA] 2.1.5.8), so an open with only FILE_READ_ATTRIBUTES can lock a range. FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA, FSCTL_SET_REPARSE_POINT, FSCTL_DELETE_REPARSE_POINT and FSCTL_SET_OBJECT_ID are not implemented (`STATUS_NOT_SUPPORTED`) and change nothing.
 
-The server has no share-level permissions: no read-only shares and no per-share ACLs. Every authenticated session, guest and anonymous sessions included (when `AllowGuest` or `AllowAnonymous` is on), is granted full access to every disk share (TREE_CONNECT MaximalAccess `0x001F01FF`). A host that needs read-only or per-user shares can refuse requests from `OpenCifsServerRequestCallbacks` (`TreeConnectCallback`, `CreateCallback`), or wrap the share's `IOpenCifsFileSystem` and fail the calls it does not allow.
+Every one of these checks uses Open.GrantedAccess, which a share's access limits (below).
+
+## Share-level authorization
+
+The suites are `Server-ShareAccess` (wire level at every dialect, and OpenCIFS.Client) and `Server-ShareAccess-Docker` (smbclient) in `src/Test.Shared/Server/ShareAccess`:
+
+```
+dotnet Test.Automated/bin/Release/net10.0/Test.Automated.dll --suite Server-ShareAccess,Server-ShareAccess-Docker --no-color
+```
+
+### The authorizer
+
+At TREE_CONNECT to a disk share the server asks an `IOpenCifsShareAuthorizer` whether the session may connect and with which access. The answer becomes TreeConnect.MaximalAccess and the response's `MaximalAccess` field ([MS-SMB2] 3.3.5.7: "the highest access the user ... would have when accessing resources underneath the security descriptor Share.FileSecurity"). A denial fails the TREE_CONNECT with `STATUS_ACCESS_DENIED`.
+
+- The authorizer of a share is the one given to `OpenCifsServerShareBuilder.WithAuthorizer` (or `ReadOnly()`), or to the `OpenCifsServerShare` constructor. A share without one uses `OpenCifsServerOptions.ShareAuthorizer` (`OpenCifsServerBuilder.WithShareAuthorizer`), which defaults to `OpenCifsShareAccessPolicy.Default`.
+- `OpenCifsShareAuthorizationRequest` carries the share name, the session identity (`OpenCifsServerSessionIdentity`: user, domain, guest, anonymous, mechanism), the client end point, the dialect, and whether the TREE_CONNECT was signed or encrypted.
+- `OpenCifsShareAuthorizationResult.Grant(mask)` maps generic rights ([MS-SMB2] 2.2.13.1.1) and keeps only FILE_ALL_ACCESS bits. `ReadWrite` is `0x001F01FF`, `ReadOnly` is `0x001200A9` (FILE_GENERIC_READ and FILE_GENERIC_EXECUTE, the mask a Windows share's Read permission gives), and `Denied` refuses.
+- An authorizer that throws, returns null, or grants nothing denies the TREE_CONNECT. The exception goes to the diagnostic logger, and the connection stays up.
+- The authorizer is asked once per TREE_CONNECT. The answer holds for the life of the tree connect, also when the session reauthenticates, and the next TREE_CONNECT asks again.
+- IPC$ is not a disk share and is not passed to the authorizer. Its tree connects keep `0x001F01FF`, and named pipe endpoints decide for themselves.
+
+### The default policy
+
+| Session | `OpenCifsShareAccessPolicy.Default` |
+| --- | --- |
+| Authenticated user | Read-write (`0x001F01FF`) |
+| Guest (`SMB2_SESSION_FLAG_IS_GUEST`) | Read-only (`0x001200A9`) |
+| Anonymous (`SMB2_SESSION_FLAG_IS_NULL`) | Denied on disk shares |
+
+Guest and anonymous sessions are off unless the host turns on `AllowGuest` or `AllowAnonymous` ([smb311-and-authentication.md](smb311-and-authentication.md)). The default keeps a host that turns them on from also giving unauthenticated clients write access by accident: a guest password is not checked, and `MapUnknownUsersToGuest` turns any misspelt user name into a guest. It follows Windows, where the Everyone group a share usually grants does not include Anonymous Logon, and where guest access to a share is a separate decision. A host that wants guests to write, or anonymous sessions to read, says so with `new OpenCifsShareAccessPolicy(authenticated, guest, anonymous)`. The other built-in policies are `ReadOnly` (everyone read-only, anonymous denied), `DenyGuestAndAnonymous` and `ReadOnlyDenyGuestAndAnonymous`.
+
+### What the server checks
+
+| Request | Check | Status | Source |
+| --- | --- | --- | --- |
+| CREATE | DesiredAccess, with generic rights mapped, must be within MaximalAccess. MAXIMUM_ALLOWED, ACCESS_SYSTEM_SECURITY and SYNCHRONIZE are not checked against it. The check comes before the name is looked up, so a refused open does not reveal whether the name exists. | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.9, 2.2.13.1.1 |
+| CREATE that creates a file, or a directory | FILE_ADD_FILE (`0x2`), or FILE_ADD_SUBDIRECTORY (`0x4`), in MaximalAccess | `STATUS_ACCESS_DENIED` | [MS-FSA] 2.1.5.1.1 |
+| CREATE that overwrites, or supersedes, an existing file | FILE_WRITE_DATA, or DELETE, in MaximalAccess | `STATUS_ACCESS_DENIED` | [MS-FSA] 2.1.5.1.2 |
+| CREATE with FILE_DELETE_ON_CLOSE | DELETE in DesiredAccess (else `STATUS_INVALID_PARAMETER`), and DELETE in MaximalAccess | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.9 (SHOULD, footnote 309) |
+| Open.GrantedAccess | DesiredAccess with generic rights mapped. MAXIMUM_ALLOWED adds every right of MaximalAccess, less FILE_WRITE_DATA, FILE_APPEND_DATA and FILE_DELETE_CHILD on a read-only file. ACCESS_SYSTEM_SECURITY is kept. FILE_EXECUTE adds FILE_READ_DATA. FileAccessInformation returns it. | | [MS-SMB2] 3.3.5.9 "Successful Open Initialization", [MS-FSA] 2.1.5.1.2.1, [MS-FSCC] 2.4.1 |
+| MxAc create context | MaximalAccess, less the read-only file rights above | | [MS-SMB2] 3.3.5.9.5 |
+| READ, WRITE, FLUSH, SET_INFO, QUERY_DIRECTORY | The rights of [Access checks on write paths](#access-checks-on-write-paths), against Open.GrantedAccess. FLUSH needs FILE_WRITE_DATA or FILE_APPEND_DATA. | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.11 to 3.3.5.21 |
+| SET_INFO FileRenameInformation | DELETE on the open, and FILE_ADD_FILE (FILE_ADD_SUBDIRECTORY for a directory) in MaximalAccess for the new name | `STATUS_ACCESS_DENIED` | [MS-FSA] 2.1.5.15.12 |
+| SET_INFO FileLinkInformation | FILE_ADD_FILE in MaximalAccess; then `STATUS_NOT_SUPPORTED` (no hard links) | `STATUS_ACCESS_DENIED` | [MS-FSA] 2.1.5.15.6 |
+| SET_INFO FileFullEaInformation, FileShortNameInformation | FILE_WRITE_EA, DELETE; then `STATUS_NOT_SUPPORTED` | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.21.1 |
+| QUERY_INFO FileFullEaInformation | FILE_READ_EA | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.20.1 |
+| QUERY_INFO security | READ_CONTROL for the owner, group, DACL and label; ACCESS_SYSTEM_SECURITY for the SACL; then `STATUS_NOT_SUPPORTED` (no security descriptors) | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.20.3, [MS-FSA] 2.1.5.14 |
+| SET_INFO security | ACCESS_SYSTEM_SECURITY for the SACL, WRITE_DAC for the DACL, WRITE_OWNER for the owner, group and label; then `STATUS_NOT_SUPPORTED` | `STATUS_ACCESS_DENIED` | [MS-SMB2] 3.3.5.21.3 |
+| QUERY_INFO FileFsAttributeInformation | A tree connect with no write right reports FILE_READ_ONLY_VOLUME (`0x00080000`) | | [MS-FSCC] 2.5.1 |
+| Durable reconnect | The reconnected open's GrantedAccess is limited to the new tree connect's MaximalAccess, so reconnecting through a read-only tree connect does not bring write access back | | Implementation choice; [MS-SMB2] 3.3.5.9.7 restores Open.GrantedAccess as it was |
+
+### Per-file access in the file system
+
+The server keeps no security descriptors, so MaximalAccess applies to every object of the share. A file system that keeps per-file permissions applies them itself:
+
+- `OpenCifsServerCallerContext` carries the session identity (`Identity`, `UserName`, `UserDomain`, `IsGuest`, `IsAnonymous`), the share name, the dialect, whether the request was signed or encrypted, and `ShareMaximalAccess`, the tree connect's MaximalAccess.
+- `OpenCifsFileSystemCreateRequest.GrantedAccess` is Open.GrantedAccess, after the share check and the MAXIMUM_ALLOWED and generic mapping. `DesiredAccess` is the request's field as sent.
+- A file system refuses an open, or any later call, by throwing `OpenCifsFileSystemException` with `STATUS_ACCESS_DENIED` (or `UnauthorizedAccessException`, which the server maps to it). It can only take access away: the server has already refused what the share does not allow.
+
+The limits of these checks are in [limits.md](limits.md#share-access).

@@ -193,6 +193,22 @@ OpenCifsServer server = new OpenCifsServerBuilder()
     .Build();
 ```
 
+A session that is let in is not yet let into a share. Under the default share policy (`OpenCifsShareAccessPolicy.Default`) a guest connects to disk shares read-only (MaximalAccess `0x001200A9`) and an anonymous session is refused with `STATUS_ACCESS_DENIED` at TREE_CONNECT. IPC$ is open to both. To let guests write, or anonymous sessions read, give the server or the share a policy that says so; see [security.md](security.md#share-level-authorization):
+
+```csharp
+OpenCifsServer server = new OpenCifsServerBuilder()
+    .WithSigningRequired(false)
+    .WithSmb3EncryptionRequired(false)
+    .WithGuestAccess(allowGuest: true, allowAnonymous: true)
+    .WithShareAuthorizer(new OpenCifsShareAccessPolicy(
+        OpenCifsShareAccessLevel.ReadWrite,
+        OpenCifsShareAccessLevel.ReadWrite,
+        OpenCifsShareAccessLevel.ReadOnly))
+    .AddShare("public", share => share.UseLocalFileSystem("/srv/public"))
+    .AddShare("archive", share => share.UseLocalFileSystem("/srv/archive").ReadOnly())
+    .Build();
+```
+
 ## Windows client settings for guest access
 
 These settings were checked on 2026-12-21 against Microsoft Learn: "Enable insecure guest logons in SMB2 and SMB3 for
