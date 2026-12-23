@@ -7,6 +7,28 @@
 - **Server: SMB 3 directory leases.** The server advertises `SMB2_GLOBAL_CAP_DIRECTORY_LEASING` on SMB 3.0, 3.0.2 and 3.1.1 when the client sets it ([MS-SMB2] 3.3.5.4) and grants READ_CACHING and READ_CACHING|HANDLE_CACHING leases on directory opens, V1 or V2, never write caching ([MS-SMB2] 3.3.5.9.8, 3.3.5.9.11; [MS-FSA] 2.1.5.17). The leases break to none for every change to the directory's entries ([MS-FSA] 2.1.4.12 with PARENT_OBJECT): create, overwrite and supersede, the close that deletes an entry, the close of an open that wrote data, end-of-file and allocation changes, attribute changes and explicit times (2.1.5.15.2), and a rename out of or into the directory (source first, then destination). A change made through an open whose V2 lease carries the directory's lease key as ParentLeaseKey does not break it ([MS-FSA] 2.1.4.12.2). Breaks do not make the operation wait, are sent after the response of the request that caused them, and go through the shared-state store, so a change made through one instance breaks a lease granted by another. A durable handle request with a directory lease is ignored ([MS-SMB2] 3.3.5.9.6, 3.3.5.9.10). See `docs/clustering.md`.
 - **Server API.** `OpenCifsServerOptions.EnableDirectoryLeasing` (default `true`; every instance sharing a store must use the same value), `OpenCifsServerSharedState.BreakDirectoryCachingAsync(OpenCifsSharedFileKey, CancellationToken)` and `OpenCifsDirectTcpServer.BreakDirectoryCachingAsync(IOpenCifsFileSystem, ulong, CancellationToken)` for a host that changes a directory outside SMB, and `OpenCifsCachingBreakReason.DirectoryChange`.
 - **Tests.** Directory lease compliance cases at every dialect (`FEAT.DIRLEASE.*` in `docs/compliance-matrix.md`), a `Server-DirectoryLeaseCluster` suite for breaks across instances and the external entry point, and `eng/run-smbtorture.ps1 -SambaRelease trixie`, which runs smbtorture from Samba 4.22 (the first with `smb2.dirlease`). The per-dialect expected-failures files list the `smb2.dirlease` and newer `smb2.lease` subtests that fail, each with its reason.
+- **Kerberos session setup on the server** ([MS-SMB2] 3.3.5.5, 3.3.5.5.3, [MS-KILE], [MS-SPNG], RFC 4120, RFC 4121). SPNEGO offers Kerberos beside NTLMv2, and a bare Kerberos token is accepted as well. To enable it, set `OpenCifsServerOptions.KerberosAcceptor` (or call `OpenCifsServerBuilder.WithKerberos`) to an `IOpenCifsKerberosAcceptor`. The acceptor supplies service keys per realm, service name, encryption type and kvno (`GetServiceKeysAsync`), and maps the client principal to the session identity (`MapPrincipalAsync`). `OpenCifsKerberosKeytabAcceptor` serves keys from an MIT keytab.
+  - The server checks the ticket and authenticator: encryption type, key, decryption, client name match, ticket flags and times, clock skew, replay, and the GSS checksum.
+  - It accepts aes256-cts-hmac-sha1-96, aes128-cts-hmac-sha1-96, aes256-cts-hmac-sha384-192 and aes128-cts-hmac-sha256-128.
+  - It answers with an AP-REP when mutual authentication is requested.
+  - Session.SessionKey is the GSS key: the authenticator subkey, truncated to 16 bytes.
+  - Failures return `SEC_E_INVALID_TOKEN`, `SEC_E_NO_CREDENTIALS` or `STATUS_LOGON_FAILURE`, as tabled in docs/smb311-and-authentication.md.
+  - With Kerberos enabled, the NEGOTIATE response carries a NegTokenInit2 that lists MS-KRB5, KRB5 and NTLM ([MS-SPNG] 3.2.5.2).
+  - New options: `KerberosEncryptionTypes`, `KerberosMaximumClockSkew` (default 5 minutes) and `KerberosReplayCache`. New values `OpenCifsServerAuthenticationMechanism.SpnegoKerberos` and `RawKerberos`. `OpenCifsAuthenticationMechanism.Kerberos` makes the server Kerberos only.
+- **Kerberos on the client.** Set `OpenCifsClientCredential.KerberosCredential` to a service ticket the caller holds, for example one read with `KerberosCredentialCache.ReadFile` from an MIT credential cache. The client then sends the AP-REQ in SPNEGO, requires and verifies the AP-REP, and derives the session keys from the GSS key. It completes in one leg, or in two when the server selects Kerberos without taking the optimistic token. Reauthentication also works with Kerberos. The client does not contact a KDC.
+- **OpenCIFS.Security Kerberos primitives**, managed and with no new dependency:
+  - `KerberosCryptography`: RFC 3961 n-fold and key derivation, and RFC 3962 and RFC 8009 encryption, checksums and string-to-key.
+  - `KerberosMessageCodec`: Ticket, EncTicketPart, Authenticator, AP-REQ, AP-REP and EncAPRepPart.
+  - `KerberosGssToken` and `KerberosGssChecksum`: GSS-API framing and the 0x8003 checksum.
+  - `KerberosKeytab`: reads and writes MIT keytabs.
+  - `KerberosCredentialCache`: reads MIT ccache v3 and v4.
+  - `KerberosInitiatorContext`.
+  - `SpnegoTokenCodec.EncodeNegTokenInit2`.
+  - `NtStatus.SecInvalidToken` (0x80090308) and `NtStatus.SecNoCredentials` (0x8009030E).
+- **Tests.**
+  - `Security-KerberosCryptography`: RFC vectors and codecs.
+  - `Compliance-Kerberos`: 27 cases, in the compliance catalog and matrix.
+  - `Security-KerberosDockerInterop`: an MIT KDC in Docker (eng/docker/kerberos-interop), `smbclient --use-kerberos=required` with each AES type, a wrong service key, OpenCIFS.Client with a ticket from an MIT credential cache, and `mount.cifs sec=krb5`. The mount case skips on kernels without CONFIG_CIFS_UPCALL, such as Docker Desktop's.
 
 ### Changed
 
@@ -16,6 +38,10 @@
 
 - **Server: rename onto a file with open handles.** A rename with ReplaceIfExists onto a file that other opens hold failed at once with `STATUS_ACCESS_DENIED`. [MS-FSA] 2.1.5.15.12 first breaks the target's oplocks and leases as for SET_INFORMATION with FileEndOfFileInformation (BreakToNone, 2.1.4.12) and fails only when there was nothing to break; the server now breaks them, waits, and replaces the target when its opens were closed in answer to the break.
 - **Server: sharing conflict on a rename destination directory.** When the destination directory of a rename is open without the sharing the rename needs ([MS-FSA] 2.1.5.15.12 <185>), the server now breaks handle caching on the directory's opens (OPEN_BREAK_H, 2.1.5.1.2) and checks again before failing with `STATUS_SHARING_VIOLATION`, so a directory lease holder that closes its handle on the break lets the rename succeed.
+- **SPNEGO: an optimistic token for a mechanism the server did not select is ignored** ([RFC4178] 3.2). A NegTokenInit that listed Kerberos first with a Kerberos mechToken, followed by NTLM, sent the server down the legacy OpenCIFS NTLM parse of the Kerberos token. The server now selects NTLM and asks for the NTLM NEGOTIATE in the next leg.
+- **SPNEGO: NegTokenInit2 decodes** ([MS-SPNG] 2.2.1). `SpnegoTokenCodec.DecodeNegTokenInit` read field [3] as mechListMIC and failed on the negHints sequence that Windows and Samba send in NEGOTIATE responses. It now skips negHints and reads mechListMIC from [4].
+- **Session keys longer than 16 bytes below SMB 3.0** ([MS-SMB2] 3.3.5.5.3, 3.2.5.3.1). Server and client used the whole GSS key as Session.SessionKey for SMB 2.0.2 and 2.1 signing. With a 32-byte Kerberos key, this disagreed with Windows and Samba. Both now use the first 16 bytes. NTLM keys are 16 bytes, so NTLM sessions are unchanged.
+
 
 ## [0.3.1] - 2026-12-23
 

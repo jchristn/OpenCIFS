@@ -1804,7 +1804,7 @@ namespace OpenCIFS.Server
                 SystemTime = ToFileTimeUtc(DateTimeOffset.UtcNow),
                 // [MS-SMB2] 3.3.5.4: ServerStartTime SHOULD be set to zero.
                 ServerStartTime = 0,
-                SecurityBuffer = Array.Empty<byte>()
+                SecurityBuffer = CreateNegotiateSecurityBuffer()
             };
 
             _NegotiatedClientGuid = request.ClientGuid;
@@ -1987,12 +1987,13 @@ namespace OpenCIFS.Server
 
             if (sessionId == 0)
             {
+                CurrentRequest.BeginMechanismName = null;
                 OpenCifsServerSessionSetupResult beginResult = BeginSessionSetup(request);
 
                 if (beginResult.Status != NtStatus.MoreProcessingRequired)
                 {
                     // The handshake ended on its first leg (unsupported mechanism or malformed token).
-                    string mechanism = beginResult.Status == NtStatus.NotSupported ? "kerberos" : OpenCifsTelemetryFormat.Unknown;
+                    string mechanism = CurrentRequest.BeginMechanismName ?? OpenCifsTelemetryFormat.Unknown;
                     OpenCifsServerTelemetry.RecordAuthAttempt(mechanism, beginResult.Status, beginResult.Response.SessionFlags);
                 }
 
@@ -2040,6 +2041,8 @@ namespace OpenCIFS.Server
                     return "spnego_ntlm";
                 case SessionSetupFlavor.SpnegoKerberos:
                     return "kerberos";
+                case SessionSetupFlavor.RawKerberos:
+                    return "raw_kerberos";
                 default:
                     return OpenCifsTelemetryFormat.Unknown;
             }
@@ -2349,10 +2352,9 @@ namespace OpenCIFS.Server
                 return BeginLegacySessionSetup(initialToken, reauthenticationTarget);
             }
 
-            if (initialToken.Flavor == SessionSetupFlavor.SpnegoKerberos)
+            if (initialToken.Flavor == SessionSetupFlavor.SpnegoKerberos || initialToken.Flavor == SessionSetupFlavor.RawKerberos)
             {
-                WriteDiagnostic("Kerberos session setup was requested, but the Kerberos server path has not been implemented yet.");
-                return CreateSessionSetupResult(NtStatus.NotSupported, 0, new Smb2SessionSetupResponse());
+                return BeginKerberosSessionSetup(request, initialToken, reauthenticationTarget);
             }
 
             if (initialToken.StandardNegotiateMessage == null)
@@ -2468,6 +2470,11 @@ namespace OpenCIFS.Server
             if (sessionRecord.AwaitingNtlmNegotiate)
             {
                 return ContinueSpnegoNtlmNegotiate(sessionId, request, sessionRecord);
+            }
+
+            if (sessionRecord.AwaitingKerberosApRequest)
+            {
+                return ContinueKerberosSessionSetup(sessionId, request, sessionRecord);
             }
 
             if (sessionRecord.SessionSetupFlavor != SessionSetupFlavor.LegacyOpenCifs)
@@ -2784,7 +2791,7 @@ namespace OpenCIFS.Server
                 authenticateToken.UserName,
                 authenticateToken.UserDomain,
                 string.Empty,
-                verifiedResponseSet,
+                verifiedResponseSet?.SessionBaseKey,
                 verifiedResponseSet?.SessionBaseKey,
                 mechanismListMic: null,
                 encodeSpnegoResponse: true);
@@ -2920,7 +2927,7 @@ namespace OpenCIFS.Server
                 userName,
                 userDomain,
                 workstation,
-                verifiedResponseSet,
+                verifiedResponseSet?.SessionBaseKey,
                 exportedSessionKey,
                 mechanismListMic,
                 encodeSpnegoResponse: sessionRecord.SessionSetupFlavor == SessionSetupFlavor.SpnegoNtlm);
@@ -3007,14 +3014,16 @@ namespace OpenCIFS.Server
             string userName,
             string userDomain,
             string workstation,
-            NtlmV2ChallengeResponseSet? verifiedResponseSet,
+            byte[]? sessionBaseKey,
             byte[]? exportedSessionKey,
             byte[]? mechanismListMic,
-            bool encodeSpnegoResponse)
+            bool encodeSpnegoResponse,
+            string spnegoMechanismOid = SpnegoMechanismOid.Ntlm,
+            byte[]? finalResponseToken = null)
         {
             if (sessionRecord.ReauthenticationTarget != null)
             {
-                return FinishReauthentication(sessionId, sessionRecord.ReauthenticationTarget, userName, userDomain, mechanismListMic, encodeSpnegoResponse);
+                return FinishReauthentication(sessionId, sessionRecord.ReauthenticationTarget, userName, userDomain, mechanismListMic, encodeSpnegoResponse, spnegoMechanismOid, finalResponseToken);
             }
 
             bool isGuestOrAnonymous = sessionRecord.IsGuest || sessionRecord.IsAnonymous;
@@ -3038,7 +3047,7 @@ namespace OpenCIFS.Server
                         " and the session has no session key.");
                 }
             }
-            else if (verifiedResponseSet == null || exportedSessionKey == null)
+            else if (sessionBaseKey == null || exportedSessionKey == null)
             {
                 return FailSessionSetup(sessionId, sessionRecord, NtStatus.LogonFailure, "Session setup failed because no session key was established.");
             }
@@ -3077,7 +3086,7 @@ namespace OpenCIFS.Server
             }
             else
             {
-                sessionRecord.SessionBaseKey = verifiedResponseSet!.SessionBaseKey;
+                sessionRecord.SessionBaseKey = sessionBaseKey;
                 ApplyAuthenticatedSessionKeys(sessionRecord, exportedSessionKey!);
                 sessionFlags = sessionRecord.EncryptData ? Smb2SessionFlags.EncryptData : Smb2SessionFlags.None;
             }
@@ -3090,10 +3099,11 @@ namespace OpenCIFS.Server
                 ? SpnegoTokenCodec.EncodeNegTokenResp(new SpnegoNegTokenResp
                 {
                     NegotiationState = SpnegoNegState.AcceptCompleted,
-                    SupportedMechanism = SpnegoMechanismOid.Ntlm,
+                    SupportedMechanism = spnegoMechanismOid,
+                    ResponseToken = finalResponseToken,
                     MechanismListMic = mechanismListMic
                 })
-                : Array.Empty<byte>();
+                : finalResponseToken ?? Array.Empty<byte>();
 
             Smb2SessionSetupResponse response = new Smb2SessionSetupResponse
             {
@@ -3102,7 +3112,7 @@ namespace OpenCIFS.Server
             };
             Smb2SessionSetupResponseValidator.Validate(response);
             WriteDiagnostic(
-                "NTLM session setup authenticated session " + sessionId + " for '" + userDomain + "\\" + identity.UserName + "'" +
+                GetAuthMechanismName(sessionRecord.SessionSetupFlavor) + " session setup authenticated session " + sessionId + " for '" + userDomain + "\\" + identity.UserName + "'" +
                 (identity.IsGuest ? " as guest" : identity.IsAnonymous ? " as anonymous" : string.Empty) + ".");
             return CreateSessionSetupResult(NtStatus.Success, sessionId, response);
         }
@@ -3122,7 +3132,9 @@ namespace OpenCIFS.Server
             string userName,
             string userDomain,
             byte[]? mechanismListMic,
-            bool encodeSpnegoResponse)
+            bool encodeSpnegoResponse,
+            string spnegoMechanismOid,
+            byte[]? finalResponseToken)
         {
             sessionRecord.PendingReauthentication = null;
             Smb2SessionFlags sessionFlags;
@@ -3144,10 +3156,11 @@ namespace OpenCIFS.Server
                 ? SpnegoTokenCodec.EncodeNegTokenResp(new SpnegoNegTokenResp
                 {
                     NegotiationState = SpnegoNegState.AcceptCompleted,
-                    SupportedMechanism = SpnegoMechanismOid.Ntlm,
+                    SupportedMechanism = spnegoMechanismOid,
+                    ResponseToken = finalResponseToken,
                     MechanismListMic = mechanismListMic
                 })
-                : Array.Empty<byte>();
+                : finalResponseToken ?? Array.Empty<byte>();
 
             Smb2SessionSetupResponse response = new Smb2SessionSetupResponse
             {
@@ -3156,7 +3169,7 @@ namespace OpenCIFS.Server
             };
             Smb2SessionSetupResponseValidator.Validate(response);
             WriteDiagnostic(
-                "NTLM session setup reauthenticated session " + sessionId + " with credentials of '" + userDomain + "\\" + userName +
+                "Session setup reauthenticated session " + sessionId + " with credentials of '" + userDomain + "\\" + userName +
                 "'; the session keeps the identity '" + sessionRecord.UserDomain + "\\" + sessionRecord.UserName + "' and its keys.");
             return CreateSessionSetupResult(NtStatus.Success, sessionId, response);
         }
@@ -3169,6 +3182,10 @@ namespace OpenCIFS.Server
                     return OpenCifsServerAuthenticationMechanism.RawNtlm;
                 case SessionSetupFlavor.LegacyOpenCifs:
                     return OpenCifsServerAuthenticationMechanism.LegacyOpenCifsNtlm;
+                case SessionSetupFlavor.SpnegoKerberos:
+                    return OpenCifsServerAuthenticationMechanism.SpnegoKerberos;
+                case SessionSetupFlavor.RawKerberos:
+                    return OpenCifsServerAuthenticationMechanism.RawKerberos;
                 default:
                     return OpenCifsServerAuthenticationMechanism.SpnegoNtlm;
             }
@@ -3553,7 +3570,10 @@ namespace OpenCIFS.Server
 
             if (_NegotiatedDialect == null || _NegotiatedDialect.Value < SmbDialect.Smb30)
             {
-                sessionRecord.SessionKey = (byte[])sessionKey.Clone();
+                // [MS-SMB2] 3.3.5.5.3 step 6, 3.3.1.8: Session.SessionKey is the first 16 bytes of the GSS key, right-
+                // padded with zeros (a Kerberos AES-256 key is 32 bytes; an NTLM key is 16).
+                sessionRecord.SessionKey = new byte[16];
+                Buffer.BlockCopy(sessionKey, 0, sessionRecord.SessionKey, 0, Math.Min(16, sessionKey.Length));
                 sessionRecord.EncryptionKey = null;
                 sessionRecord.DecryptionKey = null;
                 sessionRecord.EncryptData = false;
@@ -3954,6 +3974,9 @@ namespace OpenCIFS.Server
 
                     try
                     {
+                        // Host key lookups and principal mapping (IOpenCifsKerberosAcceptor) may be slow or remote; they
+                        // run here, asynchronously, and the session setup uses their results.
+                        await PrepareKerberosSessionSetupAsync(sessionSetupRequest.SecurityBuffer, cancellationToken).ConfigureAwait(false);
                         sessionSetupResult = HandleSessionSetup(requestHeader.SessionId, sessionSetupRequest);
                     }
                     finally
@@ -6113,6 +6136,32 @@ namespace OpenCIFS.Server
                 }
             }
 
+            // RFC 4121 section 4.1: a Kerberos V5 initial context token without a SPNEGO wrapper.
+            if (TryUnwrapKerberosToken(securityBuffer, out string? rawMechanismOid, out ushort rawTokenId, out ReadOnlyMemory<byte> rawMessage) &&
+                KerberosGssToken.IsKerberosOid(rawMechanismOid))
+            {
+                if (Options.KerberosAcceptor == null)
+                {
+                    status = NtStatus.NotSupported;
+                    return false;
+                }
+
+                if (rawTokenId != KerberosGssToken.TokenIdApRequest)
+                {
+                    status = NtStatus.SecInvalidToken;
+                    return false;
+                }
+
+                token = new InitialSessionSetupToken
+                {
+                    Flavor = SessionSetupFlavor.RawKerberos,
+                    SelectedMechanismOid = rawMechanismOid,
+                    KerberosApRequest = rawMessage.ToArray()
+                };
+                status = NtStatus.Success;
+                return true;
+            }
+
             SpnegoNegTokenInit initToken;
 
             try
@@ -6126,7 +6175,7 @@ namespace OpenCIFS.Server
 
             bool selected = SpnegoMechanismNegotiator.TrySelectMechanism(
                 request: initToken,
-                supportedMechanisms: OpenCifsAuthenticationMechanismCatalog.GetSpnegoMechanismOids(Options.AuthenticationMechanism),
+                supportedMechanisms: GetSupportedSpnegoMechanisms(),
                 selectedMechanism: out string? selectedMechanism);
 
             if (!selected || string.IsNullOrWhiteSpace(selectedMechanism))
@@ -6135,13 +6184,34 @@ namespace OpenCIFS.Server
                 return false;
             }
 
+            // [RFC4178] 3.2: the optimistic mechToken belongs to the initiator's first mechanism; when the acceptor selects
+            // another one it is ignored and the selected mechanism starts in the next leg.
+            bool optimisticTokenApplies = initToken.MechanismToken != null &&
+                string.Equals(initToken.MechanismTypes[0], selectedMechanism, StringComparison.Ordinal);
+
             if (OpenCifsAuthenticationMechanismCatalog.IsKerberosMechanismOid(selectedMechanism))
             {
+                byte[]? apRequest = null;
+
+                if (optimisticTokenApplies)
+                {
+                    if (!TryUnwrapKerberosToken(initToken.MechanismToken!, out string? _, out ushort tokenId, out ReadOnlyMemory<byte> message) ||
+                        tokenId != KerberosGssToken.TokenIdApRequest)
+                    {
+                        WriteDiagnostic("Kerberos session setup refused with SEC_E_INVALID_TOKEN: the optimistic mechToken is not a Kerberos AP-REQ (RFC 4121 section 4.1).");
+                        status = NtStatus.SecInvalidToken;
+                        return false;
+                    }
+
+                    apRequest = message.ToArray();
+                }
+
                 token = new InitialSessionSetupToken
                 {
                     Flavor = SessionSetupFlavor.SpnegoKerberos,
                     SpnegoInitToken = initToken,
-                    SelectedMechanismOid = selectedMechanism
+                    SelectedMechanismOid = selectedMechanism,
+                    KerberosApRequest = apRequest
                 };
                 status = NtStatus.Success;
                 return true;
@@ -6153,7 +6223,7 @@ namespace OpenCIFS.Server
                 return false;
             }
 
-            if (initToken.MechanismToken == null)
+            if (!optimisticTokenApplies)
             {
                 // [RFC4178] 3.2, 4.2.2: without an optimistic token (NTLM is not the initiator's first choice, or the
                 // initiator sent none) the acceptor selects NTLM in a negTokenResp and the NTLM NEGOTIATE_MESSAGE
@@ -6168,7 +6238,9 @@ namespace OpenCIFS.Server
                 return true;
             }
 
-            if (StartsWithNtlmSignature(initToken.MechanismToken))
+            byte[] optimisticToken = initToken.MechanismToken!;
+
+            if (StartsWithNtlmSignature(optimisticToken))
             {
                 try
                 {
@@ -6177,8 +6249,8 @@ namespace OpenCIFS.Server
                         Flavor = SessionSetupFlavor.SpnegoNtlm,
                         SpnegoInitToken = initToken,
                         SelectedMechanismOid = selectedMechanism,
-                        StandardNegotiateMessageBytes = (byte[])initToken.MechanismToken.Clone(),
-                        StandardNegotiateMessage = NtlmNegotiateMessage.ReadFrom(initToken.MechanismToken)
+                        StandardNegotiateMessageBytes = (byte[])optimisticToken.Clone(),
+                        StandardNegotiateMessage = NtlmNegotiateMessage.ReadFrom(optimisticToken)
                     };
                     status = NtStatus.Success;
                     return true;
@@ -6196,7 +6268,7 @@ namespace OpenCIFS.Server
                     Flavor = SessionSetupFlavor.LegacyOpenCifs,
                     SpnegoInitToken = initToken,
                     SelectedMechanismOid = selectedMechanism,
-                    LegacyNegotiateToken = OpenCifsNtlmNegotiateToken.ReadFrom(initToken.MechanismToken)
+                    LegacyNegotiateToken = OpenCifsNtlmNegotiateToken.ReadFrom(optimisticToken)
                 };
                 status = NtStatus.Success;
                 return true;
@@ -6466,6 +6538,8 @@ namespace OpenCIFS.Server
             public byte[]? StandardNegotiateMessageBytes { get; set; }
 
             public string? SelectedMechanismOid { get; set; }
+
+            public byte[]? KerberosApRequest { get; set; }
         }
 
         private enum SessionSetupFlavor
@@ -6473,7 +6547,8 @@ namespace OpenCIFS.Server
             LegacyOpenCifs,
             RawNtlm,
             SpnegoNtlm,
-            SpnegoKerberos
+            SpnegoKerberos,
+            RawKerberos
         }
 
         /// <summary>
@@ -6507,6 +6582,17 @@ namespace OpenCIFS.Server
             public byte[]? SessionSetupRequestMessage { get; set; }
 
             public Dictionary<string, OpenCifsServerCredentialLookup> PrefetchedCredentials { get; } = new Dictionary<string, OpenCifsServerCredentialLookup>(StringComparer.Ordinal);
+
+            /// <summary>
+            /// Kerberos AP-REQ validations run before dispatch (<see cref="PrepareKerberosSessionSetupAsync" />), keyed by
+            /// the hash of the AP-REQ.
+            /// </summary>
+            public Dictionary<string, OpenCifsServerKerberosResult> PrefetchedKerberos { get; } = new Dictionary<string, OpenCifsServerKerberosResult>(StringComparer.Ordinal);
+
+            /// <summary>
+            /// Telemetry mechanism name of a SESSION_SETUP that ended on its first leg.
+            /// </summary>
+            public string? BeginMechanismName { get; set; }
 
             /// <summary>
             /// Header of the single request of the packet, when the packet can go asynchronous ([MS-SMB2] 3.3.4.2).
@@ -6561,6 +6647,10 @@ namespace OpenCIFS.Server
             public byte[]? ChallengeMessage { get; set; }
 
             public bool AwaitingNtlmNegotiate { get; set; }
+
+            public bool AwaitingKerberosApRequest { get; set; }
+
+            public string? SelectedMechanismOid { get; set; }
 
             public byte[]? SessionBaseKey { get; set; }
 

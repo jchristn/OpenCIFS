@@ -23,7 +23,6 @@ namespace OpenCIFS.Build
 
         private static readonly string[] _CommonUnsupportedTopics =
         {
-            "Kerberos",
             "multichannel",
             "persistent handles",
             "compression",
@@ -53,7 +52,7 @@ namespace OpenCIFS.Build
                 requiredReadmePhrases: new[]
                 {
                     "`OpenCIFS.Security` is an advanced dependency package.",
-                    "Kerberos is not supported",
+                    "DES, triple DES and RC4-HMAC are not implemented",
                     "is alpha software",
                 },
                 unsupportedReadmeTopics: _CommonUnsupportedTopics),
@@ -78,7 +77,7 @@ namespace OpenCIFS.Build
                 {
                     "Pure .NET SMB2 and SMB3 client library for OpenCIFS",
                     "SMB 2.0.2 through SMB 3.1.1",
-                    "Kerberos, multichannel, persistent handles, directory leases, and compression are not supported.",
+                    "Multichannel, persistent handles, directory leases, and compression are not supported.",
                     "is alpha software",
                 },
                 unsupportedReadmeTopics: _CommonUnsupportedTopics),
@@ -92,7 +91,7 @@ namespace OpenCIFS.Build
                     "Pure .NET embeddable SMB2 and SMB3 server library for OpenCIFS",
                     "SMB 2.0.2 through SMB 3.1.1",
                     "`IOpenCifsFileSystem`",
-                    "Kerberos, multichannel, persistent handles, directory leases, compression, and RDMA are not supported",
+                    "Multichannel, persistent handles, directory leases, compression, and RDMA are not supported",
                     "is alpha software",
                 },
                 unsupportedReadmeTopics: _CommonUnsupportedTopics),

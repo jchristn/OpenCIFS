@@ -1800,22 +1800,28 @@
                         }),
                     new TestCaseDescriptor(
                         suiteId: "Server-SessionTree",
-                        caseId: "ServerReturnsNotSupportedForKerberosUntilImplemented",
-                        displayName: "Server returns STATUS_NOT_SUPPORTED for Kerberos session setup until the Kerberos path is implemented",
+                        caseId: "ServerRequiresAcceptorForKerberosAndSelectsKerberosWithOne",
+                        displayName: "A Kerberos-only server needs a Kerberos acceptor, and with one it selects Kerberos for a NegTokenInit without an optimistic token ([RFC4178] 3.2)",
                         executeAsync: token =>
                         {
                             token.ThrowIfCancellationRequested();
 
+                            TestAssertions.Throws<ArgumentException>(
+                                () => new OpenCifsServerHost(new OpenCifsServerOptions
+                                {
+                                    ServerName = "LAB-SERVER",
+                                    AuthenticationMechanism = OpenCifsAuthenticationMechanism.Kerberos
+                                }),
+                                "A Kerberos-only server without a KerberosAcceptor must not start.");
+
                             OpenCifsServerHost host = new OpenCifsServerHost(new OpenCifsServerOptions
                             {
                                 ServerName = "LAB-SERVER",
-                                AuthenticationMechanism = OpenCifsAuthenticationMechanism.Kerberos
-                            });
-                            host.RegisterAccount(new OpenCifsServerAccount
-                            {
-                                UserName = "alice",
-                                UserDomain = "WORKGROUP",
-                                Password = "Password123!"
+                                AuthenticationMechanism = OpenCifsAuthenticationMechanism.Kerberos,
+                                KerberosAcceptor = new OpenCifsKerberosKeytabAcceptor(OpenCIFS.Security.Tests.Shared.KerberosTestTickets.CreateKeytab(new KerberosKey[]
+                                {
+                                    OpenCIFS.Security.Tests.Shared.KerberosTestTickets.CreateServiceKey(KerberosEncryptionType.Aes256CtsHmacSha196)
+                                }))
                             });
 
                             Smb2SessionSetupRequest request = new Smb2SessionSetupRequest
@@ -1832,9 +1838,11 @@
                             };
 
                             OpenCifsServerSessionSetupResult result = host.HandleSessionSetup(0, request);
-                            TestAssertions.Equal(NtStatus.NotSupported, result.Status, "Expected the bounded Kerberos groundwork path to return STATUS_NOT_SUPPORTED until Kerberos token handling is implemented.");
-                            TestAssertions.Equal(0uL, result.SessionId, "Expected the bounded Kerberos groundwork path to avoid allocating a session.");
-                            TestAssertions.Equal(0, result.Response.SecurityBuffer.Length, "Expected the bounded Kerberos groundwork path to return an empty security buffer.");
+                            TestAssertions.Equal(NtStatus.MoreProcessingRequired, result.Status, "Without an optimistic AP-REQ the server must ask for it in the next leg.");
+                            TestAssertions.True(result.SessionId != 0, "The first leg must allocate a session.");
+                            SpnegoNegTokenResp selection = SpnegoTokenCodec.DecodeNegTokenResp(result.Response.SecurityBuffer);
+                            TestAssertions.Equal(SpnegoNegState.AcceptIncomplete, selection.NegotiationState, "negState must be accept-incomplete.");
+                            TestAssertions.True(KerberosGssToken.IsKerberosOid(selection.SupportedMechanism), "supportedMech must be a Kerberos OID.");
                             return Task.CompletedTask;
                         }),
                     new TestCaseDescriptor(

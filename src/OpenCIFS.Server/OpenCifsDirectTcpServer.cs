@@ -297,6 +297,7 @@
                 FramedPipeConnection connection = FramedPipeConnection.Create(networkStream, frameProtocol, connectionOptions);
                 OpenCifsServerHost host = _HostFactory();
                 host.RemoteEndPoint = peerEndPoint;
+                host.LocalEndPoint = TryGetEndPoint(client, remote: false);
                 ConnectionContext context = new ConnectionContext(host, connection, connectionCancellation, peerEndPoint, localPort, frameProtocol);
                 connection.Start();
                 Task flushTask = FlushAsyncResponsesLoopAsync(context);

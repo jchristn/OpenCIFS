@@ -31,6 +31,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 entries.AddRange(ComplianceCatalogServer.Entries());
                 entries.AddRange(ComplianceCatalogTransport.Entries());
                 entries.AddRange(ComplianceCatalogNtlm.Entries());
+                entries.AddRange(ComplianceCatalogKerberos.Entries());
                 entries.AddRange(ComplianceCatalogEncoding.Entries());
                 entries.AddRange(ComplianceCatalogClient.Entries());
                 entries.AddRange(ComplianceCatalogDocker.Entries());

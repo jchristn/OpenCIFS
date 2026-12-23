@@ -18,6 +18,17 @@ namespace OpenCIFS.Server
         /// <summary>
         /// The OpenCIFS legacy NTLM token flavor used by early OpenCIFS clients.
         /// </summary>
-        LegacyOpenCifsNtlm = 2
+        LegacyOpenCifsNtlm = 2,
+
+        /// <summary>
+        /// Kerberos V5 carried inside SPNEGO ([MS-SPNG], [MS-KILE]); the form Windows, Samba, and the Linux kernel client
+        /// use.
+        /// </summary>
+        SpnegoKerberos = 3,
+
+        /// <summary>
+        /// A Kerberos V5 GSS-API token without a SPNEGO wrapper (RFC 4121).
+        /// </summary>
+        RawKerberos = 4
     }
 }

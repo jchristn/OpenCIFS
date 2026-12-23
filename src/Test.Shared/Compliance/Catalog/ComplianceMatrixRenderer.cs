@@ -18,7 +18,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             builder.Append("Generated from the compliance catalog in `src/Test.Shared/Compliance/Catalog` by the `Compliance-Inventory` suite ");
             builder.Append("(`OPENCIFS_WRITE_COMPLIANCE_MATRIX=1` rewrites it). Do not edit by hand.\n\n");
             builder.Append("Each entry is one requirement: an SMB2 command, a status a command returns for a condition the spec names, a feature, ");
-            builder.Append("an FSCTL, an information class, a structure encoding, the transport, NTLM, or client behavior. ");
+            builder.Append("an FSCTL, an information class, a structure encoding, the transport, NTLM, Kerberos, or client behavior. ");
             builder.Append("**Implemented** entries and **Declined** entries (optional features answered with the exact status the spec names) ");
             builder.Append("must have a case in every suite they apply to; the `Compliance-Inventory.EveryImplementedEntryHasACase` case fails otherwise. ");
             builder.Append("**Not implemented** entries have no observable behavior to test and are listed for completeness.\n\n");
@@ -33,6 +33,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             }
 
             suiteIds.Add(ComplianceTestSuites.NtlmSuiteId);
+            suiteIds.Add(ComplianceTestSuites.KerberosSuiteId);
             suiteIds.Add(ComplianceTestSuites.TransportSuiteId);
 
             foreach (string suiteId in suiteIds)
