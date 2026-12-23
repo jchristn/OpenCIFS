@@ -59,13 +59,14 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         await using ComplianceTreeContext memory = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
                         await OverlapAsync(memory, token).ConfigureAwait(false);
                     }),
-                ComplianceCase.Create(dialect, "ServerSideCopy.Access", "A server-side copy fails with STATUS_ACCESS_DENIED when the source lacks FILE_READ_DATA, the destination lacks FILE_WRITE_DATA and FILE_APPEND_DATA, or, for FSCTL_SRV_COPYCHUNK only, the destination lacks FILE_READ_DATA ([MS-SMB2] 3.3.5.15.6)",
+                ComplianceCase.Create(dialect, "ServerSideCopy.Access", "A server-side copy fails with STATUS_ACCESS_DENIED when the source lacks FILE_READ_DATA (FILE_EXECUTE grants it, 3.3.5.9), the destination lacks FILE_WRITE_DATA and FILE_APPEND_DATA, or, for FSCTL_SRV_COPYCHUNK only, the destination lacks FILE_READ_DATA ([MS-SMB2] 3.3.5.15.6)",
                     ComplianceCase.Ids("COPYCHUNK.ACCESS"),
                     async token =>
                     {
                         await using ComplianceTreeContext tree = await ComplianceTreeContext.OpenAsync(dialect, token).ConfigureAwait(false);
                         await tree.SeedFileAsync("access-src.txt", Pattern(4096, 3), token).ConfigureAwait(false);
-                        ComplianceCreateResponse noRead = await tree.OpenAsync("access-src.txt", token, ComplianceRequests.FileReadAttributes | ComplianceRequests.Synchronize | 0x00000020U, ComplianceRequests.DispositionOpen).ConfigureAwait(false);
+                        ComplianceCreateResponse noRead = await tree.OpenAsync("access-src.txt", token, ComplianceRequests.FileReadAttributes | ComplianceRequests.Synchronize, ComplianceRequests.DispositionOpen).ConfigureAwait(false);
+                        ComplianceCreateResponse execute = await tree.OpenAsync("access-src.txt", token, ComplianceRequests.FileReadAttributes | ComplianceRequests.Synchronize | 0x00000020U, ComplianceRequests.DispositionOpen).ConfigureAwait(false);
                         ComplianceCreateResponse source = await tree.OpenAsync("access-src.txt", token, ComplianceRequests.FileReadData | ComplianceRequests.FileReadAttributes | ComplianceRequests.Synchronize, ComplianceRequests.DispositionOpen).ConfigureAwait(false);
                         ComplianceCreateResponse full = await tree.OpenAsync("access-dst.txt", token, ComplianceRequests.GenericAll, ComplianceRequests.DispositionOverwriteIf).ConfigureAwait(false);
                         ComplianceCreateResponse writeOnly = await tree.OpenAsync("access-dst.txt", token, ComplianceRequests.FileWriteData | ComplianceRequests.FileAppendData | ComplianceRequests.Synchronize, ComplianceRequests.DispositionOpen).ConfigureAwait(false);
@@ -74,7 +75,9 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         byte[] sourceKey = await ResumeKeyAsync(tree, source, token).ConfigureAwait(false);
                         byte[] chunk = CopyInput(sourceKey, new ulong[] { 0 }, new ulong[] { 0 }, new uint[] { 4096 });
 
-                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.Ioctl, ComplianceRequests.Ioctl(FsctlSrvCopyChunk, full.PersistentFileId, full.VolatileFileId, CopyInput(noReadKey, new ulong[] { 0 }, new ulong[] { 0 }, new uint[] { 4096 }), 12), NtStatus.AccessDenied, "Source open without FILE_READ_DATA (FILE_EXECUTE only)", token).ConfigureAwait(false);
+                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.Ioctl, ComplianceRequests.Ioctl(FsctlSrvCopyChunk, full.PersistentFileId, full.VolatileFileId, CopyInput(noReadKey, new ulong[] { 0 }, new ulong[] { 0 }, new uint[] { 4096 }), 12), NtStatus.AccessDenied, "Source open without FILE_READ_DATA or FILE_EXECUTE", token).ConfigureAwait(false);
+                        ComplianceMessage executeCopy = await tree.ExchangeAsync(Smb2Command.Ioctl, ComplianceRequests.Ioctl(FsctlSrvCopyChunk, full.PersistentFileId, full.VolatileFileId, CopyInput(await ResumeKeyAsync(tree, execute, token).ConfigureAwait(false), new ulong[] { 0 }, new ulong[] { 0 }, new uint[] { 4096 }), 12), token).ConfigureAwait(false);
+                        ComplianceAssert.Status(NtStatus.Success, executeCopy, "[MS-SMB2] 3.3.5.9: a source opened with FILE_EXECUTE has FILE_READ_DATA in Open.GrantedAccess");
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.Ioctl, ComplianceRequests.Ioctl(FsctlSrvCopyChunkWrite, readOnly.PersistentFileId, readOnly.VolatileFileId, chunk, 12), NtStatus.AccessDenied, "Destination open without FILE_WRITE_DATA or FILE_APPEND_DATA", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.Ioctl, ComplianceRequests.Ioctl(FsctlSrvCopyChunk, writeOnly.PersistentFileId, writeOnly.VolatileFileId, chunk, 12), NtStatus.AccessDenied, "FSCTL_SRV_COPYCHUNK to a destination without FILE_READ_DATA", token).ConfigureAwait(false);
                         ComplianceMessage copyWrite = await tree.ExchangeAsync(Smb2Command.Ioctl, ComplianceRequests.Ioctl(FsctlSrvCopyChunkWrite, writeOnly.PersistentFileId, writeOnly.VolatileFileId, chunk, 12), token).ConfigureAwait(false);
@@ -82,6 +85,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ExpectCounts(copyWrite, 1, 0, 4096, "FSCTL_SRV_COPYCHUNK_WRITE");
 
                         await tree.CloseAsync(noRead, token).ConfigureAwait(false);
+                        await tree.CloseAsync(execute, token).ConfigureAwait(false);
                         await tree.CloseAsync(source, token).ConfigureAwait(false);
                         await tree.CloseAsync(full, token).ConfigureAwait(false);
                         await tree.CloseAsync(writeOnly, token).ConfigureAwait(false);

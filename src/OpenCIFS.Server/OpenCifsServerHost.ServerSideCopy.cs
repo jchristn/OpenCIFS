@@ -77,7 +77,8 @@ namespace OpenCIFS.Server
 
             bool copyChunkWrite = request.CtlCode == FsctlSrvCopyChunkWrite;
 
-            if (!source.CanReadData || !destination.CanWriteData || (!copyChunkWrite && !destination.CanReadData))
+            // [MS-SMB2] 3.3.5.9: an Open.GrantedAccess that includes FILE_EXECUTE includes FILE_READ_DATA.
+            if (!HasReadDataAccess(source) || !destination.CanWriteData || (!copyChunkWrite && !HasReadDataAccess(destination)))
             {
                 return CreateOperationResult(NtStatus.AccessDenied, CreateIoctlResponse(request));
             }
@@ -394,6 +395,11 @@ namespace OpenCIFS.Server
         /// An IOCTL response that carries SRV_COPYCHUNK_RESPONSE ([MS-SMB2] 2.2.32.1), OutputCount 12. The error
         /// response rewriting keeps it for a failed copy, as 3.3.5.15.6.1 and 3.3.5.15.6.2 require.
         /// </summary>
+        private static bool HasReadDataAccess(ServerOpenRecord openRecord)
+        {
+            return openRecord.CanReadData || (openRecord.GrantedAccess & (FileExecute | GenericExecute)) != 0;
+        }
+
         private static OpenCifsServerOperationResult<Smb2IoctlResponse> CreateCopyChunkResult(Smb2IoctlRequest request, NtStatus status, uint chunksWritten, uint chunkBytesWritten, uint totalBytesWritten)
         {
             byte[] output = new byte[CopyChunkResponseLength];
