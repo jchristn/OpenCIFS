@@ -8,6 +8,7 @@ namespace OpenCIFS.Core.Tests.Shared
     using System.Security.Cryptography;
     using System.Text;
     using System.Threading;
+    using System.Threading.Channels;
     using System.Threading.Tasks;
     using OpenCIFS.Protocol;
     using OpenCIFS.Security;
@@ -6692,6 +6693,74 @@ namespace OpenCIFS.Core.Tests.Shared
 
                             connection.Start();
                             await connection.DisposeAsync().ConfigureAwait(false);
+                        }),
+                    new TestCaseDescriptor(
+                        suiteId: "Core-Transport",
+                        caseId: "FramedPipeConnectionReadLoopEndsQuietlyAfterWriteFault",
+                        displayName: "A frame that arrives after the write loop failed ends the read loop with the write fault, not ChannelClosedException",
+                        executeAsync: async token =>
+                        {
+                            using CancellationTokenSource timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            timeoutSource.CancelAfter(TimeSpan.FromSeconds(5));
+                            CancellationToken timeoutToken = timeoutSource.Token;
+
+                            Pipe inboundPipe = new Pipe();
+                            Pipe outboundPipe = new Pipe();
+                            FramedPipeConnection connection = new FramedPipeConnection(
+                                inboundPipe.Reader,
+                                new ResetOnFlushPipeWriter(outboundPipe.Writer),
+                                new DirectTcpFrameProtocol());
+
+                            connection.Start();
+
+                            // The peer resets the connection: the write loop fails and completes the inbound queue with
+                            // that failure.
+                            await connection.WriteAsync(new byte[] { 0x01, 0x02, 0x03 }, timeoutToken).ConfigureAwait(false);
+                            Exception? readFault = null;
+
+                            try
+                            {
+                                await connection.ReadAsync(timeoutToken).ConfigureAwait(false);
+                            }
+                            catch (ChannelClosedException exception)
+                            {
+                                readFault = exception.InnerException;
+                            }
+
+                            TestAssertions.True(readFault is IOException, "A read after the write loop failed should report the closed inbound queue with the write loop's IOException.");
+
+                            // A request the peer sent before the reset is still parsed by the read loop afterwards.
+                            await inboundPipe.Writer.WriteAsync(CreateDirectTcpFrame(new byte[] { 0x31, 0x32 }), timeoutToken).ConfigureAwait(false);
+                            await inboundPipe.Writer.CompleteAsync().ConfigureAwait(false);
+
+                            Exception? completionFault = null;
+
+                            try
+                            {
+                                await connection.Completion.WaitAsync(timeoutToken).ConfigureAwait(false);
+                            }
+                            catch (Exception exception) when (exception is not OperationCanceledException)
+                            {
+                                completionFault = exception;
+                            }
+
+                            TestAssertions.True(completionFault is IOException, "The connection should end with the write loop's IOException, got: " + (completionFault?.GetType().Name ?? "none"));
+
+                            foreach (Exception inner in connection.Completion.Exception!.InnerExceptions)
+                            {
+                                TestAssertions.True(inner is not ChannelClosedException, "The read loop should not fault with ChannelClosedException: " + inner);
+                            }
+
+                            try
+                            {
+                                await connection.DisposeAsync().ConfigureAwait(false);
+                            }
+                            catch (IOException)
+                            {
+                                // DisposeAsync reports the write loop's transport failure, which callers handle as a disconnect.
+                            }
+
+                            await outboundPipe.Reader.CompleteAsync().ConfigureAwait(false);
                         })
                 });
         }
@@ -7434,6 +7503,51 @@ namespace OpenCIFS.Core.Tests.Shared
             public override bool TryRead(out ReadResult result)
             {
                 return _InnerReader.TryRead(out result);
+            }
+        }
+
+        private sealed class ResetOnFlushPipeWriter : PipeWriter
+        {
+            private readonly PipeWriter _InnerWriter;
+
+            public ResetOnFlushPipeWriter(PipeWriter innerWriter)
+            {
+                _InnerWriter = innerWriter ?? throw new ArgumentNullException(nameof(innerWriter));
+            }
+
+            public override void Advance(int bytes)
+            {
+                _InnerWriter.Advance(bytes);
+            }
+
+            public override void CancelPendingFlush()
+            {
+                _InnerWriter.CancelPendingFlush();
+            }
+
+            public override void Complete(Exception? exception = null)
+            {
+                _InnerWriter.Complete(exception);
+            }
+
+            public override ValueTask CompleteAsync(Exception? exception = null)
+            {
+                return _InnerWriter.CompleteAsync(exception);
+            }
+
+            public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
+            {
+                return ValueTask.FromException<FlushResult>(new IOException("Simulated connection reset by peer."));
+            }
+
+            public override Memory<byte> GetMemory(int sizeHint = 0)
+            {
+                return _InnerWriter.GetMemory(sizeHint);
+            }
+
+            public override Span<byte> GetSpan(int sizeHint = 0)
+            {
+                return _InnerWriter.GetSpan(sizeHint);
             }
         }
 

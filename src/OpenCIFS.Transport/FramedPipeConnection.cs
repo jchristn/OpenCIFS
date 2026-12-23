@@ -269,6 +269,12 @@ namespace OpenCIFS.Transport
             {
                 _InboundFrames.Writer.TryComplete();
             }
+            catch (ChannelClosedException) when (Volatile.Read(ref _Fault) != null)
+            {
+                // The write loop failed (for example, the peer reset the connection) and already completed the
+                // inbound queue with that fault, so a frame parsed after it has nowhere to go. The connection ends
+                // with the write loop's fault; the read loop has nothing of its own to report.
+            }
             catch (Exception exception)
             {
                 RecordFault(exception);
