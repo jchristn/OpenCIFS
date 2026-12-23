@@ -88,8 +88,10 @@ namespace OpenCIFS.Server
         /// <summary>
         /// [MS-SMB2] 3.3.5.9 "Successful Open Initialization": Open.GrantedAccess is the requested access with generic
         /// rights mapped; MAXIMUM_ALLOWED adds every right of TreeConnect.MaximalAccess (less the write rights
-        /// [MS-FSA] 2.1.5.1.2.1 removes from a read-only file); ACCESS_SYSTEM_SECURITY is kept when requested; and
-        /// FILE_EXECUTE brings FILE_READ_DATA.
+        /// [MS-FSA] 2.1.5.1.2.1 removes from a read-only file); ACCESS_SYSTEM_SECURITY is kept when requested. The
+        /// FILE_READ_DATA that FILE_EXECUTE brings is not added to the mask: READ accepts FILE_EXECUTE instead
+        /// ([MS-SMB2] 3.3.5.12), so FileAccessInformation reports the access as granted, as Windows does
+        /// (smbtorture smb2.getinfo.granted).
         /// </summary>
         internal static uint ComputeGrantedAccess(uint desiredAccess, uint maximalAccess, bool isReadOnlyFile)
         {
@@ -105,11 +107,6 @@ namespace OpenCIFS.Server
                 }
 
                 granted |= maximum;
-            }
-
-            if ((granted & OpenCifsShareAccessMask.FileExecute) != 0)
-            {
-                granted |= OpenCifsShareAccessMask.FileReadData;
             }
 
             return granted;

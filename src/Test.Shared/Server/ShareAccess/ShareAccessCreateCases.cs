@@ -33,7 +33,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 string suffix = ShareAccessWire.Suffix(dialect);
                 cases.Add(ShareAccessWire.Case("ReadOnlyCreateRefusesWriteAccess-" + suffix, name + ": on a read-only tree connect every write right, generic or specific, and FILE_DELETE_ON_CLOSE are STATUS_ACCESS_DENIED; read access opens ([MS-SMB2] 3.3.5.9)", token => ReadOnlyDesiredAccessAsync(dialect, token)));
                 cases.Add(ShareAccessWire.Case("ReadOnlyCreateRefusesDispositions-" + suffix, name + ": on a read-only tree connect creating a file or directory, overwriting and superseding are STATUS_ACCESS_DENIED and change nothing ([MS-FSA] 2.1.5.1.1, 2.1.5.1.2)", token => ReadOnlyDispositionAsync(dialect, token)));
-                cases.Add(ShareAccessWire.Case("GrantedAccess-" + suffix, name + ": Open.GrantedAccess maps generic rights, resolves MAXIMUM_ALLOWED to the tree connect's MaximalAccess, and adds FILE_READ_DATA to FILE_EXECUTE; FileAccessInformation and MxAc report it ([MS-SMB2] 3.3.5.9, 3.3.5.9.5)", token => GrantedAccessAsync(dialect, token)));
+                cases.Add(ShareAccessWire.Case("GrantedAccess-" + suffix, name + ": Open.GrantedAccess maps generic rights, resolves MAXIMUM_ALLOWED to the tree connect's MaximalAccess, and lets FILE_EXECUTE read; FileAccessInformation and MxAc report it ([MS-SMB2] 3.3.5.9, 3.3.5.9.5)", token => GrantedAccessAsync(dialect, token)));
             }
 
             cases.Add(ShareAccessWire.Case("MaximumAllowedOnReadOnlyFile", "MAXIMUM_ALLOWED on a FILE_ATTRIBUTE_READONLY file opens without FILE_WRITE_DATA, FILE_APPEND_DATA and FILE_DELETE_CHILD, and an explicit FILE_WRITE_DATA is still refused ([MS-FSA] 2.1.5.1.2.1)", MaximumAllowedOnReadOnlyFileAsync));
@@ -158,7 +158,12 @@ namespace OpenCIFS.Server.Tests.Shared
             await using ShareAccessTree tree = await SeedThenReadOnlyAsync(server, authorizer, dialect, token).ConfigureAwait(false);
 
             await ExpectGrantedAsync(tree, ComplianceRequests.GenericRead, 0x00120089U, "[MS-SMB2] 2.2.13.1.1: GENERIC_READ is FILE_GENERIC_READ", token).ConfigureAwait(false);
-            await ExpectGrantedAsync(tree, GenericExecute, 0x001200A1U, "[MS-SMB2] 2.2.13.1.1, 3.3.5.9: GENERIC_EXECUTE is FILE_GENERIC_EXECUTE, and FILE_EXECUTE adds FILE_READ_DATA", token).ConfigureAwait(false);
+            await ExpectGrantedAsync(tree, GenericExecute, 0x001200A0U, "[MS-SMB2] 2.2.13.1.1: GENERIC_EXECUTE is FILE_GENERIC_EXECUTE; the FILE_READ_DATA that FILE_EXECUTE brings is not reported, as on Windows (smbtorture smb2.getinfo.granted)", token).ConfigureAwait(false);
+
+            // [MS-SMB2] 3.3.5.9, 3.3.5.12: FILE_EXECUTE alone lets READ through.
+            ComplianceCreateResponse execute = await tree.OpenAsync("seed.txt", ShareAccessWire.FileExecute | ComplianceRequests.FileReadAttributes, token).ConfigureAwait(false);
+            ComplianceAssert.Status(NtStatus.Success, await tree.ExchangeAsync(Smb2Command.Read, ComplianceRequests.Read(execute.PersistentFileId, execute.VolatileFileId, 0, 64), token).ConfigureAwait(false), "[MS-SMB2] 3.3.5.9: an open with FILE_EXECUTE has FILE_READ_DATA for READ");
+            await tree.CloseAsync(execute, token).ConfigureAwait(false);
             await ExpectGrantedAsync(tree, ComplianceRequests.MaximumAllowed, ShareAccessWire.ReadOnlyAccess, "[MS-SMB2] 3.3.5.9: MAXIMUM_ALLOWED is granted the tree connect's MaximalAccess", token).ConfigureAwait(false);
             await ExpectGrantedAsync(tree, ComplianceRequests.FileReadAttributes, ComplianceRequests.FileReadAttributes, "[MS-SMB2] 3.3.5.9: a specific right is granted as requested", token).ConfigureAwait(false);
 
