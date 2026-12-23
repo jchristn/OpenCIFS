@@ -245,12 +245,31 @@ namespace OpenCIFS.Hardening.Tests.Shared
             string path = string.Empty;
             bool refused = false;
 
-            // 250-character components until the host refuses one (PATH_MAX is 1024 on macOS and 4096 on Linux; a
-            // Windows host without long path support stops near 260). SMB allows names of up to 32767 characters.
-            for (int depth = 0; depth < 40 && !refused; depth++)
+            // 250-character components until the host refuses one: PATH_MAX is 1024 on macOS and 4096 on Linux. A
+            // Windows host takes about 32,767 characters (the server uses extended-length paths there), more than the
+            // 32,760 [MS-FSCC] 2.1.5 allows a pathname, so there the server refuses first: the last probe is one
+            // character past that limit and must fail with STATUS_OBJECT_NAME_INVALID ([MS-FSA] 2.1.5.1).
+            while (!refused)
             {
-                path = path.Length == 0 ? new string((char)('a' + (depth % 26)), 250) : path + "\\" + new string((char)('a' + (depth % 26)), 250);
+                string component = new string((char)('a' + (path.Length / 251 % 26)), 250);
+                string next = path.Length == 0 ? component : path + "\\" + component;
+                bool pastProtocolLimit = next.Length > HardeningPathSupport.MaximumPathNameLength;
+
+                if (pastProtocolLimit)
+                {
+                    next = path + "\\" + new string('z', HardeningPathSupport.MaximumPathNameLength - path.Length);
+                }
+
+                path = next;
                 ComplianceMessage response = await tree.CreateAsync(path, token, ComplianceRequests.GenericRead, disposition: ComplianceRequests.DispositionOpenIf, options: ComplianceRequests.OptionDirectoryFile).ConfigureAwait(false);
+
+                if (pastProtocolLimit)
+                {
+                    TestAssertions.Equal(HardeningPathSupport.MaximumPathNameLength + 1, path.Length, "The last probe is one character past the [MS-FSCC] 2.1.5 limit.");
+                    ComplianceAssert.Status(NtStatus.ObjectNameInvalid, response, "CREATE of a " + path.Length + "-character path");
+                    refused = true;
+                    continue;
+                }
 
                 if (response.Status == NtStatus.Success)
                 {
