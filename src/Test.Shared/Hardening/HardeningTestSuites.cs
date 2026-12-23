@@ -20,6 +20,7 @@ namespace OpenCIFS.Hardening.Tests.Shared
                     HardeningRegressionSuite.Create(),
                     HardeningLimitsSuite.Create(),
                     HardeningPathNameSuite.Create(),
+                    HardeningHostNameSuite.Create(),
                     HardeningSymlinkSuite.Create(),
                     HardeningHandleIsolationSuite.Create()
                 };
