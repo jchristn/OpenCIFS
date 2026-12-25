@@ -174,7 +174,7 @@ mount lanes).
 Samba 4.17 has no `smb2.dirlease`, so the directory lease suites run with smbtorture from Samba 4.22.11 (Debian
 trixie): `eng/run-smbtorture.ps1 -Dialect SMB3_00,SMB3_02,SMB3_11 -Tests smb2.dirlease,smb2.lease -SambaRelease trixie`.
 The same per-dialect expected-failures files apply; entries for subtests that Samba 4.17 does not have are reported
-as listed but not run on bookworm. Run against `feat/l9-directory-leases`:
+as listed but not run on bookworm. Run against `release/0.4.0` on 2026-12-25:
 
 | Dialect | Suite | Results | Passed | Failed (all expected) | Skipped |
 |---|---|---:|---:|---:|---:|
