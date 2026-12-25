@@ -24,11 +24,11 @@ The catalog lists:
 - the FSCTLs of [MS-SMB2] 3.3.5.15 and [MS-FSCC] 2.3
 - the QUERY_INFO and SET_INFO classes of [MS-FSCC] 2.4 and 2.5
 - the negotiate contexts and capabilities
-- caching: oplocks, leases V1 and V2, durable handles V1 and V2
+- caching: oplocks, leases V1 and V2, directory leases, durable handles V1 and V2
 - signing, encryption and preauthentication integrity
 - the status codes each command section names
 - the structure encodings
-- NTLMv2 and SPNEGO
+- NTLMv2, Kerberos V5 and SPNEGO
 - direct TCP and the SMB1 multi-protocol negotiate
 - the client-side rules of [MS-SMB2] 3.2
 

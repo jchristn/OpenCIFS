@@ -4,17 +4,13 @@ OpenCIFS is an SMB2 and SMB3 server and client written entirely in C#. It speaks
 
 **Status:** alpha. The 0.x API can still change between releases; breaking changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
-## What's new in 0.3.1
+## What's new in 0.4.0
 
-- Tested against real Windows. The client now works against Windows file servers, including metadata, reads, renames and compounded writes. The server now handles the Windows-specific cases that matter on a local share: hidden and system files, names Windows would otherwise rewrite, and very long paths. A rare hang in change notification on a directory being deleted is gone.
-- SMB 3.1.1 is the default on both sides, with SHA-512 preauthentication integrity, AES-128 and AES-256 in GCM and CCM modes, and AES-GMAC signing.
-- Bring your own storage. Shares are served by an `IOpenCifsFileSystem`, an async interface keyed by stable file IDs. Local-disk and in-memory implementations ship in the box.
-- Concurrency and clustering. Requests run in parallel, and several server instances can share opens, locks, oplocks and leases through an `IOpenCifsSharedStateStore`.
-- Lease V2 and session reauthentication on both sides, and app instance IDs in the server.
-- Checked against the spec and against real clients. One wire-level compliance suite per dialect, plus smbtorture, smbclient and the Linux kernel CIFS client in Docker on every CI run.
-- Native AOT. All five libraries are trim and AOT clean, and the whole test suite runs as an AOT binary on Linux, Windows and macOS.
+**Directory leases.** A Windows client browsing a share asks the server again and again whether a folder has changed. With 0.4.0 the server grants SMB 3 directory leases on 3.0, 3.0.2 and 3.1.1, so the client caches the listing and its handle and only goes back to the server when something in that folder really changed. Every change to a directory's entries breaks the lease: a create, a delete, a rename in or out, a write, a size, attribute or timestamp change. The break never makes the change wait. Leases are kept in the shared-state store, so a file created through one instance breaks a lease granted by another, and a host that changes storage outside SMB can break them with `BreakDirectoryCachingAsync`. smbtorture's `smb2.dirlease` suite from Samba 4.22 runs against it at every SMB 3 dialect.
 
-The 0.3 releases break code written against 0.2.x (the storage backend, the server host methods, some status codes). The [CHANGELOG](CHANGELOG.md) lists every breaking change first.
+**Kerberos for SMB, in managed code.** Server and client both speak Kerberos V5 now, with no native library and no new package dependency. On the server, plug in an `IOpenCifsKerberosAcceptor` (or the shipped `OpenCifsKerberosKeytabAcceptor`, which reads an MIT keytab) and SPNEGO offers Kerberos beside NTLMv2. The server checks the ticket, the authenticator, clock skew and replays itself, accepts the four AES encryption types (SHA-1 and SHA-2), answers mutual authentication with an AP-REP, and lets you map each client principal to a session identity. On the client, hand `OpenCifsClientCredential.KerberosCredential` a service ticket you already hold, for example one read from an MIT credential cache, and the client authenticates with it and verifies the server. Both sides are tested against an MIT KDC with `smbclient --use-kerberos=required` in Docker.
+
+The checks behind both features found and fixed a few older bugs: a replacing rename onto a file with open handles now breaks those handles' caching instead of failing, NegTokenInit2 from Windows and Samba decodes, and SMB 2.x sessions with a key longer than 16 bytes sign the way Windows does. Directory leasing is on by default (`EnableDirectoryLeasing` turns it off) and Kerberos is off until you configure it, so 0.3 code builds and runs unchanged. The [CHANGELOG](CHANGELOG.md) has the details.
 
 ## Who it is for
 
@@ -150,13 +146,13 @@ Point it at the server above, or at any Windows, Samba or NAS share on port 445.
 
 ### Protocol and security
 
-All five SMB2 and SMB3 dialects (2.0.2, 2.1, 3.0, 3.0.2, 3.1.1) on both sides, over direct TCP. SMB 3.1.1 negotiates SHA-512 preauthentication integrity, the cipher (AES-128-GCM, AES-128-CCM, AES-256-GCM, AES-256-CCM, in that server preference order) and the signing algorithm (AES-GMAC, AES-CMAC, HMAC-SHA256); `OpenCifsServerOptions.EncryptionCiphers` and `SigningAlgorithms` narrow the lists and `MaximumDialect` caps the dialect. SMB 3.0 and 3.0.2 validate the negotiation with FSCTL_VALIDATE_NEGOTIATE_INFO. Where the platform lacks AES-CCM or AES-GCM (macOS), portable constant-time implementations take over, so encryption works everywhere.
+All five SMB2 and SMB3 dialects (2.0.2, 2.1, 3.0, 3.0.2, 3.1.1) on both sides, over direct TCP. SMB 3.1.1 is the default on both sides, and it negotiates SHA-512 preauthentication integrity, the cipher (AES-128-GCM, AES-128-CCM, AES-256-GCM, AES-256-CCM, in that server preference order) and the signing algorithm (AES-GMAC, AES-CMAC, HMAC-SHA256); `OpenCifsServerOptions.EncryptionCiphers` and `SigningAlgorithms` narrow the lists and `MaximumDialect` caps the dialect. SMB 3.0 and 3.0.2 validate the negotiation with FSCTL_VALIDATE_NEGOTIATE_INFO. Where the platform lacks AES-CCM or AES-GCM (macOS), portable constant-time implementations take over, so encryption works everywhere.
 
-Authentication is NTLMv2 inside SPNEGO. The server keeps only NT hashes, compares proofs in constant time, and refuses NTLMv1 and LM. Accounts come from the builder (`AddUser`) or from your own `IOpenCifsCredentialResolver`, guest and anonymous access are explicit opt-ins, and sessions can reauthenticate in place. Details in [docs/smb311-and-authentication.md](docs/smb311-and-authentication.md).
+Authentication is NTLMv2 or Kerberos V5 inside SPNEGO. For NTLMv2 the server keeps only NT hashes, compares proofs in constant time, and refuses NTLMv1 and LM. Kerberos is managed code on both sides: the server takes service keys from an `IOpenCifsKerberosAcceptor` (an MIT keytab acceptor ships in the box), and the client authenticates with a service ticket the caller holds. Accounts come from the builder (`AddUser`) or from your own `IOpenCifsCredentialResolver`, guest and anonymous access are explicit opt-ins, and sessions can reauthenticate in place. Details in [docs/smb311-and-authentication.md](docs/smb311-and-authentication.md).
 
 ### Files, caching and durability
 
-The server handles share modes and delete-on-close, byte-range locks (blocking and fail-immediately, with CANCEL), batch and exclusive oplocks, leases V1 and V2 with epochs, durable handles V1 and V2 that survive a dropped connection, app instance IDs, CHANGE_NOTIFY, compounded requests, multi-credit large I/O, and the QUERY_INFO and SET_INFO classes of [MS-FSCC]. Oplock and lease breaks follow [MS-FSA] 2.1.4.12: the conflicting operation waits for the acknowledgment, and the new caching level depends on what the operation does.
+The server handles share modes and delete-on-close, byte-range locks (blocking and fail-immediately, with CANCEL), batch and exclusive oplocks, leases V1 and V2 with epochs, SMB 3 directory leases, durable handles V1 and V2 that survive a dropped connection, app instance IDs, CHANGE_NOTIFY, compounded requests, multi-credit large I/O, and the QUERY_INFO and SET_INFO classes of [MS-FSCC]. Oplock and lease breaks follow [MS-FSA] 2.1.4.12: the conflicting operation waits for the acknowledgment, and the new caching level depends on what the operation does.
 
 It also hosts `IPC$` with a built-in `srvsvc` endpoint for share browsing, plus any named-pipe endpoints you register, and it can answer DFS referrals.
 
@@ -305,7 +301,7 @@ pwsh eng/run-linux-cifs-interop.ps1 -Conformance
 | Project | What it is |
 | --- | --- |
 | `src/OpenCIFS.Protocol` | SMB2/SMB3 structures, codecs and validators |
-| `src/OpenCIFS.Security` | NTLMv2, SPNEGO, signing, encryption and key derivation |
+| `src/OpenCIFS.Security` | NTLMv2, Kerberos V5, SPNEGO, signing, encryption and key derivation |
 | `src/OpenCIFS.Transport` | Direct-TCP and NetBIOS framing |
 | `src/OpenCIFS.Server` | The embeddable server |
 | `src/OpenCIFS.Client` | The client |
@@ -318,8 +314,8 @@ pwsh eng/run-linux-cifs-interop.ps1 -Conformance
 [docs/README.md](docs/README.md) indexes everything. The pages most people need:
 
 - [Server storage seam](docs/storage-seam.md): the `IOpenCifsFileSystem` contract and the shipped file systems.
-- [SMB 3.1.1 and authentication](docs/smb311-and-authentication.md): negotiation, credentials, guest access, reauthentication.
-- [Concurrency and clustering](docs/clustering.md): parallel requests, the shared-state store, external breaks.
+- [SMB 3.1.1 and authentication](docs/smb311-and-authentication.md): negotiation, NTLMv2 and Kerberos credentials, guest access, reauthentication.
+- [Concurrency and clustering](docs/clustering.md): parallel requests, the shared-state store, external breaks, directory leases.
 - [Protocol compliance](docs/compliance.md) and the generated [compliance matrix](docs/compliance-matrix.md): what the per-dialect suites check, entry by entry.
 - [Limitations and conformance](docs/conformance.md): smbtorture, smbclient and `mount.cifs` results per dialect, and what is not supported.
 - [TELEMETRY.md](TELEMETRY.md): metrics and spans.

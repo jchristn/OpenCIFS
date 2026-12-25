@@ -3,8 +3,8 @@
   <PropertyGroup>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <IsPackable>true</IsPackable>
-    <Description>Pure .NET SMB2 and SMB3 client library: SMB 2.0.2 through SMB 3.1.1, signing, encryption, leases, durable handles, and DFS referrals.</Description>
-    <PackageTags>smb;smb2;smb3;cifs;client;fileshare;dotnet;aot</PackageTags>
+    <Description>Pure .NET SMB2 and SMB3 client library: SMB 2.0.2 through SMB 3.1.1, NTLMv2 and Kerberos, signing, encryption, leases, durable handles, and DFS referrals.</Description>
+    <PackageTags>smb;smb2;smb3;cifs;client;fileshare;kerberos;dotnet;aot</PackageTags>
     <PackageReadmeFile>PackageReadme.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>

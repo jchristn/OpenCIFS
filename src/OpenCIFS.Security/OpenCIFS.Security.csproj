@@ -3,8 +3,8 @@
   <PropertyGroup>
     <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
     <IsPackable>true</IsPackable>
-    <Description>OpenCIFS NTLMv2, SPNEGO, SMB signing (HMAC-SHA256, AES-CMAC, AES-GMAC), SMB3 encryption (AES-CCM, AES-GCM), and key-derivation helpers.</Description>
-    <PackageTags>smb;smb3;cifs;security;ntlm;spnego;signing;encryption</PackageTags>
+    <Description>OpenCIFS NTLMv2, Kerberos V5, SPNEGO, SMB signing (HMAC-SHA256, AES-CMAC, AES-GMAC), SMB3 encryption (AES-CCM, AES-GCM), and key-derivation helpers.</Description>
+    <PackageTags>smb;smb3;cifs;security;ntlm;kerberos;spnego;signing;encryption</PackageTags>
     <PackageReadmeFile>PackageReadme.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
   </PropertyGroup>

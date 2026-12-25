@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] - 2026-12-25
+
+Package version `0.4.0` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.Transport`, `OpenCIFS.Client`, and `OpenCIFS.Server`. Two features close the largest gaps a Windows shop would notice. The server now grants SMB 3 directory leases, so Windows clients can cache directory listings and stop re-querying a folder nobody changed, and every change to a directory's entries breaks those leases on every instance that shares the state store. Both sides now speak Kerberos V5 for SMB in managed code with no new dependency: the server accepts tickets through a key source you supply (an MIT keytab ships in the box), and the client authenticates with a service ticket you already hold. The checks behind these features also found a handful of server and SPNEGO bugs, fixed below. Existing code keeps working: directory leasing is on by default but can be turned off with `EnableDirectoryLeasing`, and Kerberos is off until you configure an acceptor. The libraries remain alpha and the 0.x API can still change between releases.
 
 ### Added
 
@@ -41,7 +43,6 @@
 - **SPNEGO: an optimistic token for a mechanism the server did not select is ignored** ([RFC4178] 3.2). A NegTokenInit that listed Kerberos first with a Kerberos mechToken, followed by NTLM, sent the server down the legacy OpenCIFS NTLM parse of the Kerberos token. The server now selects NTLM and asks for the NTLM NEGOTIATE in the next leg.
 - **SPNEGO: NegTokenInit2 decodes** ([MS-SPNG] 2.2.1). `SpnegoTokenCodec.DecodeNegTokenInit` read field [3] as mechListMIC and failed on the negHints sequence that Windows and Samba send in NEGOTIATE responses. It now skips negHints and reads mechListMIC from [4].
 - **Session keys longer than 16 bytes below SMB 3.0** ([MS-SMB2] 3.3.5.5.3, 3.2.5.3.1). Server and client used the whole GSS key as Session.SessionKey for SMB 2.0.2 and 2.1 signing. With a 32-byte Kerberos key, this disagreed with Windows and Samba. Both now use the first 16 bytes. NTLM keys are 16 bytes, so NTLM sessions are unchanged.
-
 
 ## [0.3.1] - 2026-12-23
 

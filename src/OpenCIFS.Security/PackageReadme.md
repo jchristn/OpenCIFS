@@ -2,7 +2,7 @@
 
 Security primitives for OpenCIFS: NTLMv2, Kerberos V5, SPNEGO, SMB signing, SMB3 encryption, preauthentication integrity, and SMB key derivation.
 
-OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
+OpenCIFS 0.4.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 

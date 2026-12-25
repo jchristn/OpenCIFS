@@ -2,7 +2,7 @@
 
 SMB2 and SMB3 protocol models, enums, codecs, validators, and state types shared by the OpenCIFS client and server packages. It covers the dialects OpenCIFS speaks, SMB 2.0.2 through SMB 3.1.1, and the SMB1 multi-protocol negotiate a server must answer.
 
-OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
+OpenCIFS 0.4.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 

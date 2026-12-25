@@ -2,7 +2,7 @@
 
 Reviewed on 2026-12-22.
 
-Bottom line: OpenCIFS 0.3.0 is alpha software. The repository has strong internal coverage and bounded external interoperability coverage, but thorough or exhaustive compatibility testing has not yet been completed.
+Bottom line: OpenCIFS 0.4.0 is alpha software. The repository has strong internal coverage and bounded external interoperability coverage, but thorough or exhaustive compatibility testing has not yet been completed.
 
 ## 1. OpenCIFS client against a live Docker CIFS server
 

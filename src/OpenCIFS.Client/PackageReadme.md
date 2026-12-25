@@ -2,7 +2,7 @@
 
 Pure .NET SMB2 and SMB3 client library for OpenCIFS: dialects SMB 2.0.2 through SMB 3.1.1, signing, encryption, leases, durable handles, and DFS referrals, with no native dependencies.
 
-OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
+OpenCIFS 0.4.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 
