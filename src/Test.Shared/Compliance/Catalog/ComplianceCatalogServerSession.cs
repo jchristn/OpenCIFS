@@ -28,7 +28,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("FEAT.CAP.LARGE_MTU", ComplianceArea.Feature, "SMB2_GLOBAL_CAP_LARGE_MTU when multi-credit", "2.2.4, 3.3.5.4", AllDialects),
                 Entry("FEAT.CAP.MULTI_CHANNEL", ComplianceArea.Feature, "SMB2_GLOBAL_CAP_MULTI_CHANNEL clear", "2.2.4, 3.3.5.4", AllDialects, ComplianceSupport.Declined, "The server is not multichannel capable."),
                 Entry("FEAT.CAP.PERSISTENT_HANDLES", ComplianceArea.Feature, "SMB2_GLOBAL_CAP_PERSISTENT_HANDLES clear", "2.2.4, 3.3.5.4", AllDialects, ComplianceSupport.Declined, "The server has no persistent handles."),
-                Entry("FEAT.CAP.DIRECTORY_LEASING", ComplianceArea.Feature, "SMB2_GLOBAL_CAP_DIRECTORY_LEASING clear", "2.2.4, 3.3.5.4", AllDialects, ComplianceSupport.Declined, "The server grants no directory leases."),
+                Entry("FEAT.CAP.DIRECTORY_LEASING", ComplianceArea.Feature, "SMB2_GLOBAL_CAP_DIRECTORY_LEASING on 3.x when the client sets it", "2.2.4, 3.3.5.4", AllDialects),
                 Entry("FEAT.CAP.ENCRYPTION", ComplianceArea.Feature, "SMB2_GLOBAL_CAP_ENCRYPTION only for 3.0 and 3.0.2", "2.2.4, 3.3.5.4", AllDialects),
                 Entry("FEAT.CAP.NOTIFICATIONS", ComplianceArea.Feature, "SMB2_GLOBAL_CAP_NOTIFICATIONS clear", "2.2.4, 3.3.5.4", AllDialects, ComplianceSupport.Declined, "The server sends no SERVER_TO_CLIENT_NOTIFICATION."),
                 Entry("STATUS.NEGOTIATE.INVALID_PARAMETER", ComplianceArea.Status, "NEGOTIATE DialectCount 0: STATUS_INVALID_PARAMETER", "3.3.5.4", AllDialects),

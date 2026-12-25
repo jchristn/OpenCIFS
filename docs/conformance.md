@@ -169,6 +169,45 @@ The Touchstone Docker cases (`--tag docker` in the five `Compliance-SMB*` suites
 failed, 7 skipped (the five smbtorture cases without `OPENCIFS_SMBTORTURE_DOCKER=1`, and the two kernel-refused 2.0.2
 mount lanes).
 
+### Directory leases (Samba 4.22)
+
+Samba 4.17 has no `smb2.dirlease`, so the directory lease suites run with smbtorture from Samba 4.22.11 (Debian
+trixie): `eng/run-smbtorture.ps1 -Dialect SMB3_00,SMB3_02,SMB3_11 -Tests smb2.dirlease,smb2.lease -SambaRelease trixie`.
+The same per-dialect expected-failures files apply; entries for subtests that Samba 4.17 does not have are reported
+as listed but not run on bookworm. Run against `release/0.4.0` on 2026-12-25:
+
+| Dialect | Suite | Results | Passed | Failed (all expected) | Skipped |
+|---|---|---:|---:|---:|---:|
+| 3.0 (`SMB3_00`) | `smb2.dirlease` | 18 | 13 | 5 | 0 |
+| 3.0 (`SMB3_00`) | `smb2.lease` | 45 | 37 | 7 | 1 |
+| 3.0.2 (`SMB3_02`) | `smb2.dirlease` | 18 | 13 | 5 | 0 |
+| 3.0.2 (`SMB3_02`) | `smb2.lease` | 45 | 37 | 7 | 1 |
+| 3.1.1 (`SMB3_11`) | `smb2.dirlease` | 18 | 13 | 5 | 0 |
+| 3.1.1 (`SMB3_11`) | `smb2.lease` | 45 | 37 | 7 | 1 |
+
+`smb2.lease.dynamic_share` skips (it needs a share the harness does not define). The `smb2.dirlease` expected
+failures:
+
+- `hardlink` (NOT-ADVERTISED): the in-memory share has no hard links.
+- `oplocks` (SMBTORTURE-LIMITATION): the test loops past the end of its array of oplock levels and sends undefined
+  RequestedOplockLevel values; the defined levels get no oplock on the directory, as the test expects.
+- `overwrite` (SMBTORTURE-LIMITATION): the breaks are as the test expects; its cleanup closes a handle on the wrong
+  tree, so the directory cannot be removed.
+- `unlink_different_set_and_close`, `unlink_different_initial_and_close` (WINDOWS-SPECIFIC): [MS-FSA] 2.1.5.5 checks
+  the parent's oplock with the open that closes last, and 2.1.4.12.2 exempts the lease whose key is that open's
+  ParentOplockKey; the tests expect the lease of the open that requested the delete to break as well.
+
+Of the `smb2.lease` subtests new in Samba 4.22, `rename_dir_openfile` (NTFS retries a directory rename after breaking
+the handle leases of files open beneath it, [MS-FSA] 2.1.5.15.12 <186>) and `v2_rename_target_overwrite` (the spec
+breaks the replaced target's lease to none, Windows to RW) are WINDOWS-SPECIFIC; `initial_delete_tdis`,
+`initial_delete_logoff`, `initial_delete_disconnect`, `lease-epoch`, `v2_flags_breaking` and `v2_flags_parentkey`
+pass. The other five `smb2.lease` failures are the entries the files already had.
+
+Server changes these subtests check: directory lease breaks are sent after the response of the request that caused
+them (`dirlease.rename` failed before this: it acknowledges a break the moment it arrives), a sharing conflict on a rename destination
+directory breaks handle caching first (`dirlease.rename_dst_parent`), and a replacing rename breaks the target's
+oplocks before it fails for the target's opens ([MS-FSA] 2.1.5.15.12).
+
 ### Server fixes found by these runs
 
 Every failure these runs found that the spec text does not allow was fixed in the server, with a compliance case at each

@@ -49,6 +49,13 @@ smb2.delete-on-close-perms.OVERWRITE_IF Existing  # NOT-ADVERTISED: per-file acc
 # smb2.dir
 smb2.dir.one  # NOT-ADVERTISED: short names: the share does not generate 8.3 names ([MS-FSA] 2.1.5.12.4 AlternateName is optional)
 
+# smb2.dirlease (Samba 4.22 and later: eng/run-smbtorture.ps1 -SambaRelease trixie)
+smb2.dirlease.hardlink  # NOT-ADVERTISED: hard links: the in-memory share has none, so FileLinkInformation fails with STATUS_NOT_SUPPORTED ([MS-SMB2] 3.3.5.21.1) before any directory lease is broken
+smb2.dirlease.oplocks  # SMBTORTURE-LIMITATION: the test loops to sizeof(levels) (8) over a 4-entry uint16_t array, so the last four CREATEs carry RequestedOplockLevel values read past the array that [MS-SMB2] 2.2.13 does not define, and the server fails them with STATUS_INVALID_PARAMETER; the four defined levels are granted SMB2_OPLOCK_LEVEL_NONE on the directory as the test expects
+smb2.dirlease.overwrite  # SMBTORTURE-LIMITATION: the directory and file lease breaks are as the test expects; its cleanup closes the second client's handle through the first client's tree (STATUS_FILE_CLOSED), so the file stays open with its delete pending and smb2_deltree's FILE_DELETE_ON_CLOSE open of the directory fails with STATUS_DIRECTORY_NOT_EMPTY ([MS-FSA] 2.1.5.1.2)
+smb2.dirlease.unlink_different_initial_and_close  # WINDOWS-SPECIFIC: [MS-FSA] 2.1.5.5 Phase 8 checks the parent's oplock with "Open equal to this operation's Open", the last close, and 2.1.4.12.2 does not break the lease whose key equals that Open's ParentOplockKey, so only the other directory lease breaks; the test expects both to break because the delete was requested through an open with another parent key
+smb2.dirlease.unlink_different_set_and_close  # WINDOWS-SPECIFIC: [MS-FSA] 2.1.5.5 Phase 8 checks the parent's oplock with "Open equal to this operation's Open", the last close, and 2.1.4.12.2 does not break the lease whose key equals that Open's ParentOplockKey, so only the other directory lease breaks; the test expects both to break because delete-on-close was set through an open with another parent key
+
 # smb2.durable-open
 smb2.durable-open.reopen2-lease  # WINDOWS-SPECIFIC: DHnC of a leased durable open with another name and no lease context: [MS-SMB2] 3.3.5.9.7 step 5 (leased-name mismatch, MUST fail with STATUS_INVALID_PARAMETER) comes before step 6 (missing lease context, STATUS_OBJECT_NAME_NOT_FOUND), so the server answers STATUS_INVALID_PARAMETER; Windows answers STATUS_OBJECT_NAME_NOT_FOUND
 smb2.durable-open.reopen2-lease-v2  # WINDOWS-SPECIFIC: DHnC of a leased durable open with another name and no lease context: [MS-SMB2] 3.3.5.9.7 step 5 (leased-name mismatch, MUST fail with STATUS_INVALID_PARAMETER) comes before step 6 (missing lease context, STATUS_OBJECT_NAME_NOT_FOUND), so the server answers STATUS_INVALID_PARAMETER; Windows answers STATUS_OBJECT_NAME_NOT_FOUND
@@ -76,10 +83,12 @@ smb2.ioctl.bug14788.NETWORK_INTERFACE  # NOT-ADVERTISED: FSCTL_QUERY_NETWORK_INT
 
 # smb2.lease
 smb2.lease.breaking3  # WINDOWS-SPECIFIC: [MS-FSA] 2.1.5.19 releases the WaitList when the RWH->RH break is acknowledged, as the server does; Windows and smbd keep both opens blocked and break RH->R first
+smb2.lease.rename_dir_openfile  # WINDOWS-SPECIFIC: [MS-FSA] 2.1.5.15.12 fails the rename of a directory with files open beneath it with STATUS_ACCESS_DENIED (2.1.4.2); breaking the handle leases of those files first and retrying is NTFS behavior (footnote <186>), which the test expects
 smb2.lease.request  # NOT-ADVERTISED: named streams: the in-memory share does not report FILE_NAMED_STREAMS ([MS-FSCC] 2.5.1); a stream name is not a valid name there ([MS-FSA] 2.1.5.1)
 smb2.lease.v2_breaking3  # WINDOWS-SPECIFIC: [MS-FSA] 2.1.5.19 releases the WaitList when the RWH->RH break is acknowledged, as the server does; Windows and smbd keep both opens blocked and break RH->R first
 smb2.lease.v2_epoch2  # WINDOWS-SPECIFIC: [MS-SMB2] 3.3.5.9.8 answers a V1 request with SMB2_CREATE_RESPONSE_LEASE and 3.3.5.9.11 a V2 request with SMB2_CREATE_RESPONSE_LEASE_V2, as the server does; Windows and smbd answer in the existing lease's version
 smb2.lease.v2_epoch3  # WINDOWS-SPECIFIC: [MS-SMB2] 3.3.5.9.8 answers a V1 request with SMB2_CREATE_RESPONSE_LEASE and 3.3.5.9.11 a V2 request with SMB2_CREATE_RESPONSE_LEASE_V2, as the server does; Windows and smbd answer in the existing lease's version
+smb2.lease.v2_rename_target_overwrite  # WINDOWS-SPECIFIC: [MS-FSA] 2.1.5.15.12 breaks the replaced target's lease as for SET_INFORMATION FileEndOfFileInformation, for which 2.1.4.12 sets BreakToNone (BreakCacheState READ_CACHING|WRITE_CACHING), so an RWH lease breaks to none; the test expects Windows' RWH to RW
 
 # smb2.lock
 smb2.lock.replay_broken_windows  # NOT-ADVERTISED: resiliency: FSCTL_LMR_REQUEST_RESILIENCY is optional ([MS-SMB2] 3.3.5.15.9) and not supported

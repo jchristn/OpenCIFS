@@ -2,7 +2,7 @@
 
 Transport helpers for OpenCIFS: direct-TCP SMB framing (port 445), NetBIOS session-service framing, and the framed pipe connection the client and server run on.
 
-OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
+OpenCIFS 0.4.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 

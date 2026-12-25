@@ -6,6 +6,7 @@ namespace OpenCIFS.Client
     using System.Threading;
     using System.Threading.Tasks;
     using OpenCIFS.Protocol;
+    using OpenCIFS.Security;
     using OpenCIFS.Transport;
 
     internal sealed class OpenCifsClientConnectionLifecycleService
@@ -103,6 +104,17 @@ namespace OpenCIFS.Client
                     cancellationToken).ConfigureAwait(false);
                 Smb2Header challengeResponseHeader = challengeResponseEnvelope.ResponseHeader;
                 byte[] challengeResponsePayload = challengeResponseEnvelope.ResponsePayload;
+
+                if (challengeResponseHeader.Status == NtStatus.Success &&
+                    credential.AuthenticationMechanism == OpenCifsAuthenticationMechanism.Kerberos)
+                {
+                    // Kerberos completes in one leg ([MS-SMB2] 3.2.5.3.1).
+                    session.ApplySessionSetupResult(
+                        challengeResponseHeader.SessionId,
+                        challengeResponseHeader.Status,
+                        Smb2SessionSetupResponse.ReadFrom(challengeResponsePayload));
+                    return;
+                }
 
                 if (challengeResponseHeader.Status != NtStatus.MoreProcessingRequired)
                 {

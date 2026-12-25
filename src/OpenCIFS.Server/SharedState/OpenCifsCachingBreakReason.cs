@@ -25,6 +25,14 @@ namespace OpenCIFS.Server
         /// <summary>
         /// Every kind of caching is broken.
         /// </summary>
-        All = 3
+        All = 3,
+
+        /// <summary>
+        /// Used with a directory's key: an entry of the directory was created, deleted, renamed, moved into or out of
+        /// it, or had its attributes, size, or times changed. Read (and write) caching is broken, so directory leases
+        /// break to none ([MS-FSA] 2.1.4.12 with PARENT_OBJECT); see
+        /// <see cref="OpenCifsServerSharedState.BreakDirectoryCachingAsync" />.
+        /// </summary>
+        DirectoryChange = 4
     }
 }

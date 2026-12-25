@@ -15,6 +15,7 @@ namespace OpenCIFS.Security
         private static readonly Asn1Tag ContextOneTag = new Asn1Tag(TagClass.ContextSpecific, 1, true);
         private static readonly Asn1Tag ContextTwoTag = new Asn1Tag(TagClass.ContextSpecific, 2, true);
         private static readonly Asn1Tag ContextThreeTag = new Asn1Tag(TagClass.ContextSpecific, 3, true);
+        private static readonly Asn1Tag ContextFourTag = new Asn1Tag(TagClass.ContextSpecific, 4, true);
 
         /// <summary>
         /// Encode a SPNEGO <c>NegTokenInit</c> message.
@@ -40,6 +41,64 @@ namespace OpenCIFS.Security
             writer.PushSequence(ApplicationZeroTag);
             writer.WriteObjectIdentifier(SpnegoMechanismOid.Spnego);
             writer.WriteEncodedValue(negTokenInitChoice);
+            writer.PopSequence(ApplicationZeroTag);
+            return writer.Encode();
+        }
+
+        /// <summary>
+        /// Encode the <c>NegTokenInit2</c> hint a server sends in its SMB2 NEGOTIATE response ([MS-SPNG] 2.2.1, 3.2.5.2):
+        /// the GSS-API wrapper, the mechanism list in server preference order, and <c>negHints</c> with the hintName
+        /// <c>not_defined_in_RFC4178@please_ignore</c> that Windows and Samba send.
+        /// </summary>
+        /// <param name="mechanismTypes">Mechanism OIDs in server preference order. At least one.</param>
+        /// <returns>DER-encoded token bytes.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="mechanismTypes" /> is null.</exception>
+        /// <exception cref="ArgumentException"><paramref name="mechanismTypes" /> is empty.</exception>
+        public static byte[] EncodeNegTokenInit2(IReadOnlyList<string> mechanismTypes)
+        {
+            if (mechanismTypes == null)
+            {
+                throw new ArgumentNullException(nameof(mechanismTypes), "MechanismTypes cannot be null.");
+            }
+
+            if (mechanismTypes.Count == 0)
+            {
+                throw new ArgumentException("MechanismTypes cannot be empty.", nameof(mechanismTypes));
+            }
+
+            AsnWriter sequenceWriter = new AsnWriter(AsnEncodingRules.DER);
+            sequenceWriter.PushSequence();
+            AsnWriter mechanismTypesWriter = new AsnWriter(AsnEncodingRules.DER);
+            mechanismTypesWriter.PushSequence();
+
+            for (int index = 0; index < mechanismTypes.Count; index++)
+            {
+                mechanismTypesWriter.WriteObjectIdentifier(mechanismTypes[index]);
+            }
+
+            mechanismTypesWriter.PopSequence();
+            WriteExplicit(sequenceWriter, ContextZeroTag, mechanismTypesWriter.Encode());
+
+            // NegHints ::= SEQUENCE { hintName [0] GeneralString OPTIONAL, ... }; GeneralString is written by hand
+            // because System.Formats.Asn1 has no GeneralString writer.
+            byte[] hintName = System.Text.Encoding.ASCII.GetBytes("not_defined_in_RFC4178@please_ignore");
+            byte[] generalString = new byte[2 + hintName.Length];
+            generalString[0] = 0x1B;
+            generalString[1] = (byte)hintName.Length;
+            hintName.CopyTo(generalString, 2);
+            AsnWriter hintsWriter = new AsnWriter(AsnEncodingRules.DER);
+            hintsWriter.PushSequence();
+            WriteExplicit(hintsWriter, ContextZeroTag, generalString);
+            hintsWriter.PopSequence();
+            WriteExplicit(sequenceWriter, ContextThreeTag, hintsWriter.Encode());
+            sequenceWriter.PopSequence();
+
+            AsnWriter choiceWriter = new AsnWriter(AsnEncodingRules.DER);
+            WriteExplicit(choiceWriter, ContextZeroTag, sequenceWriter.Encode());
+            AsnWriter writer = new AsnWriter(AsnEncodingRules.DER);
+            writer.PushSequence(ApplicationZeroTag);
+            writer.WriteObjectIdentifier(SpnegoMechanismOid.Spnego);
+            writer.WriteEncodedValue(choiceWriter.Encode());
             writer.PopSequence(ApplicationZeroTag);
             return writer.Encode();
         }
@@ -92,7 +151,25 @@ namespace OpenCIFS.Security
 
                 if (sequence.HasData && sequence.PeekTag().HasSameClassAndValue(ContextThreeTag))
                 {
-                    token.MechanismListMic = ReadOctetString(sequence, ContextThreeTag);
+                    // [MS-SPNG] 2.2.1: in NegTokenInit2 field [3] is negHints (a SEQUENCE) and mechListMIC moves to
+                    // [4]; in the RFC 4178 NegTokenInit field [3] is mechListMIC (an OCTET STRING).
+                    AsnReader field = sequence.ReadSequence(ContextThreeTag);
+
+                    if (field.PeekTag().HasSameClassAndValue(Asn1Tag.Sequence))
+                    {
+                        field.ReadEncodedValue();
+                    }
+                    else
+                    {
+                        token.MechanismListMic = field.ReadOctetString();
+                    }
+
+                    field.ThrowIfNotEmpty();
+                }
+
+                if (sequence.HasData && sequence.PeekTag().HasSameClassAndValue(ContextFourTag))
+                {
+                    token.MechanismListMic = ReadOctetString(sequence, ContextFourTag);
                 }
 
                 sequence.ThrowIfNotEmpty();

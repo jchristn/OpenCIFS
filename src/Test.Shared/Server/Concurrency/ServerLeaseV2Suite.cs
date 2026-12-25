@@ -59,7 +59,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 cases.Add(Case("V2LeaseKeyForOtherFileIsInvalidParameter" + tag, "A V2 lease key already used for another file fails the CREATE with STATUS_INVALID_PARAMETER (" + tag + ", [MS-SMB2] 3.3.5.9.11)", token => V2LeaseKeyForOtherFileIsInvalidParameterAsync(dialect, token)));
                 cases.Add(Case("V2LeaseKeyReusableAfterDeleteOnClose" + tag, "A V2 lease key whose file was opened delete-on-close may be used for another file (" + tag + ", [MS-SMB2] 3.3.5.9.11)", token => V2LeaseKeyReusableAfterDeleteOnCloseAsync(dialect, token)));
                 cases.Add(Case("V2BreakCarriesNewEpoch" + tag, "A V2 lease break carries NewEpoch as the lease epoch plus one, and the next break adds one more (" + tag + ", [MS-SMB2] 3.3.4.7, 2.2.23.2)", token => V2BreakCarriesNewEpochAsync(dialect, token)));
-                cases.Add(Case("V2DirectoryRequestGetsNoLease" + tag, "Without SMB2_GLOBAL_CAP_DIRECTORY_LEASING a V2 lease request on a directory is granted no lease (" + tag + ", [MS-SMB2] 3.3.5.9.11)", token => V2DirectoryRequestGetsNoLeaseAsync(dialect, token)));
+                cases.Add(Case("V2DirectoryRequestGetsNoLease" + tag, "When the client does not set SMB2_GLOBAL_CAP_DIRECTORY_LEASING a V2 lease request on a directory is granted no lease (" + tag + ", [MS-SMB2] 3.3.5.9.11)", token => V2DirectoryRequestGetsNoLeaseAsync(dialect, token)));
                 cases.Add(Case("V2BreakAcrossInstancesCarriesNewEpoch" + tag, "A V2 lease held on one instance is broken by an open on another instance sharing the store, with NewEpoch set (" + tag + ", [MS-SMB2] 3.3.4.7)", token => V2BreakAcrossInstancesCarriesNewEpochAsync(dialect, token)));
             }
 
@@ -74,7 +74,7 @@ namespace OpenCIFS.Server.Tests.Shared
             cases.Add(Case("V2RequestIgnoredOnSmb21", "A V2 lease request on an SMB 2.1 connection is ignored and no lease is granted ([MS-SMB2] 3.3.5.9.11)", V2RequestIgnoredOnSmb21Async));
             cases.Add(Case("V1BreakCarriesZeroEpochOnSmb21", "An SMB 2.1 lease break carries NewEpoch zero ([MS-SMB2] 2.2.23.2, 3.3.4.7)", V1BreakCarriesZeroEpochOnSmb21Async));
             cases.Add(Case("V1BreakCarriesZeroEpochOnSmb3", "A V1 lease on an SMB 3.x connection breaks with NewEpoch zero ([MS-SMB2] 3.3.4.7)", V1BreakCarriesZeroEpochOnSmb3Async));
-            cases.Add(Case("DirectoryLeasingNotAdvertised", "The server does not advertise SMB2_GLOBAL_CAP_DIRECTORY_LEASING and does advertise SMB2_GLOBAL_CAP_LEASING ([MS-SMB2] 3.3.5.4)", DirectoryLeasingNotAdvertisedAsync));
+            cases.Add(Case("DirectoryLeasingNotAdvertised", "The server does not advertise SMB2_GLOBAL_CAP_DIRECTORY_LEASING to a client that does not set it and does advertise SMB2_GLOBAL_CAP_LEASING ([MS-SMB2] 3.3.5.4)", DirectoryLeasingNotAdvertisedAsync));
             return new TestSuiteDescriptor(suiteId: SuiteId, displayName: "Server SMB2 lease V2 and lease epochs", cases: cases);
         }
 
@@ -501,7 +501,7 @@ namespace OpenCIFS.Server.Tests.Shared
                 OpenCifsServerHost host = CreateServerHost(requireEncryptionForSmb3: false);
                 Smb2NegotiateResponse response = Negotiate(host, _LeaseDialects[index]);
                 TestAssertions.True((response.Capabilities & Smb2GlobalCapabilities.Leasing) != 0, "The server advertises SMB2_GLOBAL_CAP_LEASING for " + _LeaseDialects[index] + ".");
-                TestAssertions.True((response.Capabilities & Smb2GlobalCapabilities.DirectoryLeasing) == 0, "The server does not advertise SMB2_GLOBAL_CAP_DIRECTORY_LEASING for " + _LeaseDialects[index] + ".");
+                TestAssertions.True((response.Capabilities & Smb2GlobalCapabilities.DirectoryLeasing) == 0, "The server does not advertise SMB2_GLOBAL_CAP_DIRECTORY_LEASING for " + _LeaseDialects[index] + " when the client does not set it.");
             }
 
             return Task.CompletedTask;

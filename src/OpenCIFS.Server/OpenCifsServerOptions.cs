@@ -220,6 +220,110 @@ namespace OpenCIFS.Server
         public IOpenCifsCredentialResolver? CredentialResolver { get; set; }
 
         /// <summary>
+        /// Host acceptor that enables Kerberos session setup (SPNEGO with Kerberos V5, [MS-SMB2] 3.3.5.5, [MS-KILE]). It
+        /// supplies service keys and maps client principals to session identities; the server validates tickets and
+        /// authenticators itself. When set, the server offers the Kerberos OIDs (1.2.840.48018.1.2.2 and
+        /// 1.2.840.113554.1.2.2) beside NTLM in its NEGOTIATE response and accepts a Kerberos AP-REQ in SESSION_SETUP;
+        /// with <see cref="AuthenticationMechanism" /> set to <see cref="OpenCifsAuthenticationMechanism.Kerberos" />
+        /// it offers and accepts Kerberos only. See <see cref="OpenCifsKerberosKeytabAcceptor" /> and
+        /// docs/smb311-and-authentication.md.
+        /// Default value: <c>null</c> (Kerberos is not offered).
+        /// </summary>
+        public IOpenCifsKerberosAcceptor? KerberosAcceptor { get; set; }
+
+        /// <summary>
+        /// Largest difference allowed between the server clock and an authenticator's client time, and the slack applied
+        /// to ticket start and end times (RFC 4120 section 3.2.3, KRB_AP_ERR_SKEW). Replayed authenticators are detected
+        /// within this window.
+        /// Default value: 5 minutes. Minimum: 1 second. Maximum: 1 day.
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">Thrown when outside the range.</exception>
+        public TimeSpan KerberosMaximumClockSkew
+        {
+            get
+            {
+                return _KerberosMaximumClockSkew;
+            }
+            set
+            {
+                if (value < TimeSpan.FromSeconds(1) || value > TimeSpan.FromDays(1))
+                {
+                    throw new ArgumentOutOfRangeException(nameof(KerberosMaximumClockSkew), "KerberosMaximumClockSkew must be between 1 second and 1 day.");
+                }
+
+                _KerberosMaximumClockSkew = value;
+            }
+        }
+
+        /// <summary>
+        /// Cache of accepted Kerberos authenticators used to refuse replays (RFC 4120 section 3.2.3). Servers behind a
+        /// load balancer that accept the same service principal should share one implementation.
+        /// Default value: a new <see cref="OpenCifsKerberosInMemoryReplayCache" /> per options instance.
+        /// </summary>
+        /// <exception cref="ArgumentNullException">Thrown when set to <c>null</c>.</exception>
+        public IOpenCifsKerberosReplayCache KerberosReplayCache
+        {
+            get
+            {
+                return _KerberosReplayCache;
+            }
+            set
+            {
+                _KerberosReplayCache = value ?? throw new ArgumentNullException(nameof(KerberosReplayCache), "KerberosReplayCache cannot be null.");
+            }
+        }
+
+        /// <summary>
+        /// Kerberos encryption types accepted for tickets and session keys: aes256-cts-hmac-sha1-96 and
+        /// aes128-cts-hmac-sha1-96 (RFC 3962), and aes256-cts-hmac-sha384-192 and aes128-cts-hmac-sha256-128 (RFC 8009).
+        /// A ticket of another type fails with <c>SEC_E_NO_CREDENTIALS</c>. DES, triple DES, and RC4-HMAC are not
+        /// implemented and cannot be listed.
+        /// Default value: all four AES types.
+        /// </summary>
+        /// <exception cref="ArgumentNullException">Thrown when set to <c>null</c>.</exception>
+        /// <exception cref="ArgumentException">Thrown when empty, duplicated, or containing a type that is not implemented.</exception>
+        public IReadOnlyList<KerberosEncryptionType> KerberosEncryptionTypes
+        {
+            get
+            {
+                return _KerberosEncryptionTypes;
+            }
+            set
+            {
+                if (value == null)
+                {
+                    throw new ArgumentNullException(nameof(KerberosEncryptionTypes), "KerberosEncryptionTypes cannot be null.");
+                }
+
+                KerberosEncryptionType[] copy = new KerberosEncryptionType[value.Count];
+
+                for (int index = 0; index < value.Count; index++)
+                {
+                    KerberosEncryptionType type = value[index];
+
+                    if (!KerberosCryptography.IsSupported(type))
+                    {
+                        throw new ArgumentException("KerberosEncryptionTypes contains " + type + ", which is not implemented.", nameof(KerberosEncryptionTypes));
+                    }
+
+                    if (Array.IndexOf(copy, type, 0, index) >= 0)
+                    {
+                        throw new ArgumentException("KerberosEncryptionTypes cannot contain duplicates.", nameof(KerberosEncryptionTypes));
+                    }
+
+                    copy[index] = type;
+                }
+
+                if (copy.Length == 0)
+                {
+                    throw new ArgumentException("KerberosEncryptionTypes cannot be empty.", nameof(KerberosEncryptionTypes));
+                }
+
+                _KerberosEncryptionTypes = copy;
+            }
+        }
+
+        /// <summary>
         /// Share authorization for disk shares that do not name their own (<see cref="OpenCifsServerShare.Authorizer" />,
         /// <see cref="OpenCifsServerShareBuilder.WithAuthorizer(IOpenCifsShareAuthorizer?)" />), including the implicit
         /// share of <see cref="ShareName" /> and <see cref="SharePath" />. It decides at every TREE_CONNECT whether the
@@ -258,6 +362,20 @@ namespace OpenCIFS.Server
         /// Default value: <c>false</c>.
         /// </summary>
         public bool AllowWriteThroughWithoutNoIntermediateBuffering { get; set; }
+
+        /// <summary>
+        /// Whether the server supports directory leasing ([MS-SMB2] 3.3.5.4, 3.3.5.9.8, 3.3.5.9.11). When <c>true</c>,
+        /// <c>SMB2_GLOBAL_CAP_DIRECTORY_LEASING</c> is advertised on SMB 3.0, 3.0.2 and 3.1.1 connections whose client
+        /// sets it, and a lease requested on a directory open of such a connection is granted read caching, or read
+        /// and handle caching (write caching is never granted on a directory, [MS-FSA] 2.1.5.17). The lease is broken
+        /// to none when an entry of the directory is created, deleted, renamed into or out of it, or has its
+        /// attributes, size or times changed, unless the change is made through an open whose parent lease key is the
+        /// directory lease's key ([MS-FSA] 2.1.4.12 with PARENT_OBJECT, 2.1.4.12.2). A host that changes a directory
+        /// outside SMB breaks its leases with <see cref="OpenCifsServerSharedState.BreakDirectoryCachingAsync" />.
+        /// Every instance sharing one <see cref="SharedStateStore" /> must use the same value.
+        /// Default value: <c>true</c>.
+        /// </summary>
+        public bool EnableDirectoryLeasing { get; set; } = true;
 
         /// <summary>
         /// Whether SMB1 is enabled.
@@ -861,6 +979,11 @@ namespace OpenCIFS.Server
             {
                 throw new ArgumentException("RequireNtlmV2 cannot be false: NTLMv1 and LM authentication are not supported.", nameof(RequireNtlmV2));
             }
+
+            if (AuthenticationMechanism == OpenCifsAuthenticationMechanism.Kerberos && KerberosAcceptor == null)
+            {
+                throw new ArgumentException("AuthenticationMechanism Kerberos needs a KerberosAcceptor.", nameof(KerberosAcceptor));
+            }
         }
 
         private string _ServerName = "OpenCIFS";
@@ -888,6 +1011,15 @@ namespace OpenCIFS.Server
         private string _SharePath = "SampleShare";
         private OpenCifsAuthenticationMechanism _AuthenticationMechanism = OpenCifsAuthenticationMechanism.Ntlm;
         private string _GuestUserName = "Guest";
+        private TimeSpan _KerberosMaximumClockSkew = TimeSpan.FromMinutes(5);
+        private IOpenCifsKerberosReplayCache _KerberosReplayCache = new OpenCifsKerberosInMemoryReplayCache();
+        private KerberosEncryptionType[] _KerberosEncryptionTypes = new KerberosEncryptionType[]
+        {
+            KerberosEncryptionType.Aes256CtsHmacSha196,
+            KerberosEncryptionType.Aes128CtsHmacSha196,
+            KerberosEncryptionType.Aes256CtsHmacSha384192,
+            KerberosEncryptionType.Aes128CtsHmacSha256128
+        };
         private IOpenCifsShareAuthorizer _ShareAuthorizer = OpenCifsShareAccessPolicy.Default;
         private SmbCipherAlgorithmId[] _EncryptionCiphers = new SmbCipherAlgorithmId[]
         {

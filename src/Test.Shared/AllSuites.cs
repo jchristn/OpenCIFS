@@ -44,6 +44,7 @@
                 suites.Add(ServerSharedStateSuite.Create());
                 suites.Add(ServerCachingGrantSuite.Create());
                 suites.Add(ServerLeaseV2Suite.Create());
+                suites.Add(ServerDirectoryLeaseClusterSuite.Create());
                 suites.Add(ClusterDockerInteropSuite.Create());
                 suites.Add(DetachedDurableLeaseBreakSuite.Create());
                 suites.Add(ServerStressSuite.Create());

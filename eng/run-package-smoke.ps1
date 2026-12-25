@@ -217,11 +217,11 @@ $packageDefinitions = @(
         ProjectPath = "src/OpenCIFS.Security/OpenCIFS.Security.csproj"
         PackageId = "OpenCIFS.Security"
         ReadmeFile = "PackageReadme.md"
-        ExpectedDescription = "OpenCIFS NTLMv2, SPNEGO, SMB signing (HMAC-SHA256, AES-CMAC, AES-GMAC), SMB3 encryption (AES-CCM, AES-GCM), and key-derivation helpers."
+        ExpectedDescription = "OpenCIFS NTLMv2, Kerberos V5, SPNEGO, SMB signing (HMAC-SHA256, AES-CMAC, AES-GMAC), SMB3 encryption (AES-CCM, AES-GCM), and key-derivation helpers."
         RequiredReadmePhrases = @(
             "NTLMv2",
             '`OpenCIFS.Security` is an advanced dependency package.',
-            "Kerberos is not supported"
+            "DES, triple DES and RC4-HMAC are not implemented"
         )
     },
     [pscustomobject]@{
@@ -239,24 +239,24 @@ $packageDefinitions = @(
         ProjectPath = "src/OpenCIFS.Client/OpenCIFS.Client.csproj"
         PackageId = "OpenCIFS.Client"
         ReadmeFile = "PackageReadme.md"
-        ExpectedDescription = "Pure .NET SMB2 and SMB3 client library: SMB 2.0.2 through SMB 3.1.1, signing, encryption, leases, durable handles, and DFS referrals."
+        ExpectedDescription = "Pure .NET SMB2 and SMB3 client library: SMB 2.0.2 through SMB 3.1.1, NTLMv2 and Kerberos, signing, encryption, leases, durable handles, and DFS referrals."
         RequiredReadmePhrases = @(
             "OpenCifsClientBuilder",
             "Pure .NET SMB2 and SMB3 client library for OpenCIFS",
             "SMB 2.0.2 through SMB 3.1.1",
-            "Kerberos, multichannel, persistent handles, directory leases, and compression are not supported."
+            "Multichannel, persistent handles, directory leases, and compression are not supported."
         )
     },
     [pscustomobject]@{
         ProjectPath = "src/OpenCIFS.Server/OpenCIFS.Server.csproj"
         PackageId = "OpenCIFS.Server"
         ReadmeFile = "PackageReadme.md"
-        ExpectedDescription = "Pure .NET embeddable SMB2 and SMB3 server library: SMB 2.0.2 through SMB 3.1.1, pluggable async storage, and clustering through a shared-state store."
+        ExpectedDescription = "Pure .NET embeddable SMB2 and SMB3 server library: SMB 2.0.2 through SMB 3.1.1, NTLMv2 and Kerberos, directory leases, pluggable async storage, and clustering through a shared-state store."
         RequiredReadmePhrases = @(
             "OpenCifsServerBuilder",
             "Pure .NET embeddable SMB2 and SMB3 server library for OpenCIFS",
             'local `IPC$` / named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint',
-            "Kerberos, multichannel, persistent handles, directory leases, compression, and RDMA are not supported"
+            "Multichannel, persistent handles, compression, and RDMA are not supported"
         )
     }
 )

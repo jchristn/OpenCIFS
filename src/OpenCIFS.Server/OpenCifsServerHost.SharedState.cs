@@ -412,6 +412,14 @@ namespace OpenCIFS.Server
                     {
                         Smb2LeaseState existing = leaseRecord.OpenCount > 1 ? NormalizeLeaseState(leaseRecord.LeaseState) : Smb2LeaseState.None;
                         Smb2LeaseState wanted = NormalizeLeaseState(requestedLeaseState);
+
+                        if (openRecord.IsDirectory)
+                        {
+                            // [MS-FSA] 2.1.5.17: a directory takes only READ_CACHING or READ_CACHING|HANDLE_CACHING;
+                            // [MS-SMB2] 3.3.5.9.11 clears SMB2_LEASE_WRITE_CACHING for a directory, and the "Oplock
+                            // Acquisition" retry of 3.3.5.9 drops it for any other request.
+                            wanted &= ~Smb2LeaseState.WriteCaching;
+                        }
                         Smb2LeaseState granted;
 
                         if ((wanted & existing) != existing || wanted == existing)
@@ -1285,14 +1293,32 @@ namespace OpenCIFS.Server
                 return NtStatus.DeletePending;
             }
 
-            OpenCifsSharedFileState state = await _SharedState.GetFileStateAsync(OpenCifsServerSharedState.GetFileKey(fileSystem, fileId), cancellationToken).ConfigureAwait(false);
+            OpenCifsSharedFileKey key = OpenCifsServerSharedState.GetFileKey(fileSystem, fileId);
 
-            if (state.IsDeletePending)
+            for (int attempt = 0; ; attempt++)
             {
-                return NtStatus.DeletePending;
-            }
+                OpenCifsSharedFileState state = await _SharedState.GetFileStateAsync(key, cancellationToken).ConfigureAwait(false);
 
-            return HasSharingConflict(state, string.Empty, desiredAccess, shareAccess) ? NtStatus.SharingViolation : NtStatus.Success;
+                if (state.IsDeletePending)
+                {
+                    return NtStatus.DeletePending;
+                }
+
+                if (!HasSharingConflict(state, string.Empty, desiredAccess, shareAccess))
+                {
+                    return NtStatus.Success;
+                }
+
+                // [MS-FSA] 2.1.5.1.2: on a sharing violation the open breaks the handle caching of the file's opens
+                // (OPEN_BREAK_H, 2.1.4.12), waits for the breaks, and checks once more; a directory lease holder that
+                // closes its handle on the break lets the open succeed.
+                if (attempt == 0 && await BreakHoldersAsync(state, null, holder => Smb2LeaseState.HandleCaching, cancellationToken).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                return NtStatus.SharingViolation;
+            }
         }
 
         /// <summary>
@@ -1555,7 +1581,7 @@ namespace OpenCIFS.Server
                 return;
             }
 
-            await ReleaseFileHandleAsync(
+            bool deleted = await ReleaseFileHandleAsync(
                 durableOpenRecord.FileSystem,
                 durableOpenRecord.CallerContext,
                 handle,
@@ -1564,6 +1590,12 @@ namespace OpenCIFS.Server
                 durableOpenRecord.IsDirectory,
                 deleteNow,
                 cancellationToken).ConfigureAwait(false);
+
+            if (deleted || durableOpenRecord.WroteData)
+            {
+                // [MS-FSA] 2.1.5.5: the close changed the file's entry in its parent directory.
+                await BreakParentOfDetachedOpenAsync(durableOpenRecord, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 }

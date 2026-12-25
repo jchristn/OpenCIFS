@@ -2,18 +2,19 @@
 
 Generated from the compliance catalog in `src/Test.Shared/Compliance/Catalog` by the `Compliance-Inventory` suite (`OPENCIFS_WRITE_COMPLIANCE_MATRIX=1` rewrites it). Do not edit by hand.
 
-Each entry is one requirement: an SMB2 command, a status a command returns for a condition the spec names, a feature, an FSCTL, an information class, a structure encoding, the transport, NTLM, or client behavior. **Implemented** entries and **Declined** entries (optional features answered with the exact status the spec names) must have a case in every suite they apply to; the `Compliance-Inventory.EveryImplementedEntryHasACase` case fails otherwise. **Not implemented** entries have no observable behavior to test and are listed for completeness.
+Each entry is one requirement: an SMB2 command, a status a command returns for a condition the spec names, a feature, an FSCTL, an information class, a structure encoding, the transport, NTLM, Kerberos, or client behavior. **Implemented** entries and **Declined** entries (optional features answered with the exact status the spec names) must have a case in every suite they apply to; the `Compliance-Inventory.EveryImplementedEntryHasACase` case fails otherwise. **Not implemented** entries have no observable behavior to test and are listed for completeness.
 
 ## Coverage per suite
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 352 | 322 | 30 | 0 | 352 |
-| Compliance-SMB2-1 | 362 | 332 | 30 | 0 | 362 |
-| Compliance-SMB3-0 | 385 | 352 | 32 | 1 | 384 |
-| Compliance-SMB3-0-2 | 385 | 352 | 32 | 1 | 384 |
-| Compliance-SMB3-1-1 | 399 | 364 | 34 | 1 | 398 |
+| Compliance-SMB2-0-2 | 354 | 325 | 29 | 0 | 354 |
+| Compliance-SMB2-1 | 364 | 335 | 29 | 0 | 364 |
+| Compliance-SMB3-0 | 404 | 372 | 31 | 1 | 403 |
+| Compliance-SMB3-0-2 | 404 | 372 | 31 | 1 | 403 |
+| Compliance-SMB3-1-1 | 418 | 384 | 33 | 1 | 417 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
+| Compliance-Kerberos | 20 | 19 | 0 | 1 | 19 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
 
 ## Commands
@@ -178,7 +179,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.CAP.LARGE_MTU` | SMB2_GLOBAL_CAP_LARGE_MTU when multi-credit | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.CAP.MULTI_CHANNEL` | SMB2_GLOBAL_CAP_MULTI_CHANNEL clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server is not multichannel capable. |
 | `FEAT.CAP.PERSISTENT_HANDLES` | SMB2_GLOBAL_CAP_PERSISTENT_HANDLES clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server has no persistent handles. |
-| `FEAT.CAP.DIRECTORY_LEASING` | SMB2_GLOBAL_CAP_DIRECTORY_LEASING clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server grants no directory leases. |
+| `FEAT.CAP.DIRECTORY_LEASING` | SMB2_GLOBAL_CAP_DIRECTORY_LEASING on 3.x when the client sets it | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.CAP.ENCRYPTION` | SMB2_GLOBAL_CAP_ENCRYPTION only for 3.0 and 3.0.2 | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.CAP.NOTIFICATIONS` | SMB2_GLOBAL_CAP_NOTIFICATIONS clear | 2.2.4, 3.3.5.4 | x | x | x | x | x |  | Declined: The server sends no SERVER_TO_CLIENT_NOTIFICATION. |
 | `FEAT.SESSION.REAUTH` | Reauthentication of a valid session | 3.3.5.5, 3.3.5.5.2, 3.3.5.5.3 | x | x | x | x | x |  | Implemented: The server has no session expiry, so Session.State Expired (3.3.5.5 step 5) never occurs; the session stays Valid during the exchange and keeps its keys and security context. |
@@ -218,6 +219,26 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.PERSISTENT` | SMB2_DHANDLE_FLAG_PERSISTENT | 3.3.5.9.10 | - | - | x | x | x |  | Declined: No continuously available shares: the flag is never granted. |
 | `FEAT.CREATE.APP_INSTANCE` | SMB2_CREATE_APP_INSTANCE_ID and VERSION | 3.3.5.9.13 | - | - | x | x | x |  | Implemented |
 | `FEAT.CREATE.SVHDX` | SVHDX_OPEN_DEVICE_CONTEXT | 3.3.5.9.14 | - | - | n/i | n/i | n/i |  | Not implemented: IsSharedVHDSupported is FALSE; the context is ignored. |
+| `FEAT.DIRLEASE.NOT_BELOW_30` | No directory lease below SMB 3.0 | 3.3.5.4, 3.3.5.9.8 | x | x | - | - | - |  | Implemented |
+| `FEAT.DIRLEASE.CLIENT_CAP` | No directory leasing when the client does not set SMB2_GLOBAL_CAP_DIRECTORY_LEASING | 3.3.5.4 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.GRANT` | V2 directory lease: R or RH, never W | 3.3.5.9.11; [MS-FSA] 2.1.5.17 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.V1` | V1 directory lease at 3.x: R or RH, never W | 3.3.5.9.8; [MS-FSA] 2.1.5.17 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.NO_OPLOCK` | No oplock on a directory | 3.3.5.9; [MS-FSA] 2.1.5.17 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.NO_DURABLE` | DHnQ and DH2Q with a directory lease are ignored | 3.3.5.9.6, 3.3.5.9.10 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.CREATE` | Creating an entry breaks the directory lease to none | 3.3.4.7; [MS-FSA] 2.1.5.1.1, 2.1.4.12 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.NO_WAIT` | A directory lease break does not make the operation wait | [MS-FSA] 2.1.4.12 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.READ` | A read-only directory lease breaks without an acknowledgment | 3.3.4.7, 3.3.5.22.2 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.NO_BREAK` | Opening and reading an entry does not break the directory lease | [MS-FSA] 2.1.5.1.2, 2.1.5.3, 2.1.5.5 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.DELETE` | Deleting an entry breaks the directory lease at the final close | [MS-FSA] 2.1.5.5 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.RENAME` | A rename breaks the source and the destination directory leases | [MS-FSA] 2.1.5.15.12 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.SIZE` | End-of-file and allocation changes break the directory lease | [MS-FSA] 2.1.5.15.1, 2.1.5.15.5 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.BASIC` | Attribute changes and explicit times break the directory lease | [MS-FSA] 2.1.5.15.2 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.OVERWRITE` | An overwriting open breaks the directory lease | [MS-FSA] 2.1.5.1.2 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.CLOSE_AFTER_WRITE` | Closing an open that wrote breaks the directory lease | [MS-FSA] 2.1.5.5, 2.1.4.19 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.PARENT_KEY` | A change through an open with the directory's lease key as ParentLeaseKey does not break it | 3.3.5.9.11; [MS-FSA] 2.1.4.12.2 | - | - | x | x | x |  | Implemented |
+| `FEAT.DIRLEASE.BREAK.SHARING` | A sharing conflict on the directory breaks handle caching first | [MS-FSA] 2.1.5.1.2, 2.1.4.12 | - | - | x | x | x |  | Implemented |
+| `FEAT.RENAME.TARGET_BREAK` | A replacing rename breaks the target's oplock before failing for its opens | [MS-FSA] 2.1.5.15.12, 2.1.4.12 | x | x | x | x | x |  | Implemented |
+| `FEAT.RENAME.DEST_DIR_BREAK` | A sharing conflict on the rename destination directory breaks handle caching first | [MS-FSA] 2.1.5.15.12, 2.1.5.1.2 | - | - | x | x | x |  | Implemented |
 | `FEAT.SIGNING` | Message signing | 3.1.4.1, 3.3.4.1.1 | x | x | x | x | x |  | Implemented |
 | `FEAT.SIGNING.ALGORITHM` | Signing algorithm: HMAC-SHA256 (2.x), AES-128-CMAC (3.0, 3.0.2), negotiated (3.1.1) | 3.1.4.1, 3.3.5.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.SIGNING.OPTIONAL` | A signed request is verified and answered signed when signing is not required | 3.3.4.1.1, 3.3.5.2.4 | x | x | x | x | x |  | Implemented |
@@ -461,6 +482,26 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `SPNEGO.BAD_MECH_LIST_MIC` | A wrong client mechListMIC terminates the negotiation | [RFC4178] 5 | - | - | - | - | - | Compliance-NTLM x | Implemented |
 | `SPNEGO.NO_COMMON_MECH` | NegTokenInit without NTLM fails the session setup | [RFC4178] 3.2, [MS-SMB2] 3.3.5.5.3 | - | - | - | - | - | Compliance-NTLM x | Implemented |
 | `SPNEGO.NTLM_NOT_FIRST` | NTLM offered after Kerberos without an optimistic token: server selects NTLM and the exchange completes | [RFC4178] 3.2, 4.2.2, 5 | - | - | - | - | - | Compliance-NTLM x | Implemented |
+| `KRB.SPNEGO_ONE_LEG` | SPNEGO Kerberos with the AP-REQ as optimistic mechToken completes in one leg; supportedMech is the initiator's Kerberos OID | [MS-SMB2] 3.3.5.5.3, [MS-SPNG] 3.2.5.1, [RFC4178] 3.2 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.ENCTYPES` | Tickets and session keys in aes256 and aes128 cts-hmac-sha1-96 and in aes256-cts-hmac-sha384-192 and aes128-cts-hmac-sha256-128 | [RFC3962], [RFC8009] | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.RAW_TOKEN` | A Kerberos initial context token without SPNEGO is accepted and answered with the bare AP-REP token | [RFC4121] 4.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.TWO_LEG` | Kerberos selected without an optimistic token: accept-incomplete with supportedMech, then the AP-REQ in the next leg | [RFC4178] 3.2, 4.2.2 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.AP_REP` | An AP-REP (key usage 12, ctime and cusec echoed) when mutual authentication is requested, none otherwise | [RFC4120] 3.2.4, [RFC4121] 4.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.SESSION_KEY` | Session.SessionKey is the GSS key (initiator subkey), its first 16 bytes below SMB 3.0, and signing works on both sides | [MS-SMB2] 3.3.5.5.3, 3.2.5.3.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.OPTIMISTIC_IGNORED` | An optimistic token for a mechanism the server did not select is ignored | [RFC4178] 3.2 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.INVALID_TOKEN` | An undecodable AP-REQ or a token that is not an AP-REQ: SEC_E_INVALID_TOKEN | [MS-SMB2] 3.3.5.5.3, [RFC4121] 4.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.BAD_INTEGRITY` | A modified ticket (KRB_AP_ERR_BAD_INTEGRITY): STATUS_LOGON_FAILURE | [MS-SMB2] 3.3.5.5.3, [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.WRONG_KEY` | A ticket encrypted in another service key: STATUS_LOGON_FAILURE | [MS-SMB2] 3.3.5.5.3, [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.SKEW` | An authenticator outside KerberosMaximumClockSkew (KRB_AP_ERR_SKEW): STATUS_LOGON_FAILURE | [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.REPLAY` | A replayed authenticator (KRB_AP_ERR_REPEAT), also across connections sharing the replay cache: STATUS_LOGON_FAILURE | [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.ETYPE_NOSUPP` | A ticket in an encryption type not implemented or not enabled: SEC_E_NO_CREDENTIALS | [MS-SMB2] 3.3.5.5.3, [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.NO_KEY` | No service key for the principal or kvno (KRB_AP_ERR_NOKEY, KRB_AP_ERR_BADKEYVER): SEC_E_NO_CREDENTIALS | [MS-SMB2] 3.3.5.5.3, [RFC4120] 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.TICKET_TIME` | An expired, not yet valid or INVALID-flagged ticket: STATUS_LOGON_FAILURE | [RFC4120] 2.2, 3.2.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.STATUS.MAPPING_REFUSED` | A principal the host refuses to map: STATUS_LOGON_FAILURE | [MS-SMB2] 3.3.5.5.3 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.NEGOTIATE_HINT` | NEGOTIATE carries a NegTokenInit2 listing the mechanisms the server accepts when Kerberos is enabled | [MS-SPNG] 2.2.1, 3.2.5.2, [MS-SMB2] 3.3.5.4 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.OPTIONS` | Kerberos options validate their ranges and a Kerberos-only server needs an acceptor | OpenCifsServerOptions | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.CLIENT` | OpenCIFS.Client authenticates with a caller-supplied ticket, verifies the AP-REP and reauthenticates | [MS-SMB2] 3.2.4.2.3, 3.2.5.3.1 | - | - | - | - | - | Compliance-Kerberos x | Implemented |
+| `KRB.MECH_LIST_MIC` | mechListMIC when Kerberos is not the initiator's first mechanism | [RFC4178] 5, [MS-SPNG] 3.1.5.1 | - | - | - | - | - | Compliance-Kerberos n/i | Not implemented: Kerberos is selected only when the initiator lists it first, so no MIC exchange happens; a later Kerberos selection gets no MIC. |
 
 ## Client
 

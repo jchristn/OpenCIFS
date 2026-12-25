@@ -175,14 +175,47 @@ removed with the lease's last open.
   goes out on the oldest connection of that instance with the lease's ClientGuid and an authenticated session.
 - **Lease keys.** A lease key already used for another file fails the CREATE with `STATUS_INVALID_PARAMETER`, unless
   an open of the lease was created with `FILE_DELETE_ON_CLOSE` (`Lease.FileDeleteOnClose`).
-- **Directories.** The server does not advertise `SMB2_GLOBAL_CAP_DIRECTORY_LEASING`, and its object store does not
-  lease directories. [MS-SMB2] 3.3.5.9.8 and 3.3.5.9.11 then fall back to requesting a batch oplock, which [MS-FSA]
-  2.1.5.17 refuses for a directory, so a V1 or V2 lease request on a directory succeeds with OplockLevel
-  `SMB2_OPLOCK_LEVEL_NONE` and no lease response context (what smbtorture `smb2.lease.request` checks when the
-  capability is absent). A lease key already used for a file still fails a directory request with
-  `STATUS_INVALID_PARAMETER`.
+- **Directories.** See [Directory leases](#directory-leases).
 - **Limitation.** One client (ClientGuid) connected to two instances has two independent lease records for the
   same key, one on each instance, each with its own state and epoch.
+
+## Directory leases
+
+With `OpenCifsServerOptions.EnableDirectoryLeasing` (default `true`) the server advertises
+`SMB2_GLOBAL_CAP_DIRECTORY_LEASING` on SMB 3.0, 3.0.2 and 3.1.1 to a client that sets it in its NEGOTIATE request
+([MS-SMB2] 3.3.5.4), and grants leases on directory opens on such a connection.
+
+- **Grants.** A directory lease is READ_CACHING or READ_CACHING|HANDLE_CACHING ([MS-FSA] 2.1.5.17): write caching is
+  taken out of the request ([MS-SMB2] 3.3.5.9.11), so RWH and RH are granted RH and R is granted R. V1 and V2 lease
+  contexts are both handled on 3.x; below 3.0, and on a connection without the capability, a lease request on a
+  directory gets no lease and no oplock. An oplock request on a directory gets none. A durable handle request with a
+  directory lease is ignored ([MS-SMB2] 3.3.5.9.6, 3.3.5.9.10).
+- **Breaks.** Every change to a directory's entries breaks the directory's leases to none ([MS-FSA] 2.1.4.12 with
+  PARENT_OBJECT, BreakCacheState READ_CACHING|WRITE_CACHING): a file or subdirectory created in it (2.1.5.1.1), an open
+  that overwrites or supersedes one of its files, the close that deletes an entry (2.1.5.5 Phase 8), the close of an
+  open that wrote data (the entry's size and times are updated then, 2.1.5.5 Phase 3), FileEndOfFileInformation and
+  FileAllocationInformation (2.1.5.15.5, 2.1.5.15.1), FileBasicInformation that changes the attributes or sets a time
+  to an explicit value (2.1.5.15.2), and a rename, which breaks the source directory first and then the destination
+  directory when it differs (2.1.5.15.12). A read-handle lease breaks with `SMB2_NOTIFY_BREAK_LEASE_FLAG_ACK_REQUIRED`,
+  a read lease without it ([MS-SMB2] 3.3.4.7). No operation waits for these breaks (no HANDLE_CACHING in the break
+  mask), and within a request they are sent after the request's response.
+- **Parent lease key.** A change made through an open whose V2 lease request set `SMB2_LEASE_FLAG_PARENT_LEASE_KEY_SET`
+  does not break the directory lease with that key ([MS-FSA] 2.1.4.12.2; TargetOplockKey is the lease key and
+  ParentOplockKey the request's ParentLeaseKey). Keys are compared by value, without the ClientGuid, so the exemption
+  holds for opens made through any instance. An open without a parent key breaks every directory lease.
+- **Across instances.** Directory leases are kept and broken like file leases: the store records each open of the
+  directory with its lease key and caching state, and a change made through any instance breaks a lease granted by
+  another one through the store. The directory is found by the parent's stable file ID, recorded on the open at
+  CREATE, so it follows renames. Each change costs one store read of the parent's state (and a break request per
+  lease); with no directory leases the read finds nothing to break. Every instance that shares a store must use the
+  same `EnableDirectoryLeasing` value.
+- **Changes made outside SMB.** A host that changes a directory's entries through another protocol calls
+  `OpenCifsDirectTcpServer.BreakDirectoryCachingAsync(fileSystem, directoryFileId)` or
+  `OpenCifsServerSharedState.BreakDirectoryCachingAsync(OpenCifsSharedFileKey)` (or `BreakFileCachingAsync` with
+  `OpenCifsCachingBreakReason.DirectoryChange`), which breaks the directory's leases on every instance and returns the
+  number of opens broken without waiting for acknowledgments.
+- **Not covered.** The store has no hard links, so FileLinkInformation fails with `STATUS_NOT_SUPPORTED` and no
+  directory lease is broken for it; short names are not implemented (2.1.5.15.14).
 
 ## Telemetry
 

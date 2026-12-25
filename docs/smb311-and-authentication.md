@@ -58,7 +58,7 @@ With `RequireEncryptionForSmb3` (the default), SMB 3.x sessions are encrypted.
 
 ## Credentials
 
-Only NTLMv2 is accepted. NTLMv1, NTLM2 session security, and LM-only responses fail with `STATUS_LOGON_FAILURE`. An
+The server accepts NTLMv2 and, when a Kerberos acceptor is configured, Kerberos (see [Kerberos](#kerberos)). NTLMv1, NTLM2 session security, and LM-only responses fail with `STATUS_LOGON_FAILURE`. An
 unknown user, a wrong password, a declined resolver lookup, and a resolver exception all return the same
 `STATUS_LOGON_FAILURE` response. An unknown user is verified against a random decoy hash, so the work done is the same
 in every case. NTLMv2 proofs are compared in constant time.
@@ -117,6 +117,145 @@ It is passed to the authenticated-session callback (`OpenCifsServerAuthenticated
 tree-connect callback (`OpenCifsServerTreeConnectContext.Identity`), and it is available from
 `OpenCifsServerHost.TryGetSessionIdentity`. If the authenticated-session callback returns a status, the session setup
 fails with that status and no session is kept.
+
+## Kerberos
+
+The server accepts Kerberos V5 (RFC 4120, RFC 4121, [MS-KILE]) inside SPNEGO ([MS-SPNG]) and as a bare Kerberos
+initial context token. The Kerberos code is managed and has no dependencies: it does not use the system GSSAPI or
+SSPI, it does not read `/etc/krb5.conf` or `/etc/krb5.keytab`, and the server never talks to a KDC. The host supplies
+the service keys and decides who each client principal is.
+
+### Enabling Kerberos
+
+Set `OpenCifsServerOptions.KerberosAcceptor`, or call `OpenCifsServerBuilder.WithKerberos`, with an
+`IOpenCifsKerberosAcceptor`:
+
+```csharp
+IReadOnlyList<KerberosKeytabEntry> keytab = KerberosKeytab.ReadFile("/etc/opencifs/cifs.keytab");
+OpenCifsServerOptions options = new OpenCifsServerOptions
+{
+    KerberosAcceptor = new OpenCifsKerberosKeytabAcceptor(keytab, context =>
+        context.ClientRealm == "EXAMPLE.TEST"
+            ? new OpenCifsKerberosPrincipalMapping(context.ClientName.ToString(), "EXAMPLE", context.ClientPrincipal)
+            : null)
+};
+```
+
+The acceptor has two methods:
+
+- `GetServiceKeysAsync(OpenCifsKerberosKeyRequest)` returns the keys for the service principal the ticket names
+  (`ServiceRealm`, `ServiceName` such as `cifs/files.example.test`, `EncryptionType`, `KeyVersionNumber`). The request
+  also carries the connection's endpoints and the SMB 3.1.1 NETNAME context. A host can therefore keep different keys
+  per realm, per service name, or per virtual host.
+- `MapPrincipalAsync(OpenCifsKerberosPrincipalContext)` turns the authenticated client (realm, name, ticket times and
+  flags, authorization data) into an `OpenCifsKerberosPrincipalMapping`, which supplies the user name, domain, and
+  principal of the `OpenCifsServerSessionIdentity`. Return `null` to refuse the client.
+
+`OpenCifsKerberosKeytabAcceptor` serves keys from MIT keytab entries (`KerberosKeytab.Read` or `ReadFile` reads
+formats 0x0501 and 0x0502). By default it maps `name@REALM` to user `name` in domain `REALM`. Both methods are
+asynchronous and run before the SESSION_SETUP is processed, so a host can fetch keys from a remote store.
+
+Keys are chosen per ticket, not per share. SESSION_SETUP comes before TREE_CONNECT ([MS-SMB2] 3.3.5.5), so the share
+is not known when the ticket is checked. A host that needs different keys per share must give each share its own
+service principal (a host name) and pick the key by `ServiceName`.
+
+With `AuthenticationMechanism` left at `Ntlm` the server accepts both NTLM and Kerberos. With
+`OpenCifsAuthenticationMechanism.Kerberos` it accepts Kerberos only; validation then requires an acceptor.
+
+### Options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `KerberosAcceptor` | `null` | Enables Kerberos. Without it, Kerberos is neither offered nor accepted. |
+| `KerberosEncryptionTypes` | all four AES types | Ticket and session key encryption types the server accepts: aes256-cts-hmac-sha1-96 and aes128-cts-hmac-sha1-96 (RFC 3962), aes256-cts-hmac-sha384-192 and aes128-cts-hmac-sha256-128 (RFC 8009). DES, triple DES and RC4-HMAC are not implemented and cannot be listed. |
+| `KerberosMaximumClockSkew` | 5 minutes | Allowed difference between the authenticator time and the server clock, and slack on the ticket start and end times (1 second to 1 day). |
+| `KerberosReplayCache` | in-memory per options instance | Records accepted authenticators until they fall out of the skew window. Servers that share a service principal behind a load balancer should share one `IOpenCifsKerberosReplayCache`. |
+
+### Exchange ([MS-SMB2] 3.3.5.5, 3.3.5.5.3)
+
+- When Kerberos is enabled, the NEGOTIATE response carries a SPNEGO NegTokenInit2 ([MS-SPNG] 2.2.1, 3.2.5.2). It lists
+  MS-KRB5 (1.2.840.48018.1.2.2), KRB5 (1.2.840.113554.1.2.2), and NTLM unless the server is Kerberos only. Without an
+  acceptor the buffer stays empty, as before.
+- The server selects the first mechanism in the client's list that it supports ([RFC4178] 3.2). If that is Kerberos
+  and the optimistic mechToken is an AP-REQ, the session completes in one leg with STATUS_SUCCESS. The response is an
+  accept-completed negTokenResp whose supportedMech is the client's OID and whose responseToken is the AP-REP. If the
+  client sent no optimistic token, the server answers accept-incomplete with supportedMech Kerberos, and the AP-REQ
+  follows in the next leg. An optimistic token for a mechanism the server did not select is ignored.
+- A bare Kerberos token (RFC 4121 4.1, TOK_ID 01 00) is accepted as well, and the response is the bare AP-REP token.
+- Validation (RFC 4120 3.2.3) covers these checks:
+  - the protocol version and message type;
+  - no user-to-user tickets;
+  - a ticket encryption type that is enabled, and a service key for the realm, name, type and kvno;
+  - ticket decryption (key usage 2) and authenticator decryption (key usage 11) with the session key;
+  - the client name and realm in the authenticator match the ticket;
+  - the INVALID ticket flag is not set;
+  - the ticket start and end times, and the clock skew;
+  - the replay cache;
+  - the GSS checksum 0x8003 (RFC 4121 4.1.1);
+  - the host's mapping.
+- When the client requests mutual authentication (the AP option or the GSS flag), the server returns an AP-REP. It is
+  encrypted with key usage 12, echoes ctime and cusec, and carries a sequence number but no acceptor subkey. The GSS
+  session key is therefore the authenticator subkey, or the ticket session key when the client sent no subkey.
+  Session.SessionKey is its first 16 bytes. The SMB 3.x KDF uses those 16 bytes, and AES-256 ciphers use the full key
+  ([MS-SMB2] 3.3.5.5.3, 3.2.5.3.1). Below SMB 3.0 the signing key is those 16 bytes as well.
+- Reauthentication with Kerberos on an existing session ([MS-SMB2] 3.3.5.5.2) works the same way and keeps the
+  session's keys.
+
+### Status codes
+
+[MS-SMB2] 3.3.5.5.3 has the server return the error of the security subsystem. It says SEC_E_INVALID_TOKEN "SHOULD be
+treated as GSS_S_DEFECTIVE_TOKEN" and SEC_E_NO_CREDENTIALS as GSS_S_NO_CRED, and that other errors are GSS_S_FAILURE.
+OpenCIFS returns:
+
+| Condition | Kerberos error | SESSION_SETUP status |
+| --- | --- | --- |
+| AP-REQ cannot be decoded, wrong pvno or msg-type, Kerberos token that is not an AP-REQ | KRB_AP_ERR_BADVERSION, KRB_AP_ERR_MSG_TYPE | `SEC_E_INVALID_TOKEN` (0x80090308) |
+| Ticket encryption type not implemented or not in `KerberosEncryptionTypes` | KDC_ERR_ETYPE_NOSUPP | `SEC_E_NO_CREDENTIALS` (0x8009030E) |
+| No key for the service principal, or none with the ticket's kvno | KRB_AP_ERR_NOKEY, KRB_AP_ERR_BADKEYVER | `SEC_E_NO_CREDENTIALS` |
+| Ticket or authenticator does not decrypt (wrong service key, modified ticket) | KRB_AP_ERR_BAD_INTEGRITY, KRB_AP_ERR_MODIFIED | `STATUS_LOGON_FAILURE` |
+| Authenticator outside `KerberosMaximumClockSkew` | KRB_AP_ERR_SKEW | `STATUS_LOGON_FAILURE` |
+| Replayed authenticator | KRB_AP_ERR_REPEAT | `STATUS_LOGON_FAILURE` |
+| Ticket expired, not yet valid, or flagged INVALID | KRB_AP_ERR_TKT_EXPIRED, KRB_AP_ERR_TKT_NYV | `STATUS_LOGON_FAILURE` |
+| Client name in the authenticator differs from the ticket, user-to-user ticket, checksum other than 0x8003 | KRB_AP_ERR_BADMATCH, KRB_AP_ERR_METHOD, KRB_AP_ERR_INAPP_CKSUM | `STATUS_LOGON_FAILURE` |
+| Host mapping returns `null` or the acceptor throws | | `STATUS_LOGON_FAILURE` |
+
+Samba also returns STATUS_LOGON_FAILURE for every ticket failure. The server log names the Kerberos error.
+
+### Limitations
+
+- The server sends no mechListMIC for Kerberos. A MIC is needed only when the server selects a mechanism the client
+  did not list first ([RFC4178] 5). OpenCIFS selects Kerberos only when the client lists it first, so the case does not
+  arise. A client that lists NTLM first gets NTLM, which has its own MIC handling.
+- No acceptor subkey, no KRB-ERROR tokens (failures are SMB statuses only), and no DCE-style or user-to-user
+  exchanges.
+- PAC and other authorization data are passed to the mapping as `AuthorizationData` without being verified or
+  decoded.
+
+### Client
+
+`OpenCifsClientCredential` takes Kerberos as follows: set `AuthenticationMechanism` to
+`OpenCifsAuthenticationMechanism.Kerberos` and `KerberosCredential` to a service ticket the caller already holds. The
+client does not contact a KDC. A ticket can be read from an MIT credential cache:
+
+```csharp
+IReadOnlyList<KerberosCredential> cache = KerberosCredentialCache.ReadFile("/tmp/krb5cc_1000");
+KerberosCredential? ticket = KerberosCredentialCache.FindServiceCredential(
+    cache, new KerberosPrincipalName(KerberosPrincipalName.NameServiceInstance, new[] { "cifs", "files.example.test" }));
+await client.AuthenticateAsync(new OpenCifsClientCredential
+{
+    UserName = "alice",
+    UserDomain = "EXAMPLE.TEST",
+    AuthenticationMechanism = OpenCifsAuthenticationMechanism.Kerberos,
+    KerberosCredential = ticket
+});
+```
+
+The client sends SPNEGO with MS-KRB5 and KRB5 and the AP-REQ as the optimistic token. The AP-REQ has a fresh random
+subkey, the 0x8003 checksum, and mutual authentication requested. The client then requires and verifies the AP-REP
+(key usage 12, ctime and cusec), and takes the acceptor subkey, or else its own subkey, as the session key. It also
+handles a server that selects Kerberos in a second leg. `KerberosInitiatorContext` (OpenCIFS.Security) is the same
+initiator for callers that build their own exchange. Getting tickets from a KDC (AS-REQ and TGS-REQ) is not in scope.
+Use `kinit` and `kvno`, or another Kerberos client, to fill the cache.
 
 ## Session reauthentication
 
@@ -246,6 +385,9 @@ signing, and encryption with no client changes.
 | `Security-Smb311Vectors` | Microsoft preauth hash, KDF, signing, and transform vectors (AES-128-GCM and AES-128-CCM), plus AES-256 and GMAC reference values |
 | `Security-NegotiateContexts` | Every negotiate-context MUST, positive and malformed, with exact status codes |
 | `Security-NegotiateDialects` | Unrecognized values in the NEGOTIATE and VALIDATE_NEGOTIATE_INFO Dialects arrays: ignored, greatest common dialect selected, STATUS_NOT_SUPPORTED when none is common. Repeated dialects, undefined SecurityMode bits, and an all-zero ClientGuid are accepted as received |
+| `Security-KerberosCryptography` | RFC 3961 n-fold, RFC 3962 and RFC 8009 string-to-key and encryption vectors, keytab and ticket codec round trips |
+| `Compliance-Kerberos` | Kerberos SESSION_SETUP for each AES type, raw and two-leg exchanges, the AP-REP, every status in the table above, the NEGOTIATE hint, options, and OpenCIFS.Client at SMB 3.1.1 and 2.1 |
+| `Security-KerberosDockerInterop` (tag `docker`) | An MIT KDC in Docker: `smbclient --use-kerberos=required` with a ticket of each AES type, a wrong service key (NT_STATUS_LOGON_FAILURE), OpenCIFS.Client with a ticket from an MIT credential cache, and `mount.cifs sec=krb5`. The mount case skips on kernels built without CONFIG_CIFS_UPCALL, which includes Docker Desktop's |
 | `Security-SessionSetup` | Resolver, NTLMv1 and LM refusal, guest and anonymous policy, identity, and session preauth keys |
 | `Security-Smb311Loopback` | OpenCIFS.Client against the direct-TCP server with each cipher and signing algorithm |
 | `Security-DockerInterop` (tag `docker`) | smbclient `-m SMB3_11` with each encryption and signing algorithm, `mount.cifs vers=3.1.1,seal`, Python smbprotocol, and OpenCIFS.Client against Samba smbd restricted to each cipher and signing algorithm |

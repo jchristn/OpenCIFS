@@ -245,6 +245,19 @@ namespace OpenCIFS.Protocol
         LogonFailure = 0xC000006D,
 
         /// <summary>
+        /// The security token is not valid. <c>SEC_E_INVALID_TOKEN</c> ([MS-ERREF] 2.1). [MS-SMB2] 3.3.5.5.3 returns it
+        /// for GSS_S_DEFECTIVE_TOKEN, for example a Kerberos AP-REQ that does not decode.
+        /// </summary>
+        SecInvalidToken = 0x80090308,
+
+        /// <summary>
+        /// No credentials are available in the security package. <c>SEC_E_NO_CREDENTIALS</c> ([MS-ERREF] 2.1).
+        /// [MS-SMB2] 3.3.5.5.3 returns it for GSS_S_NO_CRED, for example a Kerberos ticket for which the server holds no
+        /// usable service key.
+        /// </summary>
+        SecNoCredentials = 0x8009030E,
+
+        /// <summary>
         /// Disk full. <c>STATUS_DISK_FULL</c>.
         /// </summary>
         DiskFull = 0xC000007F,

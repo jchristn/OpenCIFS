@@ -22,6 +22,10 @@ param(
     # Wall-clock bound for one smbtorture suite, then for one subtest when a suite is resumed after a hang.
     [int]$SuiteTimeoutSeconds = 600,
     [int]$SubtestTimeoutSeconds = 120,
+    # Debian release of the smbtorture image: bookworm (Samba 4.17, the default) or trixie (Samba 4.22, which has
+    # smb2.dirlease and the later smb2.lease subtests).
+    [ValidateSet("bookworm", "trixie")]
+    [string]$SambaRelease = "bookworm",
     [switch]$KeepImages
 )
 
@@ -42,7 +46,7 @@ param(
 # running is recorded as a failure with outcome "timeout" (or "crash" when smbtorture exits mid-subtest, for example
 # on a client panic), and the suite's remaining subtests run one at a time.
 #
-# Docker objects created (all removed at the end): images <prefix>-server:1 and <prefix>:bookworm (kept with
+# Docker objects created (all removed at the end): images <prefix>-server:1 and <prefix>:<SambaRelease> (kept with
 # -KeepImages), network <prefix>-net, containers <prefix>-server and <prefix>-client-*.
 
 $ErrorActionPreference = "Stop"
@@ -85,7 +89,7 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 # Docker image and container names must be lowercase.
 $NamePrefix = $NamePrefix.ToLowerInvariant()
 $serverImage = "$NamePrefix-server:1"
-$tortureImage = "${NamePrefix}:bookworm"
+$tortureImage = "${NamePrefix}:$SambaRelease"
 $networkName = "$NamePrefix-net"
 $serverContainer = "$NamePrefix-server"
 $serverAlias = "opencifs"
@@ -373,7 +377,7 @@ $totals = @()
 try {
     Remove-OpenCifsConformanceDockerObjects -Prefix $NamePrefix -NetworkName $networkName
     Build-OpenCifsConformanceServerImage -RepositoryRoot $repositoryRoot -ImageName $serverImage -OutputDirectory $OutputDirectory -Configuration $Configuration -Framework $Framework
-    & docker build -t $tortureImage (Join-Path $PSScriptRoot "docker/smbtorture") | Out-Host
+    & docker build -t $tortureImage --build-arg "DEBIAN_RELEASE=$SambaRelease" (Join-Path $PSScriptRoot "docker/smbtorture") | Out-Host
     Assert-OpenCifsConformanceExitCode "Building the smbtorture image failed."
     & docker network create $networkName | Out-Null
     Assert-OpenCifsConformanceExitCode "Creating the Docker network failed."

@@ -331,6 +331,9 @@ namespace OpenCIFS.Server
             }
 
             OpenCifsServerTelemetry.RecordIoBytes(request.DataBuffer.Length, write: true);
+
+            // [MS-FSA] 2.1.5.4 notes the modification (2.1.4.17); the parent's entry is updated when the open is closed.
+            openRecord.WroteData = true;
             PublishModifiedNotification(openRecord.FullPath, FileNotifyChangeFilter.Size | ToChangeNotifyFilter(timestampUpdates));
             Smb2WriteResponse response = new Smb2WriteResponse
             {
@@ -1017,7 +1020,10 @@ namespace OpenCIFS.Server
                     ClientGuid = _NegotiatedClientGuid,
                     CreateOptions = openRecord.CreateOptions,
                     SharedOpenId = openRecord.SharedOpenId,
-                    FileKey = openRecord.FileKey
+                    FileKey = openRecord.FileKey,
+                    ParentFileId = openRecord.ParentFileId,
+                    ParentLeaseKey = openRecord.ParentLeaseKey,
+                    WroteData = openRecord.WroteData
                 };
 
                 // The open stays in the store, with its share mode and locks, marked detached until it is reclaimed
@@ -1150,6 +1156,7 @@ namespace OpenCIFS.Server
 
             // A request still running on the handle finishes before the handle goes away.
             await openRecord.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            bool changedParentEntry = false;
 
             try
             {
@@ -1205,7 +1212,7 @@ namespace OpenCIFS.Server
 
                 IOpenCifsFileHandle handle = openRecord.Handle;
                 openRecord.Handle = null;
-                await ReleaseFileHandleAsync(
+                bool deleted = await ReleaseFileHandleAsync(
                     openRecord.FileSystem,
                     openRecord.CallerContext!,
                     handle,
@@ -1214,14 +1221,26 @@ namespace OpenCIFS.Server
                     openRecord.IsDirectory,
                     deleteNow,
                     cancellationToken).ConfigureAwait(false);
+
+                // [MS-FSA] 2.1.5.5: a close that deletes the link (Phase 8, LinkDeleted or FileDeleted), or that updates
+                // the duplicated information of a file written through this open (Phase 3, 2.1.4.19), changes the
+                // parent's entry, and the parent's oplock is checked with PARENT_OBJECT (2.1.4.12; footnote <42>:
+                // Windows 8 and later treat CLOSE as a parent-object operation).
+                changedParentEntry = deleted || openRecord.WroteData;
             }
             finally
             {
                 openRecord.Gate.Release();
             }
+
+            if (changedParentEntry)
+            {
+                // The open's gate is released first: the break may wait on the parent's opens, never on this one.
+                await BreakParentDirectoryLeasesAsync(openRecord, CancellationToken.None).ConfigureAwait(false);
+            }
         }
 
-        private async Task ReleaseFileHandleAsync(
+        private async Task<bool> ReleaseFileHandleAsync(
             IOpenCifsFileSystem fileSystem,
             OpenCifsServerCallerContext callerContext,
             IOpenCifsFileHandle handle,
@@ -1270,6 +1289,8 @@ namespace OpenCIFS.Server
             {
                 PublishNameChangeNotification(fullPath, isDirectory, FileNotifyAction.Removed);
             }
+
+            return deleted;
         }
 
         internal async Task ReleaseExpiredDurableOpensAsync(CancellationToken cancellationToken)
@@ -1292,7 +1313,7 @@ namespace OpenCIFS.Server
 
                 IOpenCifsFileHandle handle = durableOpenRecord.Handle;
                 durableOpenRecord.Handle = null;
-                await ReleaseFileHandleAsync(
+                bool deleted = await ReleaseFileHandleAsync(
                     durableOpenRecord.FileSystem,
                     durableOpenRecord.CallerContext,
                     handle,
@@ -1301,6 +1322,12 @@ namespace OpenCIFS.Server
                     durableOpenRecord.IsDirectory,
                     deleteNow,
                     cancellationToken).ConfigureAwait(false);
+
+                if (deleted || durableOpenRecord.WroteData)
+                {
+                    // [MS-FSA] 2.1.5.5: the close changed the file's entry in its parent directory (see CloseOpenRecordAsync).
+                    await BreakParentOfDetachedOpenAsync(durableOpenRecord, cancellationToken).ConfigureAwait(false);
+                }
             }
         }
 

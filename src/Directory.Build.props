@@ -9,7 +9,7 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <LangVersion>latest</LangVersion>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true' or '$(Configuration)' == 'Release'">true</ContinuousIntegrationBuild>
-    <Version>0.3.1</Version>
+    <Version>0.4.0</Version>
     <Company>OpenCIFS Contributors</Company>
     <Authors>OpenCIFS Contributors</Authors>
     <Copyright>(c)2026 Joel Christner</Copyright>
@@ -20,7 +20,7 @@
     <PackageProjectUrl>https://github.com/jchristn/OpenCIFS</PackageProjectUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
-    <PackageReleaseNotes>0.3.1: client interoperability fixes against Windows file servers (tolerate the alignment padding Windows adds to FILE_ALL_INFORMATION/FILE_NAME_INFORMATION query responses; treat a Windows STATUS_INTERNAL_ERROR on a compounded flush as non-fatal once the write is acknowledged); server fixes: CHANGE_NOTIFY on a delete-pending directory completes with STATUS_DELETE_PENDING, pathnames over 32,760 characters are refused, and the local file system on Windows overwrites HIDDEN or SYSTEM files and keeps trailing-dot, trailing-space and DOS device names distinct. 0.3.0: SMB 3.1.1 on by default (SHA-512 preauth integrity, AES-128 and AES-256 GCM and CCM encryption, AES-GMAC signing); a pluggable async storage seam (IOpenCifsFileSystem) with local-disk and in-memory file systems; concurrent request processing; clustering through a shared-state store (IOpenCifsSharedStateStore); lease V2, session reauthentication, app instance IDs; per-dialect compliance suites and smbtorture, smbclient and mount.cifs conformance lanes; native AOT. Breaking changes are listed in https://github.com/jchristn/OpenCIFS/blob/main/CHANGELOG.md.</PackageReleaseNotes>
+    <PackageReleaseNotes>0.4.0: SMB 3 directory leases on the server (READ and READ-HANDLE caching on directory opens, broken for every change to the directory's entries, across instances that share a state store); Kerberos V5 for SMB on both sides with no new dependency (server acceptor over an MIT keytab or your own key source, AES-SHA1 and AES-SHA2 encryption types, mutual authentication; client authentication with a service ticket the caller holds); fixes to replacing renames onto open files, SPNEGO NegTokenInit2 decoding, and Session.SessionKey truncation below SMB 3.0. 0.3.1: client interoperability fixes against Windows file servers and server fixes for CHANGE_NOTIFY on delete-pending directories, long pathnames, and Windows local file system names. 0.3.0: SMB 3.1.1 by default, a pluggable async storage seam, concurrent request processing, clustering through a shared-state store, lease V2, and native AOT. Breaking changes are listed in https://github.com/jchristn/OpenCIFS/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
 

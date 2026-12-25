@@ -23,7 +23,6 @@ namespace OpenCIFS.Build
 
         private static readonly string[] _CommonUnsupportedTopics =
         {
-            "Kerberos",
             "multichannel",
             "persistent handles",
             "compression",
@@ -48,12 +47,12 @@ namespace OpenCIFS.Build
             new PackageRule(
                 packageId: "OpenCIFS.Security",
                 relativeProjectPath: Path.Combine("src", "OpenCIFS.Security", "OpenCIFS.Security.csproj"),
-                expectedDescription: "OpenCIFS NTLMv2, SPNEGO, SMB signing (HMAC-SHA256, AES-CMAC, AES-GMAC), SMB3 encryption (AES-CCM, AES-GCM), and key-derivation helpers.",
-                requiredTagTokens: new[] { "smb", "smb3", "cifs", "security", "ntlm", "spnego", "signing", "encryption" },
+                expectedDescription: "OpenCIFS NTLMv2, Kerberos V5, SPNEGO, SMB signing (HMAC-SHA256, AES-CMAC, AES-GMAC), SMB3 encryption (AES-CCM, AES-GCM), and key-derivation helpers.",
+                requiredTagTokens: new[] { "smb", "smb3", "cifs", "security", "ntlm", "kerberos", "spnego", "signing", "encryption" },
                 requiredReadmePhrases: new[]
                 {
                     "`OpenCIFS.Security` is an advanced dependency package.",
-                    "Kerberos is not supported",
+                    "DES, triple DES and RC4-HMAC are not implemented",
                     "is alpha software",
                 },
                 unsupportedReadmeTopics: _CommonUnsupportedTopics),
@@ -72,27 +71,27 @@ namespace OpenCIFS.Build
             new PackageRule(
                 packageId: "OpenCIFS.Client",
                 relativeProjectPath: Path.Combine("src", "OpenCIFS.Client", "OpenCIFS.Client.csproj"),
-                expectedDescription: "Pure .NET SMB2 and SMB3 client library: SMB 2.0.2 through SMB 3.1.1, signing, encryption, leases, durable handles, and DFS referrals.",
+                expectedDescription: "Pure .NET SMB2 and SMB3 client library: SMB 2.0.2 through SMB 3.1.1, NTLMv2 and Kerberos, signing, encryption, leases, durable handles, and DFS referrals.",
                 requiredTagTokens: new[] { "smb", "smb2", "smb3", "cifs", "client", "fileshare", "dotnet" },
                 requiredReadmePhrases: new[]
                 {
                     "Pure .NET SMB2 and SMB3 client library for OpenCIFS",
                     "SMB 2.0.2 through SMB 3.1.1",
-                    "Kerberos, multichannel, persistent handles, directory leases, and compression are not supported.",
+                    "Multichannel, persistent handles, directory leases, and compression are not supported.",
                     "is alpha software",
                 },
                 unsupportedReadmeTopics: _CommonUnsupportedTopics),
             new PackageRule(
                 packageId: "OpenCIFS.Server",
                 relativeProjectPath: Path.Combine("src", "OpenCIFS.Server", "OpenCIFS.Server.csproj"),
-                expectedDescription: "Pure .NET embeddable SMB2 and SMB3 server library: SMB 2.0.2 through SMB 3.1.1, pluggable async storage, and clustering through a shared-state store.",
+                expectedDescription: "Pure .NET embeddable SMB2 and SMB3 server library: SMB 2.0.2 through SMB 3.1.1, NTLMv2 and Kerberos, directory leases, pluggable async storage, and clustering through a shared-state store.",
                 requiredTagTokens: new[] { "smb", "smb2", "smb3", "cifs", "server", "fileserver", "dotnet" },
                 requiredReadmePhrases: new[]
                 {
                     "Pure .NET embeddable SMB2 and SMB3 server library for OpenCIFS",
                     "SMB 2.0.2 through SMB 3.1.1",
                     "`IOpenCifsFileSystem`",
-                    "Kerberos, multichannel, persistent handles, directory leases, compression, and RDMA are not supported",
+                    "Multichannel, persistent handles, compression, and RDMA are not supported",
                     "is alpha software",
                 },
                 unsupportedReadmeTopics: _CommonUnsupportedTopics),

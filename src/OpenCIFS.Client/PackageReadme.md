@@ -2,10 +2,11 @@
 
 Pure .NET SMB2 and SMB3 client library for OpenCIFS: dialects SMB 2.0.2 through SMB 3.1.1, signing, encryption, leases, durable handles, and DFS referrals, with no native dependencies.
 
-OpenCIFS 0.3.0 is alpha software: the public API can still change between 0.x releases.
+OpenCIFS 0.4.0 is alpha software: the public API can still change between 0.x releases.
 
 ## Scope
 
+- Kerberos authentication with a service ticket the caller supplies (`OpenCifsClientCredential.KerberosCredential`, for example from an MIT credential cache), verifying the server's AP-REP
 - NTLMv2 authentication over direct TCP, with session reauthentication (`ReauthenticateAsync`, and an automatic retry after `STATUS_NETWORK_SESSION_EXPIRED`)
 - SMB 3.1.1 by default: SHA-512 preauthentication integrity, AES-128-GCM, AES-128-CCM, AES-256-GCM and AES-256-CCM encryption, AES-GMAC, AES-CMAC and HMAC-SHA256 signing; SMB 3.0 and 3.0.2 secure-negotiate validation
 - tree connect, open, read, write, query, set, enumerate, rename, and delete through grouped path-first `Files`, `Directories`, `Metadata`, and `Locks` APIs
@@ -82,7 +83,7 @@ For normal integration work, stay on `OpenCifsClientBuilder` -> `OpenCifsClient`
 
 Server-returned SMB failures raise `OpenCifsStatusException` with the SMB2 command, NTSTATUS, decoded error data, and normalized `OpenCifsErrorCategory`. RPC-service failures raise `OpenCifsClientRpcException`, lifecycle misuse raises `OpenCifsClientStateException`, and malformed server behavior raises `OpenCifsClientProtocolException`.
 
-Kerberos, multichannel, persistent handles, directory leases, and compression are not supported. The client is checked on the wire against the repository's per-dialect compliance suites, and end to end against Samba in Docker.
+Multichannel, persistent handles, directory leases, and compression are not supported. The client is checked on the wire against the repository's per-dialect compliance suites, and end to end against Samba in Docker.
 
 ## Observability
 
