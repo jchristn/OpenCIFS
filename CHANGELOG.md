@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] - 2026-12-26
+
+Package version `0.4.0` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.Transport`, `OpenCIFS.Client`, and `OpenCIFS.Server`. Three features close the largest gaps a Windows shop would notice. The server now grants SMB 3 directory leases, so Windows clients can cache directory listings and stop re-querying a folder nobody changed, and every change to a directory's entries breaks those leases on every instance that shares the state store. Both sides now speak Kerberos V5 for SMB in managed code with no new dependency: the server accepts tickets through a key source you supply (an MIT keytab ships in the box), and the client authenticates with a service ticket you already hold. A file system that keeps snapshots can now serve them as previous versions, read-only, to list, open and copy back. The checks behind these features also found a handful of server and SPNEGO bugs, fixed below. Existing code keeps working: directory leasing is on by default but can be turned off with `EnableDirectoryLeasing`, Kerberos is off until you configure an acceptor, and previous versions are off until the file system supports them. The libraries remain alpha and the 0.x API can still change between releases.
 
 ### Added
 
@@ -13,17 +15,6 @@
 - **Client: previous versions.** `OpenCifsShareSession.PreviousVersions` (`ListAsync`, `OpenReadAsync`, `ReadAllBytesAsync`, `EnumerateDirectoryAsync`), `OpenCifsClientConnection.OpenPreviousVersionAsync` and `EnumerateSnapshotsAsync`, each with a `Try` twin, and `OpenCifsClientSession.CreatePreviousVersionCreateRequest`.
 - **Protocol.** `Smb2CreateTimewarpContext`, `NtStatus.MediaWriteProtected`, and on `SrvSnapshotArray` the `SnapshotArraySize` property, `FormatToken` and `TryParseToken`. `SrvSnapshotArray.ReadFrom` now reads the size-only form, which it rejected.
 - **Tests.** `PreviousVersions.*` cases at every dialect (`FEAT.TWRP.*` in `docs/compliance-matrix.md`), `Server-PreviousVersions`, and `Server-PreviousVersions-Docker` with `smbclient`, `mount.cifs -o snapshot=` and `smbinfo list-snapshots`. Windows clients have not been tested.
-
-### Changed
-
-- **Server: FileAlternateNameInformation is `STATUS_NOT_SUPPORTED`** instead of `STATUS_OBJECT_NAME_NOT_FOUND`. No store has short names, and [MS-SMB2] 3.3.5.20.1 gives that status for data the store does not support. `smbclient allinfo` stopped at the old status and now runs to the end.
-
-## [0.4.0] - 2026-12-25
-
-Package version `0.4.0` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.Transport`, `OpenCIFS.Client`, and `OpenCIFS.Server`. Two features close the largest gaps a Windows shop would notice. The server now grants SMB 3 directory leases, so Windows clients can cache directory listings and stop re-querying a folder nobody changed, and every change to a directory's entries breaks those leases on every instance that shares the state store. Both sides now speak Kerberos V5 for SMB in managed code with no new dependency: the server accepts tickets through a key source you supply (an MIT keytab ships in the box), and the client authenticates with a service ticket you already hold. The checks behind these features also found a handful of server and SPNEGO bugs, fixed below. Existing code keeps working: directory leasing is on by default but can be turned off with `EnableDirectoryLeasing`, and Kerberos is off until you configure an acceptor. The libraries remain alpha and the 0.x API can still change between releases.
-
-### Added
-
 - **Server: SMB 3 directory leases.** The server advertises `SMB2_GLOBAL_CAP_DIRECTORY_LEASING` on SMB 3.0, 3.0.2 and 3.1.1 when the client sets it ([MS-SMB2] 3.3.5.4) and grants READ_CACHING and READ_CACHING|HANDLE_CACHING leases on directory opens, V1 or V2, never write caching ([MS-SMB2] 3.3.5.9.8, 3.3.5.9.11; [MS-FSA] 2.1.5.17). The leases break to none for every change to the directory's entries ([MS-FSA] 2.1.4.12 with PARENT_OBJECT): create, overwrite and supersede, the close that deletes an entry, the close of an open that wrote data, end-of-file and allocation changes, attribute changes and explicit times (2.1.5.15.2), and a rename out of or into the directory (source first, then destination). A change made through an open whose V2 lease carries the directory's lease key as ParentLeaseKey does not break it ([MS-FSA] 2.1.4.12.2). Breaks do not make the operation wait, are sent after the response of the request that caused them, and go through the shared-state store, so a change made through one instance breaks a lease granted by another. A durable handle request with a directory lease is ignored ([MS-SMB2] 3.3.5.9.6, 3.3.5.9.10). See `docs/clustering.md`.
 - **Server API.** `OpenCifsServerOptions.EnableDirectoryLeasing` (default `true`; every instance sharing a store must use the same value), `OpenCifsServerSharedState.BreakDirectoryCachingAsync(OpenCifsSharedFileKey, CancellationToken)` and `OpenCifsDirectTcpServer.BreakDirectoryCachingAsync(IOpenCifsFileSystem, ulong, CancellationToken)` for a host that changes a directory outside SMB, and `OpenCifsCachingBreakReason.DirectoryChange`.
 - **Tests.** Directory lease compliance cases at every dialect (`FEAT.DIRLEASE.*` in `docs/compliance-matrix.md`), a `Server-DirectoryLeaseCluster` suite for breaks across instances and the external entry point, and `eng/run-smbtorture.ps1 -SambaRelease trixie`, which runs smbtorture from Samba 4.22 (the first with `smb2.dirlease`). The per-dialect expected-failures files list the `smb2.dirlease` and newer `smb2.lease` subtests that fail, each with its reason.
@@ -52,6 +43,7 @@ Package version `0.4.0` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.
 
 ### Changed
 
+- **Server: FileAlternateNameInformation is `STATUS_NOT_SUPPORTED`** instead of `STATUS_OBJECT_NAME_NOT_FOUND`. No store has short names, and [MS-SMB2] 3.3.5.20.1 gives that status for data the store does not support. `smbclient allinfo` stopped at the old status and now runs to the end.
 - **Server: directory lease requests.** A lease request on a directory over SMB 3.x on a connection that negotiated directory leasing is now granted instead of answered with `SMB2_OPLOCK_LEVEL_NONE`. `FEAT.CAP.DIRECTORY_LEASING` moves from Declined to Implemented in the compliance matrix.
 
 ### Fixed
