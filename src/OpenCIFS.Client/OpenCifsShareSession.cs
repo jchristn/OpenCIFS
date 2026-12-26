@@ -18,6 +18,7 @@
             Directories = new OpenCifsShareDirectoryOperations(this);
             Metadata = new OpenCifsShareMetadataOperations(this);
             Locks = new OpenCifsShareLockOperations(this);
+            PreviousVersions = new OpenCifsSharePreviousVersionOperations(this);
         }
 
         /// <summary>
@@ -50,6 +51,11 @@
         /// Grouped locking operations.
         /// </summary>
         public OpenCifsShareLockOperations Locks { get; }
+
+        /// <summary>
+        /// Grouped operations on previous versions (shadow copies).
+        /// </summary>
+        public OpenCifsSharePreviousVersionOperations PreviousVersions { get; }
 
         /// <summary>
         /// Query bounded DFS referrals for a share-relative DFS namespace path through the current OpenCIFS session.

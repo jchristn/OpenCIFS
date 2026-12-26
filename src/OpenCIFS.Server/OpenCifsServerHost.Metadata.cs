@@ -361,6 +361,13 @@ namespace OpenCIFS.Server
                         return NtStatus.AccessDenied;
                     }
 
+                    // A snapshot is a read-only volume, which "MUST NOT be modified" ([MS-FSA] 2.1.1.1): every change of a
+                    // version that passes its access check fails with STATUS_MEDIA_WRITE_PROTECTED.
+                    if (openRecord.SnapshotTimestampUtc.HasValue)
+                    {
+                        return NtStatus.MediaWriteProtected;
+                    }
+
                     // The four reserved bytes that end FILE_BASIC_INFORMATION ([MS-FSCC] 2.4.7) may be left out.
                     byte[] basicBuffer = new byte[FileBasicInformationEncodedLength];
                     request.Buffer.AsSpan(0, Math.Min(request.Buffer.Length, FileBasicInformationEncodedLength)).CopyTo(basicBuffer);
@@ -369,6 +376,11 @@ namespace OpenCIFS.Server
                     if (!CanWriteData(openRecord.GrantedAccess))
                     {
                         return NtStatus.AccessDenied;
+                    }
+
+                    if (openRecord.SnapshotTimestampUtc.HasValue)
+                    {
+                        return NtStatus.MediaWriteProtected;
                     }
 
                     if (openRecord.IsDirectory)
@@ -397,6 +409,11 @@ namespace OpenCIFS.Server
                         return NtStatus.AccessDenied;
                     }
 
+                    if (openRecord.SnapshotTimestampUtc.HasValue)
+                    {
+                        return NtStatus.MediaWriteProtected;
+                    }
+
                     if (openRecord.IsDirectory)
                     {
                         return NtStatus.InvalidParameter;
@@ -421,6 +438,11 @@ namespace OpenCIFS.Server
                     if (!CanDelete(openRecord.GrantedAccess))
                     {
                         return NtStatus.AccessDenied;
+                    }
+
+                    if (openRecord.SnapshotTimestampUtc.HasValue)
+                    {
+                        return NtStatus.MediaWriteProtected;
                     }
 
                     // [MS-FSCC] 2.4.11: DeletePending is a BOOLEAN, so any non-zero value requests the delete.
@@ -465,6 +487,11 @@ namespace OpenCIFS.Server
                     if ((openRecord.TreeMaximalAccess & (openRecord.IsDirectory ? OpenCifsShareAccessMask.FileAppendData : OpenCifsShareAccessMask.FileWriteData)) == 0)
                     {
                         return NtStatus.AccessDenied;
+                    }
+
+                    if (openRecord.SnapshotTimestampUtc.HasValue)
+                    {
+                        return NtStatus.MediaWriteProtected;
                     }
 
                     return await ApplyRenameInformationAsync(openRecord, FileRenameInformationType2.ReadFrom(request.Buffer), cancellationToken).ConfigureAwait(false);
@@ -678,8 +705,11 @@ namespace OpenCIFS.Server
                     // [MS-FSCC] 2.4.3: FILE_BYTE_ALIGNMENT.
                     return new byte[4];
                 case FileInformationClass.AlternateNameInformation:
-                    // [MS-FSA] 2.1.5.12.3: the seam has no short names.
-                    throw new OpenCifsFileSystemException(NtStatus.ObjectNameNotFound, "The file has no short name.");
+                    // [MS-SMB2] 3.3.5.20.1: "If the store does not support the data requested, the server MUST fail the
+                    // request with STATUS_NOT_SUPPORTED." The seam has no short names at all. [MS-FSA] 2.1.5.12.4 keeps
+                    // STATUS_OBJECT_NAME_NOT_FOUND for a store that has them, on a file without one; smbclient takes
+                    // that as a failure of "allinfo", and goes on after STATUS_NOT_SUPPORTED.
+                    throw new OpenCifsFileSystemException(NtStatus.NotSupported, "The file system has no short names.");
                 case FileIdInformationClass:
                     // [MS-FSA] 2.1.5.12.31, [MS-FSCC] 2.4.26: the volume serial number and the 128-bit file ID, here
                     // the 64-bit FileId zero-extended ([MS-FSCC] 2.1.10), as the QFid create context reports it.
@@ -1144,7 +1174,7 @@ namespace OpenCIFS.Server
 
         private void SetDeletePendingForFile(ServerOpenRecord openRecord, bool deletePending)
         {
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(openRecord.FileSystem!, openRecord.FileId);
+            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(openRecord);
 
             for (int index = 0; index < matchingOpens.Count; index++)
             {
@@ -1155,7 +1185,7 @@ namespace OpenCIFS.Server
 
             for (int index = 0; index < detachedDurableOpens.Length; index++)
             {
-                if (IsSameFile(detachedDurableOpens[index].FileSystem, detachedDurableOpens[index].FileId, openRecord.FileSystem, openRecord.FileId))
+                if (IsSameFile(detachedDurableOpens[index].FileSystem, detachedDurableOpens[index].FileId, detachedDurableOpens[index].SnapshotTimestampUtc, openRecord))
                 {
                     detachedDurableOpens[index].IsDeletePending = deletePending;
                 }
@@ -1164,7 +1194,7 @@ namespace OpenCIFS.Server
 
         private void MarkOtherOpensDeletePending(ServerOpenRecord closingOpen)
         {
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(closingOpen.FileSystem!, closingOpen.FileId);
+            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(closingOpen);
 
             for (int index = 0; index < matchingOpens.Count; index++)
             {
@@ -1355,7 +1385,7 @@ namespace OpenCIFS.Server
                             continue;
                         }
 
-                        if (openRecord.FileId == directoryOpenRecord.FileId ||
+                        if (IsSameFile(openRecord.FileSystem, openRecord.FileId, openRecord.SnapshotTimestampUtc, directoryOpenRecord) ||
                             OpenCifsServerPathUtilities.IsDescendantOf(openRecord.FullPath, directoryOpenRecord.FullPath, comparison))
                         {
                             return true;
@@ -1371,7 +1401,7 @@ namespace OpenCIFS.Server
                 OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
 
                 if (ReferenceEquals(durableOpenRecord.FileSystem, directoryOpenRecord.FileSystem) &&
-                    (durableOpenRecord.FileId == directoryOpenRecord.FileId ||
+                    (IsSameFile(durableOpenRecord.FileSystem, durableOpenRecord.FileId, durableOpenRecord.SnapshotTimestampUtc, directoryOpenRecord) ||
                      OpenCifsServerPathUtilities.IsDescendantOf(durableOpenRecord.FullPath, directoryOpenRecord.FullPath, comparison)))
                 {
                     return true;
@@ -1383,7 +1413,7 @@ namespace OpenCIFS.Server
 
         private void UpdateOpenRecordsForRename(ServerOpenRecord renamedOpenRecord, string destinationPath, string destinationFullPath, ulong destinationParentFileId)
         {
-            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(renamedOpenRecord.FileSystem!, renamedOpenRecord.FileId);
+            List<ServerOpenRecord> matchingOpens = GetOpenRecordsForFile(renamedOpenRecord);
 
             for (int index = 0; index < matchingOpens.Count; index++)
             {
@@ -1412,7 +1442,7 @@ namespace OpenCIFS.Server
             {
                 OpenCifsServerDurableOpenRecord durableOpenRecord = detachedDurableOpens[index];
 
-                if (IsSameFile(durableOpenRecord.FileSystem, durableOpenRecord.FileId, renamedOpenRecord.FileSystem, renamedOpenRecord.FileId))
+                if (IsSameFile(durableOpenRecord.FileSystem, durableOpenRecord.FileId, durableOpenRecord.SnapshotTimestampUtc, renamedOpenRecord))
                 {
                     durableOpenRecord.ShareRelativePath = destinationPath;
                     durableOpenRecord.FullPath = destinationFullPath;

@@ -61,6 +61,12 @@ the `IOpenCifsFileSystem`. Paths are never used, so a rename on one instance doe
 
 `OpenCifsServerSharedState.GetFileKey(fileSystem, fileId)` computes the key the server uses.
 
+A file opened in a snapshot ([Previous versions](storage-seam.md#previous-versions)) has a key of its own: the volume
+identifier followed by `@snapshot-` and the snapshot's time as a hexadecimal FILETIME. The state of a version never
+meets that of the live file, whatever file identifier the file system reports for it, and is shared by the instances
+like any other. A store needs no change: the volume identifier is an opaque string to it.
+`GetFileKey(fileSystem, fileId, snapshotTimestampUtc)` computes that key.
+
 ### Implementing a store
 
 `OpenCifsInMemorySharedStateStore` is the reference implementation and the right choice for several instances in one
@@ -103,7 +109,8 @@ opens still conflict: choose the lease duration as the longest time a crashed no
 A renewal that comes after expiry returns `false`: the instance was fenced. It cancels
 `OpenCifsServerSharedState.FencedToken`, which closes every connection of that instance, because the state those
 connections relied on is gone. The `opencifs.server.instance.fenced` counter records it. Clients reconnect, to this
-or another instance, and reopen their files.
+or another instance, and reopen their files. The instance registers again at once, and `FencedToken` then returns a new
+token for the connections it accepts from there on. (Before 0.4.0 it closed those too, until the process restarted.)
 
 Durable opens are kept by the instance that granted them; a detached durable open is still an open in the store and
 still conflicts. Reconnecting a durable handle through a different instance is not supported, and a durable open

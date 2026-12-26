@@ -25,7 +25,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                 Entry("INFO.FILE.Q.16", ComplianceArea.InformationClass, "FileModeInformation (16) query", "3.3.5.20.1", AllDialects),
                 Entry("INFO.FILE.Q.17", ComplianceArea.InformationClass, "FileAlignmentInformation (17) query", "3.3.5.20.1", AllDialects),
                 Entry("INFO.FILE.Q.18", ComplianceArea.InformationClass, "FileAllInformation (18) query", "3.3.5.20.1", AllDialects),
-                Entry("INFO.FILE.Q.21", ComplianceArea.InformationClass, "FileAlternateNameInformation (21) query: STATUS_OBJECT_NAME_NOT_FOUND without a short name", "3.3.5.20.1, [MS-FSA] 2.1.5.12.4", AllDialects),
+                Entry("INFO.FILE.Q.21", ComplianceArea.InformationClass, "FileAlternateNameInformation (21) query: STATUS_NOT_SUPPORTED from a store without short names", "3.3.5.20.1", AllDialects),
                 Entry("INFO.FILE.Q.22", ComplianceArea.InformationClass, "FileStreamInformation (22) query", "3.3.5.20.1", AllDialects),
                 Entry("INFO.FILE.Q.23", ComplianceArea.InformationClass, "FilePipeInformation (23) query on a file", "3.3.5.20.1", AllDialects, ComplianceSupport.Declined, "Pipe information exists only for named pipes; a file open gets STATUS_NOT_SUPPORTED."),
                 Entry("INFO.FILE.Q.24", ComplianceArea.InformationClass, "FilePipeLocalInformation (24) query on a file", "3.3.5.20.1", AllDialects, ComplianceSupport.Declined, "Pipe information exists only for named pipes; a file open gets STATUS_NOT_SUPPORTED."),

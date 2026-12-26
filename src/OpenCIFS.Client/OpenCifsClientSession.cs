@@ -1614,6 +1614,37 @@
         }
 
         /// <summary>
+        /// Create an SMB2 create request that opens the version of a path in a snapshot: FILE_OPEN with an
+        /// SMB2_CREATE_TIMEWARP_TOKEN context ([MS-SMB2] 2.2.13.2.7), without an oplock, a lease or a durable handle.
+        /// </summary>
+        /// <param name="treeId">Tree identifier.</param>
+        /// <param name="path">Relative path within the connected share, as it was in the snapshot.</param>
+        /// <param name="snapshotTimestampUtc">Snapshot time. A <see cref="DateTimeKind.Local" /> value is converted to UTC; any other kind is taken as UTC.</param>
+        /// <param name="desiredAccess">Desired access mask. Default: GENERIC_READ.</param>
+        /// <param name="shareAccess">Requested share-access mask.</param>
+        /// <param name="createOptions">Create options. The default opens a file or a directory.</param>
+        /// <returns>Create request.</returns>
+        public Smb2CreateRequest CreatePreviousVersionCreateRequest(
+            uint treeId,
+            string path,
+            DateTime snapshotTimestampUtc,
+            uint desiredAccess = 0x80000000U,
+            uint shareAccess = DefaultShareAccess,
+            Smb2CreateOptions createOptions = Smb2CreateOptions.None)
+        {
+            return CreateCreateRequestCore(
+                treeId,
+                path,
+                desiredAccess,
+                FileAttributes.None,
+                shareAccess,
+                Smb2CreateDisposition.Open,
+                createOptions,
+                Smb2OplockLevel.None,
+                Smb2CreateContextCodec.Encode(new List<Smb2CreateContext> { Smb2CreateTimewarpContext.FromDateTime(snapshotTimestampUtc).ToCreateContext() }));
+        }
+
+        /// <summary>
         /// Create an SMB2 durable reconnect request for a previously granted durable open.
         /// </summary>
         /// <param name="treeId">Tree identifier.</param>

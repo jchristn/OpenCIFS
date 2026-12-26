@@ -2,6 +2,7 @@ namespace OpenCIFS.Protocol
 {
     using System;
     using System.Collections.Generic;
+    using System.Globalization;
     using System.Text;
 
     /// <summary>
@@ -10,6 +11,8 @@ namespace OpenCIFS.Protocol
     public sealed class SrvSnapshotArray
     {
         private const int FixedBodyLength = 12;
+        private const int EmptyArrayLength = 4;
+        private const string TokenFormat = "'@GMT-'yyyy'.'MM'.'dd'-'HH'.'mm'.'ss";
 
         /// <summary>
         /// Number of snapshots available on the share backing the open.
@@ -32,6 +35,36 @@ namespace OpenCIFS.Protocol
         }
 
         /// <summary>
+        /// SnapShotArraySize. After <see cref="ReadFrom" />, the value on the wire: when <see cref="Snapshots" /> is empty
+        /// and <see cref="NumberOfSnapshots" /> is not zero, the client's buffer was too small and this is the size of the
+        /// array it left out, so asking again needs 12 bytes more than this. <see cref="ToByteArray" /> writes it only
+        /// for that form, and computes it otherwise. Default: <c>0</c>.
+        /// </summary>
+        public uint SnapshotArraySize { get; set; }
+
+        /// <summary>
+        /// The <c>@GMT-YYYY.MM.DD-HH.MM.SS</c> token of a snapshot time. A token holds whole seconds.
+        /// </summary>
+        /// <param name="timestampUtc">Snapshot time. A <see cref="DateTimeKind.Local" /> value is converted to UTC; any other kind is taken as UTC.</param>
+        /// <returns>Token.</returns>
+        public static string FormatToken(DateTime timestampUtc)
+        {
+            DateTime utc = timestampUtc.Kind == DateTimeKind.Local ? timestampUtc.ToUniversalTime() : timestampUtc;
+            return utc.ToString(TokenFormat, CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// Read the time of a <c>@GMT-YYYY.MM.DD-HH.MM.SS</c> token.
+        /// </summary>
+        /// <param name="token">Token.</param>
+        /// <param name="timestampUtc">Snapshot time in UTC.</param>
+        /// <returns><c>true</c> when <paramref name="token" /> is a token.</returns>
+        public static bool TryParseToken(string? token, out DateTime timestampUtc)
+        {
+            return DateTime.TryParseExact(token, TokenFormat, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out timestampUtc);
+        }
+
+        /// <summary>
         /// Serialize the snapshot array to wire format.
         /// </summary>
         /// <returns>Serialized bytes.</returns>
@@ -41,7 +74,7 @@ namespace OpenCIFS.Protocol
             LittleEndianWriter writer = new LittleEndianWriter();
             writer.WriteUInt32(NumberOfSnapshots);
             writer.WriteUInt32((uint)Snapshots.Length);
-            writer.WriteUInt32((uint)snapshotsBytes.Length);
+            writer.WriteUInt32(Snapshots.Length == 0 && SnapshotArraySize != 0 ? SnapshotArraySize : (uint)snapshotsBytes.Length);
             writer.WriteBytes(snapshotsBytes);
             return writer.ToArray();
         }
@@ -65,6 +98,15 @@ namespace OpenCIFS.Protocol
             };
             uint numberOfSnapshotsReturned = reader.ReadUInt32();
             uint snapshotArraySize = reader.ReadUInt32();
+
+            array.SnapshotArraySize = snapshotArraySize;
+
+            if (numberOfSnapshotsReturned == 0)
+            {
+                // [MS-SMB2] 3.3.5.15.1: no snapshots, or an array that did not fit, whose size is given instead. What
+                // follows is padding, of a length that differs between servers (note 384).
+                return array;
+            }
 
             if (snapshotArraySize > Int32.MaxValue)
             {
@@ -103,7 +145,7 @@ namespace OpenCIFS.Protocol
         {
             if (snapshots.Count == 0)
             {
-                return new byte[4];
+                return new byte[EmptyArrayLength];
             }
 
             StringBuilder builder = new StringBuilder();

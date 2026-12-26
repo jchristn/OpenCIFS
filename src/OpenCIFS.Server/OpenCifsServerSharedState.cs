@@ -76,13 +76,14 @@ namespace OpenCIFS.Server
 
         /// <summary>
         /// Token that is canceled when the store reports that this instance's lease expired while it was still running
-        /// (the instance was fenced). Connections observe it and close, because their opens are no longer protected.
+        /// (the instance was fenced). Connections observe it and close, because their opens are no longer protected. Once
+        /// the instance is registered again this returns a new token, for the connections accepted from then on.
         /// </summary>
         public CancellationToken FencedToken
         {
             get
             {
-                return _Fenced.Token;
+                return Volatile.Read(ref _Fenced).Token;
             }
         }
 
@@ -102,7 +103,37 @@ namespace OpenCIFS.Server
         }
 
         /// <summary>
-        /// Volume identifier of a file system in a shared-state store (see <see cref="GetFileKey" />).
+        /// Key of a file of a file system in <see cref="Store" />, live or in a snapshot. A version of a file has a key
+        /// of its own, so its share modes, locks, oplocks and leases never meet those of the live file or of another
+        /// version, whatever file identifiers the file system reports: the snapshot's time is added to the volume
+        /// identifier, which a store keeps as an opaque string.
+        /// </summary>
+        /// <param name="fileSystem">File system.</param>
+        /// <param name="fileId">Stable file identifier.</param>
+        /// <param name="snapshotTimestampUtc">Time of the snapshot in UTC, exactly as in
+        /// <see cref="OpenCifsFileSystemCreateRequest.SnapshotTimestampUtc" />, or <c>null</c> for the live file.</param>
+        /// <returns>File key.</returns>
+        /// <exception cref="ArgumentNullException">Thrown when <paramref name="fileSystem" /> is null.</exception>
+        public static OpenCifsSharedFileKey GetFileKey(IOpenCifsFileSystem fileSystem, ulong fileId, DateTime? snapshotTimestampUtc)
+        {
+            if (!snapshotTimestampUtc.HasValue)
+            {
+                return GetFileKey(fileSystem, fileId);
+            }
+
+            string volumeId = GetVolumeId(fileSystem);
+            string suffix = "@snapshot-" + snapshotTimestampUtc.Value.ToFileTimeUtc().ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
+
+            if (volumeId.Length + suffix.Length > OpenCifsSharedFileKey.MaximumVolumeIdLength)
+            {
+                volumeId = "sha256-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.Unicode.GetBytes(volumeId)));
+            }
+
+            return new OpenCifsSharedFileKey(volumeId + suffix, fileId);
+        }
+
+        /// <summary>
+        /// Volume identifier of a file system in a shared-state store (see <see cref="GetFileKey(IOpenCifsFileSystem, ulong)" />).
         /// </summary>
         /// <param name="fileSystem">File system.</param>
         /// <returns>Volume identifier.</returns>
@@ -584,7 +615,7 @@ namespace OpenCIFS.Server
         /// the caching of opens whose clients did not answer in time ([MS-SMB2] 3.3.4.6, 3.3.4.7, 3.3.2.1, 3.3.2.5).
         /// When it returns, no open of the file holds the caching that <paramref name="reason" /> conflicts with.
         /// </summary>
-        /// <param name="file">File key, as <see cref="GetFileKey" /> computes it from the share's file system and the file's stable identifier.</param>
+        /// <param name="file">File key, as <see cref="GetFileKey(IOpenCifsFileSystem, ulong)" /> computes it from the share's file system and the file's stable identifier.</param>
         /// <param name="reason">What the external access does.</param>
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>Number of opens whose caching was broken.</returns>
@@ -633,7 +664,7 @@ namespace OpenCIFS.Server
         /// caching. Equivalent to <see cref="BreakFileCachingAsync" /> with
         /// <see cref="OpenCifsCachingBreakReason.DirectoryChange" />.
         /// </summary>
-        /// <param name="directory">Directory key, as <see cref="GetFileKey" /> computes it from the share's file system and the directory's stable identifier.</param>
+        /// <param name="directory">Directory key, as <see cref="GetFileKey(IOpenCifsFileSystem, ulong)" /> computes it from the share's file system and the directory's stable identifier.</param>
         /// <param name="cancellationToken">Cancellation token.</param>
         /// <returns>Number of opens whose caching was broken.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="directory" /> is null.</exception>
@@ -854,7 +885,7 @@ namespace OpenCIFS.Server
         private static readonly TimeSpan BreakAnswerGrace = TimeSpan.FromSeconds(5);
         private readonly object _Sync = new object();
         private readonly SemaphoreSlim _RegistrationGate = new SemaphoreSlim(1, 1);
-        private readonly CancellationTokenSource _Fenced = new CancellationTokenSource();
+        private CancellationTokenSource _Fenced = new CancellationTokenSource();
         private readonly BreakHandler _BreakHandler;
         private readonly List<OpenCifsServerDurableOpenRecord> _ExpiredDurableOpens = new List<OpenCifsServerDurableOpenRecord>();
         private readonly OpenCifsServerOptions _Options;
@@ -940,6 +971,9 @@ namespace OpenCIFS.Server
             LocalOpens.Clear();
             await Store.RegisterInstanceAsync(InstanceId, EffectiveLeaseDuration, _BreakHandler, cancellationToken).ConfigureAwait(false);
             Interlocked.Exchange(ref _LastRenewalTicks, Environment.TickCount64);
+            // Connections accepted until here are tied to the canceled token. When registering fails the next renewal is
+            // refused too and comes back here.
+            Volatile.Write(ref _Fenced, new CancellationTokenSource());
         }
 
         /// <summary>

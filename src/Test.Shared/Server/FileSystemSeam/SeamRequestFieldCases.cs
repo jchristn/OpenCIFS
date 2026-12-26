@@ -136,7 +136,7 @@ namespace OpenCIFS.Server.Tests.Shared
                         TestAssertions.Equal(0x0013019FU, BitConverter.ToUInt32(context.QueryFileBuffer(open, FileInformationClass.AccessInformation), 0), "AccessFlags reports Open.GrantedAccess: GENERIC_READ | GENERIC_WRITE | DELETE mapped ([MS-SMB2] 3.3.5.9, 2.2.13.1.1).");
                         TestAssertions.Equal(0x22U, BitConverter.ToUInt32(context.QueryFileBuffer(open, FileInformationClass.ModeInformation), 0), "Mode reports FILE_WRITE_THROUGH and FILE_SYNCHRONOUS_IO_NONALERT.");
                         TestAssertions.Equal(0U, BitConverter.ToUInt32(context.QueryFileBuffer(open, FileInformationClass.AlignmentInformation), 0), "Byte alignment.");
-                        TestAssertions.Equal(NtStatus.ObjectNameNotFound, context.QueryFile(open, FileInformationClass.AlternateNameInformation).Status, "Without short names FileAlternateNameInformation is STATUS_OBJECT_NAME_NOT_FOUND ([MS-FSA] 2.1.5.12).");
+                        TestAssertions.Equal(NtStatus.NotSupported, context.QueryFile(open, FileInformationClass.AlternateNameInformation).Status, "Without short names FileAlternateNameInformation is STATUS_NOT_SUPPORTED ([MS-SMB2] 3.3.5.20.1).");
 
                         TestAssertions.Equal(NtStatus.Success, context.SetFile(open, FileInformationClass.PositionInformation, BitConverter.GetBytes(42L)), "FilePositionInformation can be set.");
                         TestAssertions.Equal(42L, BitConverter.ToInt64(context.QueryFileBuffer(open, FileInformationClass.PositionInformation), 0), "The position is reported back.");

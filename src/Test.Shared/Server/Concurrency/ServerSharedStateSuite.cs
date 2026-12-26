@@ -315,7 +315,8 @@ namespace OpenCIFS.Server.Tests.Shared
                 TestAssertions.Equal(NtStatus.Success, relocked.Status, "The expired instance's lock was released.");
 
                 // The failed instance finds out on its next use of the store.
-                TestAssertions.False(failing.FencedToken.IsCancellationRequested, "The failing instance has not used the store since it expired.");
+                CancellationToken fenced = failing.FencedToken;
+                TestAssertions.False(fenced.IsCancellationRequested, "The failing instance has not used the store since it expired.");
                 await failingHost.HandleReadAsync(
                     failingTree.SessionId,
                     failingTree.TreeId,
@@ -327,7 +328,8 @@ namespace OpenCIFS.Server.Tests.Shared
                         Offset = 0
                     },
                     token).ConfigureAwait(false);
-                TestAssertions.True(failing.FencedToken.IsCancellationRequested, "The instance learns that it was fenced when its renewal is refused.");
+                TestAssertions.True(fenced.IsCancellationRequested, "The instance learns that it was fenced when its renewal is refused.");
+                TestAssertions.False(failing.FencedToken.IsCancellationRequested, "Registered again, the instance serves new connections.");
             }
             finally
             {

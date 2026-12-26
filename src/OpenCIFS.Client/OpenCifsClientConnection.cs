@@ -18,6 +18,10 @@
     public sealed class OpenCifsClientConnection : IDisposable, IAsyncDisposable
     {
         private const uint DefaultDesiredAccess = 0xC0000000U;
+        internal const uint ReadAttributesAccess = 0x00000080U;
+        private const uint MinimumSnapshotArrayLength = 16;
+        private const uint SnapshotArrayFixedLength = 12;
+        private const uint MaximumSnapshotArrayLength = 65536;
         private const uint DefaultShareAccess = 0x00000007U;
         private const uint DefaultQueryBufferLength = 4096;
         private const uint DefaultChangeNotifyBufferLength = 4096;
@@ -1643,6 +1647,145 @@
                 requestDurableHandle,
                 requestedLeaseState,
                 leaseKey));
+        }
+
+        /// <summary>
+        /// Open the version of a file or directory in a snapshot (shadow copy) of the share. The open is read-only: the
+        /// server fails every change made through it.
+        /// </summary>
+        /// <param name="treeHandle">Tracked tree handle.</param>
+        /// <param name="path">Relative path, as it was in the snapshot; empty for the share root.</param>
+        /// <param name="snapshotTimestampUtc">Snapshot time, as <see cref="EnumerateSnapshotsAsync" /> returns it. A <see cref="DateTimeKind.Local" /> value is converted to UTC; any other kind is taken as UTC.</param>
+        /// <param name="desiredAccess">Desired access mask. Default: GENERIC_READ.</param>
+        /// <param name="shareAccess">Share-access mask.</param>
+        /// <param name="createOptions">Create options. The default opens a file or a directory.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Tracked open handle.</returns>
+        public Task<OpenCifsClientOpenHandle> OpenPreviousVersionAsync(
+            OpenCifsClientTreeHandle treeHandle,
+            string path,
+            DateTime snapshotTimestampUtc,
+            uint desiredAccess = 0x80000000U,
+            uint shareAccess = DefaultShareAccess,
+            Smb2CreateOptions createOptions = Smb2CreateOptions.None,
+            CancellationToken cancellationToken = default)
+        {
+            return RunExclusiveAsync(() => OpenPreviousVersionCoreAsync(treeHandle, path, snapshotTimestampUtc, desiredAccess, shareAccess, createOptions, cancellationToken), cancellationToken);
+        }
+
+        /// <summary>
+        /// Open the version of a file or directory in a snapshot without throwing for typed client failures.
+        /// </summary>
+        /// <param name="treeHandle">Tracked tree handle.</param>
+        /// <param name="path">Relative path, as it was in the snapshot; empty for the share root.</param>
+        /// <param name="snapshotTimestampUtc">Snapshot time, as <see cref="EnumerateSnapshotsAsync" /> returns it.</param>
+        /// <param name="desiredAccess">Desired access mask. Default: GENERIC_READ.</param>
+        /// <param name="shareAccess">Share-access mask.</param>
+        /// <param name="createOptions">Create options. The default opens a file or a directory.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Non-throwing result envelope.</returns>
+        public Task<OpenCifsClientResult<OpenCifsClientOpenHandle>> TryOpenPreviousVersionAsync(
+            OpenCifsClientTreeHandle treeHandle,
+            string path,
+            DateTime snapshotTimestampUtc,
+            uint desiredAccess = 0x80000000U,
+            uint shareAccess = DefaultShareAccess,
+            Smb2CreateOptions createOptions = Smb2CreateOptions.None,
+            CancellationToken cancellationToken = default)
+        {
+            return OpenCifsClientResultFactory.TryAsync(() => OpenPreviousVersionAsync(treeHandle, path, snapshotTimestampUtc, desiredAccess, shareAccess, createOptions, cancellationToken));
+        }
+
+        private async Task<OpenCifsClientOpenHandle> OpenPreviousVersionCoreAsync(OpenCifsClientTreeHandle treeHandle, string path, DateTime snapshotTimestampUtc, uint desiredAccess, uint shareAccess, Smb2CreateOptions createOptions, CancellationToken cancellationToken)
+        {
+            ValidateTreeHandle(treeHandle);
+            Smb2CreateRequest request = _Session.CreatePreviousVersionCreateRequest(treeHandle.TreeId, path, snapshotTimestampUtc, desiredAccess, shareAccess, createOptions);
+            Smb2Header requestHeader = _Session.CreateRequestHeader(Smb2Command.Create, treeHandle.TreeId, sessionId: _Session.SessionId!.Value);
+            (Smb2Header responseHeader, byte[] responsePayload) = await SendSingleRequestAsync(requestHeader, request.ToByteArray(), cancellationToken).ConfigureAwait(false);
+            Smb2CreateResponse createResponse = ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2CreateResponse.ReadFrom);
+            return CreateOpenHandle(
+                treeHandle,
+                path,
+                responseHeader,
+                createResponse,
+                request,
+                (createResponse.FileAttributes & FileAttributes.Directory) != 0,
+                desiredAccess,
+                request.FileAttributes,
+                shareAccess,
+                Smb2CreateDisposition.Open,
+                createOptions,
+                Smb2OplockLevel.None);
+        }
+
+        /// <summary>
+        /// List the times of the snapshots the server offers for an open file or directory
+        /// (FSCTL_SRV_ENUMERATE_SNAPSHOTS, [MS-SMB2] 3.2.4.20.1).
+        /// </summary>
+        /// <param name="openHandle">Tracked open handle.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Snapshot times in UTC, in the server's order; empty when there are none.</returns>
+        public Task<DateTime[]> EnumerateSnapshotsAsync(OpenCifsClientOpenHandle openHandle, CancellationToken cancellationToken = default)
+        {
+            return RunExclusiveAsync(() => EnumerateSnapshotsCoreAsync(openHandle, cancellationToken), cancellationToken);
+        }
+
+        /// <summary>
+        /// List the times of the snapshots the server offers without throwing for typed client failures.
+        /// </summary>
+        /// <param name="openHandle">Tracked open handle.</param>
+        /// <param name="cancellationToken">Cancellation token.</param>
+        /// <returns>Non-throwing result envelope.</returns>
+        public Task<OpenCifsClientResult<DateTime[]>> TryEnumerateSnapshotsAsync(OpenCifsClientOpenHandle openHandle, CancellationToken cancellationToken = default)
+        {
+            return OpenCifsClientResultFactory.TryAsync(() => EnumerateSnapshotsAsync(openHandle, cancellationToken));
+        }
+
+        private async Task<DateTime[]> EnumerateSnapshotsCoreAsync(OpenCifsClientOpenHandle openHandle, CancellationToken cancellationToken)
+        {
+            ValidateOpenHandle(openHandle);
+
+            // A 16-byte buffer asks only for the count and the size. Windows servers refresh their list for that size
+            // alone ([MS-SMB2] 3.3.5.15.1, note 383).
+            uint outputLength = MinimumSnapshotArrayLength;
+
+            while (true)
+            {
+                Smb2IoctlRequest request = _Session.CreateEnumerateSnapshotsRequest(openHandle.PersistentFileId, openHandle.VolatileFileId, outputLength);
+                Smb2Header requestHeader = _Session.CreateRequestHeader(Smb2Command.Ioctl, openHandle.TreeId, sessionId: _Session.SessionId!.Value);
+                (Smb2Header responseHeader, byte[] responsePayload) = await SendSingleRequestAsync(requestHeader, request.ToByteArray(), cancellationToken).ConfigureAwait(false);
+                SrvSnapshotArray array = _Session.ApplyEnumerateSnapshotsResult(
+                    openHandle.PersistentFileId,
+                    openHandle.VolatileFileId,
+                    responseHeader.Status,
+                    ReadSuccessResponseOrDefault(responseHeader.Status, responsePayload, Smb2IoctlResponse.ReadFrom));
+
+                if (array.NumberOfSnapshots == 0 || array.Snapshots.Length != 0)
+                {
+                    DateTime[] snapshots = new DateTime[array.Snapshots.Length];
+
+                    for (int index = 0; index < snapshots.Length; index++)
+                    {
+                        if (!SrvSnapshotArray.TryParseToken(array.Snapshots[index], out snapshots[index]))
+                        {
+                            throw new OpenCifsClientProtocolException("The server listed a snapshot token that is not a time: '" + array.Snapshots[index] + "'.");
+                        }
+                    }
+
+                    return snapshots;
+                }
+
+                long needed = (long)array.SnapshotArraySize + SnapshotArrayFixedLength;
+
+                // A list can grow between two requests, so the size can too; a server that asks for no more room than it
+                // had, or for more than one credit pays for, will not answer.
+                if (needed <= outputLength || needed > MaximumSnapshotArrayLength)
+                {
+                    throw new OpenCifsClientProtocolException("The server lists " + array.NumberOfSnapshots + " snapshots but returned none in a buffer of " + outputLength + " bytes, and asks for " + needed + ".");
+                }
+
+                outputLength = (uint)needed;
+            }
         }
 
         /// <summary>

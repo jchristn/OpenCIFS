@@ -117,6 +117,18 @@ namespace OpenCIFS.Server
         /// </summary>
         public byte[]? SecurityDescriptor { get; set; }
 
+        /// <summary>
+        /// Time of the snapshot to open <see cref="Path" /> in, in UTC (<see cref="DateTimeKind.Utc" />), from the client's
+        /// SMB2_CREATE_TIMEWARP_TOKEN create context ([MS-SMB2] 2.2.13.2.7, 3.3.5.9.4), or <c>null</c> for the live file.
+        /// Set only when the file system sets <see cref="OpenCifsFileSystemCapabilities.SupportsPreviousVersions" /> and
+        /// implements <see cref="IOpenCifsFileSystemPreviousVersions" />. The server has then found the path in the
+        /// snapshot, <see cref="Disposition" /> is FILE_OPEN or FILE_OPEN_IF, and FILE_DELETE_ON_CLOSE is not set. The
+        /// requested access may include write rights, as it may on a Windows snapshot: the server fails the writes itself,
+        /// and a file system that rather refuses the open returns <c>STATUS_ACCESS_DENIED</c>. When the snapshot is gone
+        /// by now, return <c>STATUS_OBJECT_NAME_NOT_FOUND</c>.
+        /// </summary>
+        public DateTime? SnapshotTimestampUtc { get; set; }
+
         private string _Path = string.Empty;
         private long _AllocationSize;
     }

@@ -33,7 +33,7 @@ The server, not the file system:
   longer used on inbound requests, because they rejected some well-formed requests by dropping the connection);
 - answers the CREATE contexts `AlSi` (sets the allocation of a new or overwritten file), `MxAc` (maximal access),
   `QFid` (the stable file ID as DiskFileId, the volume serial number as VolumeId) and `TWrp`
-  (`STATUS_OBJECT_NAME_NOT_FOUND`: no snapshots);
+  (passed to a file system with previous versions, otherwise `STATUS_OBJECT_NAME_NOT_FOUND`: no snapshots);
 - applies the [MS-FSA] 2.1.5.1 create checks: desired-access validity, `FILE_DIRECTORY_FILE` /
   `FILE_NON_DIRECTORY_FILE` rules, the read-only and HIDDEN/SYSTEM overwrite rules, delete-on-close checks;
 - applies share access ([MS-FSA] 2.1.5.1.2.2; only FILE_READ_DATA, FILE_EXECUTE, FILE_WRITE_DATA, FILE_APPEND_DATA
@@ -69,7 +69,7 @@ failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server
   ([MS-SMB2] 3.3.5.2.1.1). An encrypted request is not signed.
 - **Capabilities** (`OpenCifsFileSystemCapabilities`) are read on every request and must not change while the file
   system is registered: `IsCaseSensitive`, `PreservesCase`, `SupportsUnicodeNames`, `SupportsNamedStreams`,
-  `SupportsOpenByFileId`, `SupportsLocking`, `SupportsNotifications`. They drive FileFsAttributeInformation and the
+  `SupportsOpenByFileId`, `SupportsLocking`, `SupportsNotifications`, `SupportsPreviousVersions`. They drive FileFsAttributeInformation and the
   server's name comparison. FILE_PERSISTENT_ACLS is not a capability: the server sets it if and only if the file
   system implements `IOpenCifsFileSystemSecurity` and its `EnforcesAccessControlLists` is `true` ([MS-FSCC] 2.5.1),
   so it cannot claim ACLs it does not keep or does not enforce.
@@ -118,6 +118,9 @@ failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server
   The server calls it once per chunk when both opens are on that file system, after every protocol check (resume
   key, limits, access, session, byte-range locks, and that the source range ends within the file). The ranges may be
   in one file and may overlap; the result must be as if the range were read before it is written.
+- **Previous versions (optional).** A file system that keeps snapshots of its share sets
+  `OpenCifsFileSystemCapabilities.SupportsPreviousVersions` (default `false`) and implements
+  `IOpenCifsFileSystemPreviousVersions`; see [Previous versions](#previous-versions).
 - **Timestamps.** Read, write and set-end-of-file take an `OpenCifsFileTimestampUpdates` value saying which times the
   operation updates; the server clears the ones a client froze with -1 and restores them with -2.
 - **Directory enumeration** is paged: `EnumerateDirectoryAsync` returns at most
@@ -130,6 +133,59 @@ failure by throwing `OpenCifsFileSystemException(NtStatus, message)`; the server
   on one open run one at a time. Several server instances (in one process or several) may serve the same storage; see
   [clustering.md](clustering.md) for the shared-state store that keeps their share modes, locks, oplocks, and leases
   consistent, and for `IOpenCifsSharedStateVolume`, which names the volume the same way on every instance.
+
+## Previous versions
+
+Windows Explorer's Previous Versions tab, `smbclient` (`allinfo` and `@GMT-` paths) and Linux `mount.cifs -o snapshot=`
+open files as they were in a snapshot (shadow copy). They name the snapshot by its time, in the
+SMB2_CREATE_TIMEWARP_TOKEN create context (`TWrp`, [MS-SMB2] 2.2.13.2.7), and learn the times from
+FSCTL_SRV_ENUMERATE_SNAPSHOTS. A file system offers them in three parts:
+
+```csharp
+public sealed class MyFileSystem : IOpenCifsFileSystem, IOpenCifsFileSystemPreviousVersions
+{
+    // Capabilities.SupportsPreviousVersions = true
+
+    // CreateAsync: request.SnapshotTimestampUtc is null for the live file, or the time of the snapshot to open from.
+
+    public Task<OpenCifsFileInformation?> LookupPreviousVersionAsync(OpenCifsServerCallerContext context, string path, DateTime snapshotTimestampUtc, CancellationToken cancellationToken);
+    public Task<IReadOnlyList<DateTime>> EnumerateSnapshotsAsync(OpenCifsServerCallerContext context, IOpenCifsFileHandle handle, CancellationToken cancellationToken);
+}
+```
+
+- Match a snapshot by the second: clients take the time from a `@GMT-YYYY.MM.DD-HH.MM.SS` token, which holds no
+  fraction.
+- `LookupPreviousVersionAsync` must find the share root (the empty path) in every snapshot that exists. That is how the
+  server tells a missing snapshot from a missing name.
+- A version is an open like any other: the server reads, lists, queries and closes the handle `CreateAsync` returned.
+- `EnumerateSnapshotsAsync` returns times in any order. The server writes the tokens, newest first and one for each
+  second, and answers a buffer that is too small with the count and the size it needs ([MS-SMB2] 2.2.32.2,
+  3.3.5.15.1). A client can ask for at most 64 KiB, so only the newest 1310 are listed. An `IoctlCallback` that
+  answers FSCTL_SRV_ENUMERATE_SNAPSHOTS still wins.
+
+The server does the rest:
+
+| Request | Answer | Specification |
+| --- | --- | --- |
+| `TWrp` without the capability, or for a snapshot that does not exist | `STATUS_OBJECT_NAME_NOT_FOUND` | [MS-SMB2] 3.3.5.9.4 |
+| `TWrp` data that is not 8 bytes | `STATUS_INVALID_PARAMETER` | [MS-SMB2] 3.3.5.9, 2.2.13.2.7 |
+| A name the snapshot lacks, or a missing parent in it | `STATUS_OBJECT_NAME_NOT_FOUND`, `STATUS_OBJECT_PATH_NOT_FOUND` | [MS-FSA] 2.1.5.1 |
+| FILE_CREATE, FILE_SUPERSEDE, FILE_OVERWRITE, FILE_OVERWRITE_IF, or a FILE_OPEN_IF that would create | `STATUS_MEDIA_WRITE_PROTECTED` | [MS-FSA] 2.1.5.1 |
+| FILE_DELETE_ON_CLOSE | `STATUS_CANNOT_DELETE` | [MS-FSA] 2.1.5.1.2.1 |
+| An open with write access | succeeds; MAXIMUM_ALLOWED and `MxAc` leave out FILE_WRITE_DATA, FILE_APPEND_DATA and FILE_DELETE_CHILD | [MS-FSA] 2.1.5.1.2.1 |
+| WRITE, FLUSH, SET_INFO, or a server-side copy onto a version | `STATUS_MEDIA_WRITE_PROTECTED`, after the access checks | [MS-FSA] 2.1.5.4, 2.1.5.7, 2.1.5.15 |
+
+A snapshot is a volume with `Volume.IsReadOnly` ([MS-FSA] 2.1.1.1), so the file system is never asked to change a
+version. A version may be the source of a server-side copy, which is how a client restores it.
+
+A version and the live file are different files to the server, even when they report the same `FileId`: share modes,
+byte-range locks, oplocks, leases, delete-pending state and change notifications of one never affect the other, or
+another version, on this instance or on another one (see [clustering.md](clustering.md#keys)). Opens of a version can
+hold oplocks, leases and durable handles. The version is part of the open's name, so a lease key used on both a version
+and the live file is `STATUS_INVALID_PARAMETER` ([MS-SMB2] 3.3.5.9.8, 3.3.5.9.11), and the reconnect of a leased
+durable open must carry the same `TWrp` ([MS-SMB2] 3.3.5.9.7, 3.3.5.9.12).
+
+`src/Test.Shared/Server/PreviousVersions/SnapshotInMemoryFileSystem.cs` is a small complete example with two snapshots.
 
 ## Interpretations
 
@@ -179,8 +235,10 @@ Where the specifications leave room, the server does the following.
   reads. A read returning fewer bytes than `MinimumCount`, or no bytes when `Length` is non-zero, is
   `STATUS_END_OF_FILE`; a zero-length read succeeds. A non-zero `Channel` is `STATUS_INVALID_PARAMETER` (no RDMA).
   FilePositionInformation is not advanced by READ or WRITE, as on Windows.
-- **Information classes without a backing feature.** FileAlternateNameInformation is `STATUS_OBJECT_NAME_NOT_FOUND`
-  (no short names). FileStreamInformation lists `::$DATA` for a data file and nothing for a directory.
+- **Information classes without a backing feature.** FileAlternateNameInformation is `STATUS_NOT_SUPPORTED`:
+  no store has short names, and "if the store does not support the data requested, the server MUST fail the request
+  with STATUS_NOT_SUPPORTED" ([MS-SMB2] 3.3.5.20.1). `STATUS_OBJECT_NAME_NOT_FOUND` ([MS-FSA] 2.1.5.12.4) is for a
+  file without a short name in a store that has them, and `smbclient allinfo` stops at it. FileStreamInformation lists `::$DATA` for a data file and nothing for a directory.
   FileCompressionInformation reports COMPRESSION_FORMAT_NONE. FileNormalizedNameInformation is `STATUS_NOT_SUPPORTED`
   on SMB 2.0.2, 2.1 and 3.0.2, the dialects [MS-SMB2] 3.3.5.20.1 names; on SMB 3.0 and 3.1.1 it is the share-relative path (empty for the share
   root), with each component in the case the file was opened with, because the seam reports no stored-case names. FileFsControlInformation and FileFsObjectIdInformation are
@@ -217,6 +275,10 @@ Where the specifications leave room, the server does the following.
 - `Server-FileSystemSeam` (and every `Server-*` and `Interop-Loopback*` suite) runs against the local disk; the
   `-InMemory` copies run the same cases against the in-memory file system. Cases that inspect the share directory on
   disk are skipped there with the reason recorded in `ServerInMemoryBackendExclusions`.
+- `Server-PreviousVersions` covers the shared-state keys of versions and the protocol helpers, the
+  `PreviousVersions.*` cases of each compliance suite the wire behavior at every dialect, and
+  `Server-PreviousVersions-Docker` real clients: `smbclient` at every dialect, `mount.cifs -o snapshot=` and `smbinfo
+  list-snapshots`.
 - `eng/run-linux-touchstone.ps1` runs the whole suite on Linux in Docker, as root and as an unprivileged user.
 - `eng/run-smbtorture.ps1` runs Samba's smbtorture `smb2.create`, `smb2.read`, `smb2.rename`, `smb2.dir`,
   `smb2.getinfo`, `smb2.setinfo`, `smb2.delete-on-close-perms`, `smb2.lock`, `smb2.oplock` and `smb2.lease` against

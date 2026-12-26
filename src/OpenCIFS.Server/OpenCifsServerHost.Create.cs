@@ -125,16 +125,23 @@ namespace OpenCIFS.Server
             bool appInstanceVersionPresent = false;
             ulong appInstanceVersionHigh = 0;
             ulong appInstanceVersionLow = 0;
+            DateTime? snapshotTimestampUtc = null;
 
             for (int index = 0; index < createContexts.Length; index++)
             {
                 Smb2CreateContext createContext = createContexts[index];
 
-                if (IsCreateContextName(createContext, "TWrp"))
+                if (Smb2CreateTimewarpContext.IsMatch(createContext))
                 {
-                    // [MS-SMB2] 3.3.5.9.4: no previous version exists for the timestamp because the file systems expose
-                    // no snapshots.
-                    return CreateOperationResult(NtStatus.ObjectNameNotFound, new Smb2CreateResponse());
+                    NtStatus timewarpStatus = ReadTimewarpContext(createContext, treeRecord.FileSystem, out DateTime requestedSnapshot);
+
+                    if (timewarpStatus != NtStatus.Success)
+                    {
+                        return CreateOperationResult(timewarpStatus, new Smb2CreateResponse());
+                    }
+
+                    snapshotTimestampUtc = requestedSnapshot;
+                    continue;
                 }
 
                 if (IsCreateContextName(createContext, "QFid"))
@@ -284,10 +291,11 @@ namespace OpenCIFS.Server
 
             // [MS-SMB2] 3.3.5.9.7, 3.3.5.9.12: a reconnect does no "Path Name Validation"; the name is compared with the
             // open's only where those sections say so, so a name that does not resolve is simply not the open's name.
+            // The version is part of that name: an open of a version is reclaimed with the same TWrp context.
             if (durableHandleReconnectContext != null || durableHandleReconnectV2Context != null)
             {
                 string? reconnectPath = TryResolveSharePath(request.Name, fileSystem, out string reconnectRelativePath, out _, out _)
-                    ? OpenCifsServerPathUtilities.CombineLogical(treeRecord.ShareName, reconnectRelativePath)
+                    ? CombineFullPath(treeRecord.ShareName, reconnectRelativePath, snapshotTimestampUtc)
                     : null;
 
                 if (durableHandleReconnectContext != null)
@@ -339,7 +347,7 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(pathStatus, new Smb2CreateResponse());
             }
 
-            string fullPath = OpenCifsServerPathUtilities.CombineLogical(treeRecord.ShareName, relativePath);
+            string fullPath = CombineFullPath(treeRecord.ShareName, relativePath, snapshotTimestampUtc);
 
             // [MS-SMB2] 3.3.5.9.13: the contexts belong to the SMB 3.x dialect family, and the version context to 3.1.1.
             if (appInstance != null && (!_NegotiatedDialect.HasValue || _NegotiatedDialect.Value < SmbDialect.Smb30))
@@ -372,6 +380,7 @@ namespace OpenCIFS.Server
                     TreeId = treeId,
                     ShareName = treeRecord.ShareName,
                     Path = relativePath,
+                    SnapshotTimestampUtc = snapshotTimestampUtc,
                     Request = request
                 });
 
@@ -416,7 +425,17 @@ namespace OpenCIFS.Server
 
             try
             {
-                existing = await fileSystem.LookupAsync(callerContext, relativePath, cancellationToken).ConfigureAwait(false);
+                existing = await LookupAsync(fileSystem, callerContext, relativePath, snapshotTimestampUtc, cancellationToken).ConfigureAwait(false);
+
+                if (snapshotTimestampUtc.HasValue)
+                {
+                    NtStatus snapshotStatus = await CheckSnapshotCreateAsync(fileSystem, callerContext, relativePath, snapshotTimestampUtc.Value, existing, request.CreateDisposition, cancellationToken).ConfigureAwait(false);
+
+                    if (snapshotStatus != NtStatus.Success)
+                    {
+                        return CreateOperationResult(snapshotStatus, new Smb2CreateResponse());
+                    }
+                }
             }
             catch (Exception exception) when (IsStorageException(exception))
             {
@@ -456,7 +475,7 @@ namespace OpenCIFS.Server
 
                 try
                 {
-                    parent = await fileSystem.LookupAsync(callerContext, OpenCifsServerPathUtilities.GetParent(relativePath) ?? string.Empty, cancellationToken).ConfigureAwait(false);
+                    parent = await LookupAsync(fileSystem, callerContext, OpenCifsServerPathUtilities.GetParent(relativePath) ?? string.Empty, snapshotTimestampUtc, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (IsStorageException(exception))
                 {
@@ -472,6 +491,13 @@ namespace OpenCIFS.Server
             }
 
             bool exists = isDirectoryRequest ? existsDirectory : existsFile;
+
+            if (snapshotTimestampUtc.HasValue && !exists && request.CreateDisposition == Smb2CreateDisposition.OpenIf)
+            {
+                // [MS-FSA] 2.1.5.1 Phase 6: a name that is not found cannot be created on a read-only volume.
+                return CreateOperationResult(NtStatus.MediaWriteProtected, new Smb2CreateResponse());
+            }
+
             NtStatus securityDescriptorStatus = PrepareCreateSecurityDescriptor(fileSystem, securityDescriptorContext, exists, out byte[]? createSecurityDescriptor);
 
             if (securityDescriptorStatus != NtStatus.Success)
@@ -480,7 +506,10 @@ namespace OpenCIFS.Server
             }
 
             ulong? existingFileId = exists ? existing!.FileId : null;
-            bool isReadOnlyFile = exists && !isDirectoryRequest && (existing!.FileAttributes & ProtocolFileAttributes.ReadOnly) != 0;
+            // [MS-FSA] 2.1.5.1.2.1: MAXIMUM_ALLOWED leaves out the write rights on a read-only file, and on every file and
+            // directory of a read-only volume. An open that names those rights gets them: writing through it fails with
+            // STATUS_MEDIA_WRITE_PROTECTED (2.1.5.4), as on a Windows snapshot.
+            bool isReadOnlyFile = snapshotTimestampUtc.HasValue || (exists && !isDirectoryRequest && (existing!.FileAttributes & ProtocolFileAttributes.ReadOnly) != 0);
             uint grantedAccess = OpenCifsServerAccessCheck.ComputeGrantedAccess(request.DesiredAccess, treeMaximalAccess, isReadOnlyFile);
             bool canWrite = CanWrite(grantedAccess);
             bool canRead = CanRead(grantedAccess);
@@ -524,6 +553,12 @@ namespace OpenCIFS.Server
 
             NtStatus semanticStatus = ValidateCreateAgainstExistingFile(request, OpenCifsServerAccessCheck.GetExplicitAccess(request.DesiredAccess), isDirectoryRequest, isShareRootOpenRequest, exists, existing, deleteOnClose);
 
+            if (semanticStatus == NtStatus.Success && deleteOnClose && snapshotTimestampUtc.HasValue)
+            {
+                // [MS-FSA] 2.1.5.1.2.1: FILE_DELETE_ON_CLOSE on a read-only volume.
+                semanticStatus = NtStatus.CannotDelete;
+            }
+
             if (semanticStatus != NtStatus.Success)
             {
                 if (semanticStatus == NtStatus.ObjectNameNotFound || semanticStatus == NtStatus.ObjectNameCollision || !existingFileId.HasValue)
@@ -532,7 +567,7 @@ namespace OpenCIFS.Server
                 }
 
                 // A delete-pending file fails every open with STATUS_DELETE_PENDING before the attribute checks.
-                OpenCifsSharedFileState existingState = await _SharedState.GetFileStateAsync(OpenCifsServerSharedState.GetFileKey(fileSystem, existingFileId.Value), cancellationToken).ConfigureAwait(false);
+                OpenCifsSharedFileState existingState = await _SharedState.GetFileStateAsync(OpenCifsServerSharedState.GetFileKey(fileSystem, existingFileId.Value, snapshotTimestampUtc), cancellationToken).ConfigureAwait(false);
                 return CreateOperationResult(existingState.IsDeletePending ? NtStatus.DeletePending : semanticStatus, new Smb2CreateResponse());
             }
 
@@ -563,6 +598,10 @@ namespace OpenCIFS.Server
                 FileId = existingFileId ?? 0,
                 RelativePath = relativePath,
                 FullPath = fullPath,
+                SnapshotTimestampUtc = snapshotTimestampUtc,
+
+                // Reading a version changes nothing, its last access time included.
+                SuppressAccessTimeUpdates = snapshotTimestampUtc.HasValue,
                 GrantedAccess = grantedAccess,
                 TreeMaximalAccess = treeMaximalAccess,
                 Mode = (uint)request.CreateOptions & OpenModeMask,
@@ -595,7 +634,7 @@ namespace OpenCIFS.Server
                 {
                     NtStatus reserveStatus = await ReserveSharedOpenAsync(
                         openRecord,
-                        OpenCifsServerSharedState.GetFileKey(fileSystem, existingFileId.Value),
+                        OpenCifsServerSharedState.GetFileKey(fileSystem, existingFileId.Value, snapshotTimestampUtc),
                         request.CreateDisposition,
                         request.RequestedOplockLevel,
                         requestedLeaseState,
@@ -619,7 +658,8 @@ namespace OpenCIFS.Server
                     ShareAccess = request.ShareAccess,
                     FileAttributes = NormalizeCreateFileAttributes(request.FileAttributes, isDirectoryRequest, existing),
                     AllocationSize = 0,
-                    SecurityDescriptor = createSecurityDescriptor
+                    SecurityDescriptor = createSecurityDescriptor,
+                    SnapshotTimestampUtc = snapshotTimestampUtc
                 };
                 OpenCifsFileSystemCreateResult createResult;
 
@@ -659,7 +699,7 @@ namespace OpenCIFS.Server
                     openRecord.FileId = information.FileId;
                     NtStatus reserveStatus = await ReserveSharedOpenAsync(
                         openRecord,
-                        OpenCifsServerSharedState.GetFileKey(fileSystem, information.FileId),
+                        OpenCifsServerSharedState.GetFileKey(fileSystem, information.FileId, snapshotTimestampUtc),
                         request.CreateDisposition,
                         request.RequestedOplockLevel,
                         requestedLeaseState,
@@ -786,7 +826,7 @@ namespace OpenCIFS.Server
 
                 if (maximalAccessRequested)
                 {
-                    responseCreateContexts.Add(CreateMaximalAccessResponseContext(treeMaximalAccess, metadata.FileAttributes, information.IsDirectory));
+                    responseCreateContexts.Add(CreateMaximalAccessResponseContext(treeMaximalAccess, metadata.FileAttributes, information.IsDirectory, snapshotTimestampUtc.HasValue));
                 }
 
                 if (diskIdRequested)
@@ -1298,6 +1338,7 @@ namespace OpenCIFS.Server
                     FileId = durableOpenRecord.FileId,
                     RelativePath = durableOpenRecord.ShareRelativePath,
                     FullPath = durableOpenRecord.FullPath,
+                    SnapshotTimestampUtc = durableOpenRecord.SnapshotTimestampUtc,
                     GrantedAccess = durableOpenRecord.GrantedAccess & (treeRecord.MaximalAccess | OpenCifsShareAccessMask.AccessSystemSecurity),
                     TreeMaximalAccess = treeRecord.MaximalAccess,
                     ShareAccess = durableOpenRecord.ShareAccess,
@@ -1525,7 +1566,7 @@ namespace OpenCIFS.Server
             return false;
         }
 
-        private List<ServerOpenRecord> GetOpenRecordsForFile(IOpenCifsFileSystem fileSystem, ulong fileId)
+        private List<ServerOpenRecord> GetOpenRecordsForFile(ServerOpenRecord file)
         {
             List<ServerOpenRecord> matchingOpens = new List<ServerOpenRecord>();
 
@@ -1535,7 +1576,7 @@ namespace OpenCIFS.Server
                 {
                     foreach (ServerOpenRecord openRecord in sessionRecord.Opens.Values)
                     {
-                        if (IsSameFile(openRecord.FileSystem, openRecord.FileId, fileSystem, fileId))
+                        if (IsSameFile(openRecord.FileSystem, openRecord.FileId, openRecord.SnapshotTimestampUtc, file))
                         {
                             matchingOpens.Add(openRecord);
                         }
@@ -1687,12 +1728,12 @@ namespace OpenCIFS.Server
             return true;
         }
 
-        private static Smb2CreateContext CreateMaximalAccessResponseContext(uint treeMaximalAccess, ProtocolFileAttributes attributes, bool isDirectory)
+        private static Smb2CreateContext CreateMaximalAccessResponseContext(uint treeMaximalAccess, ProtocolFileAttributes attributes, bool isDirectory, bool isSnapshot)
         {
             // [MS-SMB2] 2.2.14.2.5, 3.3.5.9.5: QueryStatus and MaximalAccess. Without per-file security descriptors the
             // user has the share's access (TreeConnect.MaximalAccess) on every object, less the write rights
-            // [MS-FSA] 2.1.5.1.2.1 removes from a read-only file.
-            uint maximalAccess = OpenCifsServerAccessCheck.GetObjectMaximalAccess(treeMaximalAccess, !isDirectory && (attributes & ProtocolFileAttributes.ReadOnly) != 0);
+            // [MS-FSA] 2.1.5.1.2.1 removes from a read-only file or on a snapshot, a read-only volume.
+            uint maximalAccess = OpenCifsServerAccessCheck.GetObjectMaximalAccess(treeMaximalAccess, isSnapshot || (!isDirectory && (attributes & ProtocolFileAttributes.ReadOnly) != 0));
 
             byte[] data = new byte[8];
             BitConverter.TryWriteBytes(data.AsSpan(4, 4), maximalAccess);

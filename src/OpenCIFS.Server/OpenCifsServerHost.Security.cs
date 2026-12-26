@@ -93,6 +93,12 @@ namespace OpenCIFS.Server
                 return NtStatus.InvalidDeviceRequest;
             }
 
+            if (openRecord.SnapshotTimestampUtc.HasValue)
+            {
+                // [MS-FSA] 2.1.1.1: a snapshot is a read-only volume.
+                return NtStatus.MediaWriteProtected;
+            }
+
             SelfRelativeSecurityDescriptor input;
 
             try

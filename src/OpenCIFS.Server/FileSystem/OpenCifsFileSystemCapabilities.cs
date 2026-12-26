@@ -54,6 +54,14 @@ namespace OpenCIFS.Server
         public bool SupportsNotifications { get; set; } = true;
 
         /// <summary>
+        /// Whether the file system offers read-only snapshots of the share as previous versions. Default: <c>false</c>,
+        /// which fails every open of a previous version with STATUS_OBJECT_NAME_NOT_FOUND and lists none. When
+        /// <c>true</c>, the file system must implement <see cref="IOpenCifsFileSystemPreviousVersions" />; without it the
+        /// server answers as for <c>false</c>.
+        /// </summary>
+        public bool SupportsPreviousVersions { get; set; }
+
+        /// <summary>
         /// File-system name reported in FileFsAttributeInformation, for example <c>NTFS</c>. Default: <c>NTFS</c>.
         /// </summary>
         /// <exception cref="ArgumentNullException">Thrown when set to null or whitespace.</exception>
@@ -135,6 +143,7 @@ namespace OpenCIFS.Server
                 SupportsOpenByFileId = SupportsOpenByFileId,
                 SupportsLocking = SupportsLocking,
                 SupportsNotifications = SupportsNotifications,
+                SupportsPreviousVersions = SupportsPreviousVersions,
                 FileSystemName = FileSystemName,
                 MaximumComponentNameLength = MaximumComponentNameLength,
                 ClusterSize = ClusterSize

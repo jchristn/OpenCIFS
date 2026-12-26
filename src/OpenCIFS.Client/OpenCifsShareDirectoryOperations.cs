@@ -103,7 +103,7 @@ namespace OpenCIFS.Client
             return await _ShareSession.ExecuteSinglePathAsync(
                 path,
                 cancellationToken,
-                (connection, treeHandle, resolvedPath, token) => EnumerateCoreAsync(connection, treeHandle, resolvedPath, fileNamePattern, token)).ConfigureAwait(false);
+                (connection, treeHandle, resolvedPath, token) => EnumerateCoreAsync(connection, treeHandle, resolvedPath, null, fileNamePattern, token)).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -261,20 +261,29 @@ namespace OpenCIFS.Client
             }
         }
 
-        private async Task<OpenCifsClientDirectoryEntry[]> EnumerateCoreAsync(
+        internal async Task<OpenCifsClientDirectoryEntry[]> EnumerateCoreAsync(
             OpenCifsClientConnection connection,
             OpenCifsClientTreeHandle treeHandle,
             string path,
+            DateTime? snapshotTimestampUtc,
             string? fileNamePattern,
             CancellationToken cancellationToken)
         {
-            OpenCifsClientOpenHandle openHandle = await connection.OpenAsync(
-                treeHandle,
-                path,
-                desiredAccess: GenericReadAccess,
-                createDisposition: Smb2CreateDisposition.Open,
-                createOptions: Smb2CreateOptions.DirectoryFile,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+            OpenCifsClientOpenHandle openHandle = snapshotTimestampUtc.HasValue
+                ? await connection.OpenPreviousVersionAsync(
+                    treeHandle,
+                    path,
+                    snapshotTimestampUtc.Value,
+                    desiredAccess: GenericReadAccess,
+                    createOptions: Smb2CreateOptions.DirectoryFile,
+                    cancellationToken: cancellationToken).ConfigureAwait(false)
+                : await connection.OpenAsync(
+                    treeHandle,
+                    path,
+                    desiredAccess: GenericReadAccess,
+                    createDisposition: Smb2CreateDisposition.Open,
+                    createOptions: Smb2CreateOptions.DirectoryFile,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
 
             try
             {

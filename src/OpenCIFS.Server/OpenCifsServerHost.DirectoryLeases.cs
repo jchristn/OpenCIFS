@@ -81,7 +81,8 @@ namespace OpenCIFS.Server
         /// </summary>
         private async Task BreakParentDirectoryLeasesAsync(ServerOpenRecord openRecord, CancellationToken cancellationToken)
         {
-            if (!Options.EnableDirectoryLeasing || openRecord.FileSystem == null)
+            // Nothing changes a snapshot, so there is no lease on a directory of one to break.
+            if (!Options.EnableDirectoryLeasing || openRecord.FileSystem == null || openRecord.SnapshotTimestampUtc.HasValue)
             {
                 return;
             }
@@ -110,7 +111,7 @@ namespace OpenCIFS.Server
         /// </summary>
         private async Task BreakParentOfDetachedOpenAsync(OpenCifsServerDurableOpenRecord durableOpenRecord, CancellationToken cancellationToken)
         {
-            if (!Options.EnableDirectoryLeasing || durableOpenRecord.CallerContext == null)
+            if (!Options.EnableDirectoryLeasing || durableOpenRecord.CallerContext == null || durableOpenRecord.SnapshotTimestampUtc.HasValue)
             {
                 return;
             }

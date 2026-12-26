@@ -46,6 +46,11 @@ namespace OpenCIFS.Server
 
         public string FullPath { get; set; } = string.Empty;
 
+        /// <summary>
+        /// Time of the snapshot the open reads, or <c>null</c> for an open of the live file.
+        /// </summary>
+        public DateTime? SnapshotTimestampUtc { get; set; }
+
         public string RelativePath { get; set; } = string.Empty;
 
         public uint GrantedAccess { get; set; }
