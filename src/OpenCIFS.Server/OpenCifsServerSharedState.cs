@@ -76,13 +76,14 @@ namespace OpenCIFS.Server
 
         /// <summary>
         /// Token that is canceled when the store reports that this instance's lease expired while it was still running
-        /// (the instance was fenced). Connections observe it and close, because their opens are no longer protected.
+        /// (the instance was fenced). Connections observe it and close, because their opens are no longer protected. Once
+        /// the instance is registered again this returns a new token, for the connections accepted from then on.
         /// </summary>
         public CancellationToken FencedToken
         {
             get
             {
-                return _Fenced.Token;
+                return Volatile.Read(ref _Fenced).Token;
             }
         }
 
@@ -854,7 +855,7 @@ namespace OpenCIFS.Server
         private static readonly TimeSpan BreakAnswerGrace = TimeSpan.FromSeconds(5);
         private readonly object _Sync = new object();
         private readonly SemaphoreSlim _RegistrationGate = new SemaphoreSlim(1, 1);
-        private readonly CancellationTokenSource _Fenced = new CancellationTokenSource();
+        private CancellationTokenSource _Fenced = new CancellationTokenSource();
         private readonly BreakHandler _BreakHandler;
         private readonly List<OpenCifsServerDurableOpenRecord> _ExpiredDurableOpens = new List<OpenCifsServerDurableOpenRecord>();
         private readonly OpenCifsServerOptions _Options;
@@ -940,6 +941,9 @@ namespace OpenCIFS.Server
             LocalOpens.Clear();
             await Store.RegisterInstanceAsync(InstanceId, EffectiveLeaseDuration, _BreakHandler, cancellationToken).ConfigureAwait(false);
             Interlocked.Exchange(ref _LastRenewalTicks, Environment.TickCount64);
+            // Connections accepted until here are tied to the canceled token. When registering fails the next renewal is
+            // refused too and comes back here.
+            Volatile.Write(ref _Fenced, new CancellationTokenSource());
         }
 
         /// <summary>
