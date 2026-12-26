@@ -20,7 +20,7 @@ smb2.delete-on-close-perms.CREATE_IF Existing  # same setup as OVERWRITE_IF; als
 smb2.delete-on-close-perms.FIND_and_set_DOC  # same setup as OVERWRITE_IF
 smb2.create.gentest  # single-bit desired access table: expects ACCESS_SYSTEM_SECURITY (privilege) and SYNCHRONIZE alone to be denied by Windows security checks the seam does not have
 
-# Short (8.3) names: the seam has none, so FileAlternateNameInformation is STATUS_OBJECT_NAME_NOT_FOUND ([MS-FSA] 2.1.5.12.3).
+# Short (8.3) names: the seam has none, so FileAlternateNameInformation is STATUS_NOT_SUPPORTED ([MS-SMB2] 3.3.5.20.1).
 smb2.dir.one  # queries RAW_FILEINFO_ALT_NAME_INFO
 smb2.getinfo.qfile_buffercheck  # every queryable level passes except FileAlternateNameInformation (level 21)
 smb2.getinfo.getinfo_access  # every level passes except RAW_FILEINFO_ALT_NAME_INFORMATION

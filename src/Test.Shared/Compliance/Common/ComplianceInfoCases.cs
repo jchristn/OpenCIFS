@@ -57,7 +57,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
                         ComplianceMessage all = await tree.ExchangeAsync(Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoFile, 18, open.PersistentFileId, open.VolatileFileId, 4096), token).ConfigureAwait(false);
                         TestAssertions.Equal(37UL, ComplianceReader.U64(all.Body, 8 + 48, "StandardInformation.EndOfFile"), "FileAllInformation carries FileStandardInformation.");
 
-                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoFile, 21, open.PersistentFileId, open.VolatileFileId, 4096), NtStatus.ObjectNameNotFound, "FileAlternateNameInformation for a file without a short name ([MS-FSA] 2.1.5.12.4)", token).ConfigureAwait(false);
+                        await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoFile, 21, open.PersistentFileId, open.VolatileFileId, 4096), NtStatus.NotSupported, "FileAlternateNameInformation from a store without short names ([MS-SMB2] 3.3.5.20.1)", token).ConfigureAwait(false);
                         await ComplianceFixtures.ExpectErrorAsync(tree, Smb2Command.QueryInfo, ComplianceRequests.QueryInfo(InfoFile, 15, open.PersistentFileId, open.VolatileFileId, 4096, input: Array.Empty<byte>()), NtStatus.NotSupported, "FileFullEaInformation on a store without extended attributes", token).ConfigureAwait(false);
                         byte[] pipeClasses = new byte[] { 23, 24, 25 };
 

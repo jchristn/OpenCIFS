@@ -61,6 +61,7 @@ namespace OpenCIFS.Compliance.Tests.Shared
             entries.Add(Entry("CLIENT.E2E.OPLOCK_BREAK", "A Batch oplock holder acknowledges an OPLOCK_BREAK caused by another client, which then opens the file", "3.2.5.19.1, 3.2.5.19.3", ComplianceCatalog.AllDialects));
             entries.Add(Entry("CLIENT.E2E.LEASE_BREAK", "A lease holder acknowledges a lease break caused by another client, which then opens the file", "3.2.5.19.2, 3.2.5.19.4", ComplianceCatalog.Smb21AndLater));
             entries.Add(Entry("CLIENT.E2E.CHANGE_NOTIFY", "CHANGE_NOTIFY completes with FILE_ACTION_ADDED when another client creates a file", "3.2.4.18, 3.2.5.16", ComplianceCatalog.AllDialects));
+            entries.Add(Entry("CLIENT.E2E.PREVIOUS_VERSIONS", "FSCTL_SRV_ENUMERATE_SNAPSHOTS (count first, then the size the server asks for) and opens with SMB2_CREATE_TIMEWARP_TOKEN", "3.2.4.3, 3.2.4.20.1", ComplianceCatalog.AllDialects));
             entries.Add(Entry("CLIENT.E2E.DURABLE_RECONNECT", "A durable open survives the loss of the transport and is reopened on a new connection with its data", "3.2.4.4, 3.2.4.3.5", ComplianceCatalog.AllDialects));
             return entries;
         }

@@ -8,11 +8,11 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Suite | Entries | Implemented | Declined | Not implemented | Covered |
 |---|---:|---:|---:|---:|---:|
-| Compliance-SMB2-0-2 | 354 | 325 | 29 | 0 | 354 |
-| Compliance-SMB2-1 | 364 | 335 | 29 | 0 | 364 |
-| Compliance-SMB3-0 | 404 | 372 | 31 | 1 | 403 |
-| Compliance-SMB3-0-2 | 404 | 372 | 31 | 1 | 403 |
-| Compliance-SMB3-1-1 | 418 | 384 | 33 | 1 | 417 |
+| Compliance-SMB2-0-2 | 368 | 339 | 29 | 0 | 368 |
+| Compliance-SMB2-1 | 379 | 350 | 29 | 0 | 379 |
+| Compliance-SMB3-0 | 419 | 387 | 31 | 1 | 418 |
+| Compliance-SMB3-0-2 | 419 | 387 | 31 | 1 | 418 |
+| Compliance-SMB3-1-1 | 433 | 399 | 33 | 1 | 432 |
 | Compliance-NTLM | 30 | 30 | 0 | 0 | 30 |
 | Compliance-Kerberos | 20 | 19 | 0 | 1 | 19 |
 | Compliance-Transport | 12 | 9 | 1 | 2 | 10 |
@@ -192,6 +192,18 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `FEAT.CREATE.QFID` | SMB2_CREATE_QUERY_ON_DISK_ID | 2.2.13.2.9, 3.3.5.9.9 | x | x | x | x | x |  | Implemented |
 | `FEAT.CREATE.ALSI` | SMB2_CREATE_ALLOCATION_SIZE | 2.2.13.2.6, 3.3.5.9.3 | x | x | x | x | x |  | Implemented |
 | `FEAT.CREATE.TWRP` | SMB2_CREATE_TIMEWARP_TOKEN for an unknown snapshot | 2.2.13.2.7, 3.3.5.9.4 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.OPEN` | SMB2_CREATE_TIMEWARP_TOKEN opens the version of a file in a snapshot, without a response context | 2.2.13.2.7, 2.2.14.2.8, 3.3.5.9.4 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.DIRECTORY` | A directory opened in a snapshot lists its entries as they were | 3.3.5.9.4, 3.3.5.18 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.MISSING` | A missing snapshot or name: STATUS_OBJECT_NAME_NOT_FOUND; a missing parent in a snapshot: STATUS_OBJECT_PATH_NOT_FOUND | 3.3.5.9.4, [MS-FSA] 2.1.5.1 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.MALFORMED` | SMB2_CREATE_TIMEWARP_TOKEN data that is not 8 bytes: STATUS_INVALID_PARAMETER | 2.2.13.2.7, 3.3.5.9 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.READ_ONLY_CREATE` | A CREATE that would change a snapshot: STATUS_MEDIA_WRITE_PROTECTED, or STATUS_CANNOT_DELETE for FILE_DELETE_ON_CLOSE | [MS-FSA] 2.1.5.1, 2.1.5.1.2.1 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.READ_ONLY_OPEN` | WRITE, FLUSH, SET_INFO and server-side copy to an open of a version: STATUS_MEDIA_WRITE_PROTECTED | [MS-FSA] 2.1.5.4, 2.1.5.7, 2.1.5.15 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.MAXIMAL_ACCESS` | MAXIMUM_ALLOWED and MxAc give no FILE_WRITE_DATA, FILE_APPEND_DATA or FILE_DELETE_CHILD on a version | 3.3.5.9.5, [MS-FSA] 2.1.5.1.2.1 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.STATE` | Share modes, locks, oplocks and notifications of a version are apart from the live file's and other versions' | 3.3.5.9.4, [MS-FSA] 2.1.1.3 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.LEASE` | A lease on a version is apart from the live file: one lease key for both is STATUS_INVALID_PARAMETER | 3.3.5.9.8, 3.3.5.9.11 | - | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.DURABLE` | A durable open of a version is reconnected as the version | 3.3.5.9.7, 3.3.5.9.12 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.RESTORE` | A version is the source of a server-side copy to the live file | 3.3.5.15.6 | x | x | x | x | x |  | Implemented |
+| `FEAT.TWRP.CAPABILITY` | Without SupportsPreviousVersions no snapshot exists | 3.3.5.9.4 | x | x | x | x | x |  | Implemented |
 | `FEAT.WRITE.WRITE_THROUGH_FLUSH` | A WRITE on an open whose CreateOptions carry FILE_WRITE_THROUGH or FILE_NO_INTERMEDIATE_BUFFERING, or with SMB2_WRITEFLAG_WRITE_THROUGH or WRITE_UNBUFFERED where accepted, reaches stable storage before it completes ([MS-FSA] 2.1.5.1, 2.1.5.4) | 2.2.13, 2.2.21, 3.3.5.13 | x | x | x | x | x |  | Implemented |
 | `FEAT.RDMA_CHANNEL` | READ and WRITE RDMA channels on TCP: STATUS_INVALID_PARAMETER | 3.3.5.12, 3.3.5.13 | - | - | x | x | x |  | Declined: The server has no RDMA transport. |
 | `FEAT.LOCK.RELEASE_ON_CLOSE` | CLOSE releases byte-range locks | [MS-FSA] 2.1.5.4 | x | x | x | x | x |  | Implemented |
@@ -268,7 +280,9 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 
 | Id | Requirement | Spec | 2.0.2 | 2.1 | 3.0 | 3.0.2 | 3.1.1 | Other suite | Support |
 |---|---|---|:-:|:-:|:-:|:-:|:-:|---|---|
-| `FSCTL.SRV_ENUMERATE_SNAPSHOTS` | FSCTL_SRV_ENUMERATE_SNAPSHOTS | 2.2.32.2, 3.3.5.15.1 | x | x | x | x | x |  | Implemented |
+| `FSCTL.SRV_ENUMERATE_SNAPSHOTS` | FSCTL_SRV_ENUMERATE_SNAPSHOTS without snapshots | 2.2.32.2, 3.3.5.15.1 | x | x | x | x | x |  | Implemented |
+| `FSCTL.SRV_ENUMERATE_SNAPSHOTS.LIST` | FSCTL_SRV_ENUMERATE_SNAPSHOTS lists the store's snapshots as @GMT tokens, newest first | 2.2.32.2, 3.3.5.15.1 | x | x | x | x | x |  | Implemented |
+| `FSCTL.SRV_ENUMERATE_SNAPSHOTS.SMALL_BUFFER` | FSCTL_SRV_ENUMERATE_SNAPSHOTS with a small MaxOutputResponse returns the count and the size needed | 2.2.32.2, 3.3.5.15.1 | x | x | x | x | x |  | Implemented |
 | `FSCTL.DFS_GET_REFERRALS` | FSCTL_DFS_GET_REFERRALS without DFS: STATUS_FS_DRIVER_REQUIRED | 3.3.5.15.2 | x | x | x | x | x |  | Implemented |
 | `FSCTL.DFS_GET_REFERRALS_EX` | FSCTL_DFS_GET_REFERRALS_EX without DFS: STATUS_FS_DRIVER_REQUIRED | 3.3.5.15.2 | x | x | x | x | x |  | Implemented |
 | `FSCTL.PIPE_TRANSCEIVE` | FSCTL_PIPE_TRANSCEIVE on a file: STATUS_NOT_SUPPORTED | 3.3.5.15.3 | x | x | x | x | x |  | Implemented |
@@ -320,7 +334,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `INFO.FILE.Q.16` | FileModeInformation (16) query | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.Q.17` | FileAlignmentInformation (17) query | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.Q.18` | FileAllInformation (18) query | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
-| `INFO.FILE.Q.21` | FileAlternateNameInformation (21) query: STATUS_OBJECT_NAME_NOT_FOUND without a short name | 3.3.5.20.1, [MS-FSA] 2.1.5.12.4 | x | x | x | x | x |  | Implemented |
+| `INFO.FILE.Q.21` | FileAlternateNameInformation (21) query: STATUS_NOT_SUPPORTED from a store without short names | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.Q.22` | FileStreamInformation (22) query | 3.3.5.20.1 | x | x | x | x | x |  | Implemented |
 | `INFO.FILE.Q.23` | FilePipeInformation (23) query on a file | 3.3.5.20.1 | x | x | x | x | x |  | Declined: Pipe information exists only for named pipes; a file open gets STATUS_NOT_SUPPORTED. |
 | `INFO.FILE.Q.24` | FilePipeLocalInformation (24) query on a file | 3.3.5.20.1 | x | x | x | x | x |  | Declined: Pipe information exists only for named pipes; a file open gets STATUS_NOT_SUPPORTED. |
@@ -549,6 +563,7 @@ Each entry is one requirement: an SMB2 command, a status a command returns for a
 | `CLIENT.E2E.OPLOCK_BREAK` | A Batch oplock holder acknowledges an OPLOCK_BREAK caused by another client, which then opens the file | 3.2.5.19.1, 3.2.5.19.3 | x | x | x | x | x |  | Implemented |
 | `CLIENT.E2E.LEASE_BREAK` | A lease holder acknowledges a lease break caused by another client, which then opens the file | 3.2.5.19.2, 3.2.5.19.4 | - | x | x | x | x |  | Implemented |
 | `CLIENT.E2E.CHANGE_NOTIFY` | CHANGE_NOTIFY completes with FILE_ACTION_ADDED when another client creates a file | 3.2.4.18, 3.2.5.16 | x | x | x | x | x |  | Implemented |
+| `CLIENT.E2E.PREVIOUS_VERSIONS` | FSCTL_SRV_ENUMERATE_SNAPSHOTS (count first, then the size the server asks for) and opens with SMB2_CREATE_TIMEWARP_TOKEN | 3.2.4.3, 3.2.4.20.1 | x | x | x | x | x |  | Implemented |
 | `CLIENT.E2E.DURABLE_RECONNECT` | A durable open survives the loss of the transport and is reopened on a new connection with its data | 3.2.4.4, 3.2.4.3.5 | x | x | x | x | x |  | Implemented |
 
 Legend: `x` covered by at least one case, `-` not applicable to that dialect, `MISSING` applicable and implemented but without a case, `n/i` applicable but not implemented.
