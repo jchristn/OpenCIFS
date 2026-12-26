@@ -144,7 +144,7 @@
             return await _ShareSession.ExecuteSinglePathAsync(
                 path,
                 cancellationToken,
-                (connection, treeHandle, resolvedPath, token) => OpenReadCoreAsync(connection, treeHandle, resolvedPath, token)).ConfigureAwait(false);
+                (connection, treeHandle, resolvedPath, token) => OpenReadCoreAsync(connection, treeHandle, resolvedPath, null, token)).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -466,10 +466,11 @@
             }
         }
 
-        private async Task<Stream> OpenReadCoreAsync(
+        internal async Task<Stream> OpenReadCoreAsync(
             OpenCifsClientConnection connection,
             OpenCifsClientTreeHandle treeHandle,
             string path,
+            DateTime? snapshotTimestampUtc,
             CancellationToken cancellationToken)
         {
             if (!ReferenceEquals(treeHandle, _ShareSession.TreeHandle))
@@ -478,14 +479,22 @@
                     "OpenReadAsync does not support DFS referrals that resolve to a different share. Use ReadAsync or ReadAllBytesAsync for that path.");
             }
 
-            OpenCifsClientOpenHandle openHandle = await connection.OpenAsync(
-                treeHandle,
-                path,
-                desiredAccess: GenericReadAccess,
-                shareAccess: FileShareRead,
-                createDisposition: Smb2CreateDisposition.Open,
-                createOptions: Smb2CreateOptions.NonDirectoryFile,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+            OpenCifsClientOpenHandle openHandle = snapshotTimestampUtc.HasValue
+                ? await connection.OpenPreviousVersionAsync(
+                    treeHandle,
+                    path,
+                    snapshotTimestampUtc.Value,
+                    desiredAccess: GenericReadAccess,
+                    createOptions: Smb2CreateOptions.NonDirectoryFile,
+                    cancellationToken: cancellationToken).ConfigureAwait(false)
+                : await connection.OpenAsync(
+                    treeHandle,
+                    path,
+                    desiredAccess: GenericReadAccess,
+                    shareAccess: FileShareRead,
+                    createDisposition: Smb2CreateDisposition.Open,
+                    createOptions: Smb2CreateOptions.NonDirectoryFile,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
 
             try
             {
