@@ -61,6 +61,12 @@ the `IOpenCifsFileSystem`. Paths are never used, so a rename on one instance doe
 
 `OpenCifsServerSharedState.GetFileKey(fileSystem, fileId)` computes the key the server uses.
 
+A file opened in a snapshot ([Previous versions](storage-seam.md#previous-versions)) has a key of its own: the volume
+identifier followed by `@snapshot-` and the snapshot's time as a hexadecimal FILETIME. The state of a version never
+meets that of the live file, whatever file identifier the file system reports for it, and is shared by the instances
+like any other. A store needs no change: the volume identifier is an opaque string to it.
+`GetFileKey(fileSystem, fileId, snapshotTimestampUtc)` computes that key.
+
 ### Implementing a store
 
 `OpenCifsInMemorySharedStateStore` is the reference implementation and the right choice for several instances in one

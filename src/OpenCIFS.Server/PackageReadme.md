@@ -13,6 +13,7 @@ OpenCIFS 0.4.0 is alpha software: the public API can still change between 0.x re
 - shares served by an `IOpenCifsFileSystem`: the shipped local-disk and in-memory file systems, or your own (a database, an object store)
 - share modes, delete-on-close, byte-range locks (blocking and fail-immediately), oplocks, leases V1 and V2, durable handles V1 and V2, app instance IDs, and `CHANGE_NOTIFY`
 - SMB 3 directory leases (READ and READ-HANDLE caching on directory opens), broken for every change to the directory's entries, across every instance that shares the state store
+- previous versions (shadow copies) for a file system that implements `IOpenCifsFileSystemPreviousVersions`: clients list snapshots and open files in them, read-only and apart from the live files
 - several server instances that share one `IOpenCifsSharedStateStore` see each other's share modes, locks, oplocks, and leases, with instance leases and fencing
 - local `IPC$` / named-pipe hosting with the built-in `srvsvc` share-enumeration/share-info endpoint, the built-in UTF-8 echo endpoint, plus host-provided named-pipe endpoints
 - typed request callbacks for authenticated session, tree connect, create, query, set, and IOCTL control

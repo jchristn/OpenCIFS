@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Server: previous versions (shadow copies).** A file system that sets `OpenCifsFileSystemCapabilities.SupportsPreviousVersions` (default `false`) and implements `IOpenCifsFileSystemPreviousVersions` serves the snapshots it keeps. A CREATE with SMB2_CREATE_TIMEWARP_TOKEN ([MS-SMB2] 2.2.13.2.7, 3.3.5.9.4) reaches it as `OpenCifsFileSystemCreateRequest.SnapshotTimestampUtc`, and the lookups for that CREATE as `LookupPreviousVersionAsync`. The server lists snapshots from `EnumerateSnapshotsAsync` and encodes FSCTL_SRV_ENUMERATE_SNAPSHOTS itself, with the size-only answer for a small buffer ([MS-SMB2] 2.2.32.2, 3.3.5.15.1); an `IoctlCallback` that answers it still wins.
+  - A snapshot is a read-only volume ([MS-FSA] 2.1.1.1): anything that would change a version is `STATUS_MEDIA_WRITE_PROTECTED` (`STATUS_CANNOT_DELETE` for FILE_DELETE_ON_CLOSE), and the file system is never asked to.
+  - Share modes, locks, oplocks, leases, durable handles and notifications of a version are kept apart from the live file and from other versions, also in the shared-state store, even when they report one `FileId`.
+  - A version can be the source of a server-side copy, to restore it.
+  - See [docs/storage-seam.md](docs/storage-seam.md#previous-versions).
+- **Server API.** `IOpenCifsFileSystemPreviousVersions`, `OpenCifsFileSystemCapabilities.SupportsPreviousVersions`, `SnapshotTimestampUtc` on `OpenCifsFileSystemCreateRequest` and `OpenCifsServerCreateContext`, and an `OpenCifsServerSharedState.GetFileKey` overload that takes the snapshot's time.
+- **Client: previous versions.** `OpenCifsShareSession.PreviousVersions` (`ListAsync`, `OpenReadAsync`, `ReadAllBytesAsync`, `EnumerateDirectoryAsync`), `OpenCifsClientConnection.OpenPreviousVersionAsync` and `EnumerateSnapshotsAsync`, each with a `Try` twin, and `OpenCifsClientSession.CreatePreviousVersionCreateRequest`.
+- **Protocol.** `Smb2CreateTimewarpContext`, `NtStatus.MediaWriteProtected`, and on `SrvSnapshotArray` the `SnapshotArraySize` property, `FormatToken` and `TryParseToken`. `SrvSnapshotArray.ReadFrom` now reads the size-only form, which it rejected.
+- **Tests.** `PreviousVersions.*` cases at every dialect (`FEAT.TWRP.*` in `docs/compliance-matrix.md`), `Server-PreviousVersions`, and `Server-PreviousVersions-Docker` with `smbclient`, `mount.cifs -o snapshot=` and `smbinfo list-snapshots`. Windows clients have not been tested.
+
+### Changed
+
+- **Server: FileAlternateNameInformation is `STATUS_NOT_SUPPORTED`** instead of `STATUS_OBJECT_NAME_NOT_FOUND`. No store has short names, and [MS-SMB2] 3.3.5.20.1 gives that status for data the store does not support. `smbclient allinfo` stopped at the old status and now runs to the end.
+
 ## [0.4.0] - 2026-12-25
 
 Package version `0.4.0` for `OpenCIFS.Protocol`, `OpenCIFS.Security`, `OpenCIFS.Transport`, `OpenCIFS.Client`, and `OpenCIFS.Server`. Two features close the largest gaps a Windows shop would notice. The server now grants SMB 3 directory leases, so Windows clients can cache directory listings and stop re-querying a folder nobody changed, and every change to a directory's entries breaks those leases on every instance that shares the state store. Both sides now speak Kerberos V5 for SMB in managed code with no new dependency: the server accepts tickets through a key source you supply (an MIT keytab ships in the box), and the client authenticates with a service ticket you already hold. The checks behind these features also found a handful of server and SPNEGO bugs, fixed below. Existing code keeps working: directory leasing is on by default but can be turned off with `EnableDirectoryLeasing`, and Kerberos is off until you configure an acceptor. The libraries remain alpha and the 0.x API can still change between releases.

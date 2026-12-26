@@ -152,7 +152,9 @@ Authentication is NTLMv2 or Kerberos V5 inside SPNEGO. For NTLMv2 the server kee
 
 ### Files, caching and durability
 
-The server handles share modes and delete-on-close, byte-range locks (blocking and fail-immediately, with CANCEL), batch and exclusive oplocks, leases V1 and V2 with epochs, SMB 3 directory leases, durable handles V1 and V2 that survive a dropped connection, app instance IDs, CHANGE_NOTIFY, compounded requests, multi-credit large I/O, and the QUERY_INFO and SET_INFO classes of [MS-FSCC]. Oplock and lease breaks follow [MS-FSA] 2.1.4.12: the conflicting operation waits for the acknowledgment, and the new caching level depends on what the operation does.
+The server handles share modes and delete-on-close, byte-range locks (blocking and fail-immediately, with CANCEL), batch and exclusive oplocks, leases V1 and V2 with epochs, SMB 3 directory leases, durable handles V1 and V2 that survive a dropped connection, app instance IDs, CHANGE_NOTIFY, previous versions, compounded requests, multi-credit large I/O, and the QUERY_INFO and SET_INFO classes of [MS-FSCC]. Oplock and lease breaks follow [MS-FSA] 2.1.4.12: the conflicting operation waits for the acknowledgment, and the new caching level depends on what the operation does.
+
+If your storage keeps snapshots, clients can open files as they were: the Previous Versions clients of SMB (`smbclient allinfo` and `@GMT-` paths, Linux `mount.cifs -o snapshot=`) list the snapshots and read them, as read-only versions kept apart from the live files. Your file system implements `IOpenCifsFileSystemPreviousVersions`; the server handles the rest ([docs/storage-seam.md](docs/storage-seam.md#previous-versions)). Windows Explorer uses the same requests but has not been tested.
 
 It also hosts `IPC$` with a built-in `srvsvc` endpoint for share browsing, plus any named-pipe endpoints you register, and it can answer DFS referrals.
 
@@ -192,7 +194,7 @@ The in-memory store keeps instances in one process consistent; for several machi
 
 ### The client
 
-`OpenCifsClientBuilder` builds an `OpenCifsClient`; `OpenShareAsync` returns an `OpenCifsShareSession` with grouped, path-first `Files`, `Directories`, `Metadata` and `Locks` operations. Each operation has a `Try...Async` twin that returns `OpenCifsClientResult` / `OpenCifsClientResult<T>` instead of throwing for expected SMB failures. Below that, `OpenCifsClientConnection` exposes protocol-exact control: explicit opens with oplock or lease requests, break waits and acknowledgments, durable reconnect, compound helpers, CHANGE_NOTIFY, DFS referral resolution, share browsing over `srvsvc` and named-pipe transceive.
+`OpenCifsClientBuilder` builds an `OpenCifsClient`; `OpenShareAsync` returns an `OpenCifsShareSession` with grouped, path-first `Files`, `Directories`, `Metadata`, `Locks` and `PreviousVersions` operations. Each operation has a `Try...Async` twin that returns `OpenCifsClientResult` / `OpenCifsClientResult<T>` instead of throwing for expected SMB failures. Below that, `OpenCifsClientConnection` exposes protocol-exact control: explicit opens with oplock or lease requests, break waits and acknowledgments, durable reconnect, compound helpers, CHANGE_NOTIFY, DFS referral resolution, share browsing over `srvsvc` and named-pipe transceive.
 
 Streams and large directories are first-class. These snippets continue from the client quick start (`share` is the open share session) and need `using System.IO;` and `using OpenCIFS.Protocol;`:
 
