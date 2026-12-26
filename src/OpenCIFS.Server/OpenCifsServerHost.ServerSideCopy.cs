@@ -88,6 +88,12 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.ObjectNameNotFound, CreateIoctlResponse(request));
             }
 
+            if (destination.SnapshotTimestampUtc.HasValue)
+            {
+                // [MS-FSA] 2.1.5.4: a write to a file of a snapshot, a read-only volume. A version may be the source.
+                return CreateCopyChunkResult(request, NtStatus.MediaWriteProtected, 0, 0, 0);
+            }
+
             List<ServerOpenRecord> gated = new List<ServerOpenRecord>();
 
             try

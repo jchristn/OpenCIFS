@@ -5084,38 +5084,6 @@ namespace OpenCIFS.Server
             return response;
         }
 
-        private static OpenCifsServerOperationResult<Smb2IoctlResponse> HandleEnumerateSnapshotsIoctl(Smb2IoctlRequest request, ServerOpenRecord openRecord)
-        {
-            if (request.InputBuffer.Length != 0 || request.MaxInputResponse != 0)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, CreateIoctlResponse(request));
-            }
-
-            if (request.MaxOutputResponse < 16)
-            {
-                return CreateOperationResult(NtStatus.InvalidParameter, CreateIoctlResponse(request));
-            }
-
-            SrvSnapshotArray snapshotArray = new SrvSnapshotArray
-            {
-                NumberOfSnapshots = 0,
-                Snapshots = Array.Empty<string>()
-            };
-
-            Smb2IoctlResponse response = new Smb2IoctlResponse
-            {
-                CtlCode = request.CtlCode,
-                PersistentFileId = openRecord.State.PersistentFileId,
-                VolatileFileId = openRecord.State.VolatileFileId,
-                InputBuffer = Array.Empty<byte>(),
-                OutputBuffer = snapshotArray.ToByteArray(),
-                Flags = 0
-            };
-
-            Smb2IoctlResponseValidator.Validate(response);
-            return CreateOperationResult(NtStatus.Success, response);
-        }
-
         private OpenCifsServerOperationResult<Smb2IoctlResponse> HandlePipeTransceiveIoctl(
             ServerSessionRecord sessionRecord,
             uint treeId,
@@ -6704,6 +6672,11 @@ namespace OpenCIFS.Server
             public string RelativePath { get; set; } = string.Empty;
 
             public string FullPath { get; set; } = string.Empty;
+
+            /// <summary>
+            /// Time of the snapshot the open reads, or <c>null</c> for an open of the live file.
+            /// </summary>
+            public DateTime? SnapshotTimestampUtc { get; set; }
 
             /// <summary>
             /// Open.GrantedAccess ([MS-SMB2] 3.3.1.10): the CREATE's DesiredAccess with generic rights mapped and

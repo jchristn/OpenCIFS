@@ -1,5 +1,6 @@
 namespace OpenCIFS.Server
 {
+    using System;
     using OpenCIFS.Protocol;
 
     /// <summary>
@@ -27,6 +28,12 @@ namespace OpenCIFS.Server
         /// Default value: empty.
         /// </summary>
         public string Path { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Time of the snapshot the client opens the path in (its SMB2_CREATE_TIMEWARP_TOKEN context), in UTC, or
+        /// <c>null</c> for the live file. See <see cref="IOpenCifsFileSystemPreviousVersions" />.
+        /// </summary>
+        public DateTime? SnapshotTimestampUtc { get; set; }
 
         /// <summary>
         /// Parsed SMB2 create request body.

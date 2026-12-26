@@ -276,7 +276,7 @@ namespace OpenCIFS.Server
             }
 
             OpenCifsFileInformation self = await openRecord.FileSystem!.GetInformationAsync(openRecord.CallerContext!, openRecord.Handle!, cancellationToken).ConfigureAwait(false);
-            OpenCifsFileInformation? parent = await openRecord.FileSystem.LookupAsync(openRecord.CallerContext!, OpenCifsServerPathUtilities.GetParent(openRecord.RelativePath) ?? string.Empty, cancellationToken).ConfigureAwait(false);
+            OpenCifsFileInformation? parent = await LookupAsync(openRecord.FileSystem, openRecord.CallerContext!, OpenCifsServerPathUtilities.GetParent(openRecord.RelativePath) ?? string.Empty, openRecord.SnapshotTimestampUtc, cancellationToken).ConfigureAwait(false);
             cursor.Pending.Enqueue(new OpenCifsDirectoryEntry(".", self));
             cursor.Pending.Enqueue(new OpenCifsDirectoryEntry("..", parent ?? self));
         }

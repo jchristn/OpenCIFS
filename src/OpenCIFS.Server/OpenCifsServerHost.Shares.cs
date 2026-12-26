@@ -444,9 +444,10 @@ namespace OpenCIFS.Server
             return fileSystem != null && fileSystem.Capabilities.IsCaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         }
 
-        private static bool IsSameFile(IOpenCifsFileSystem? leftFileSystem, ulong leftFileId, IOpenCifsFileSystem? rightFileSystem, ulong rightFileId)
+        private static bool IsSameFile(IOpenCifsFileSystem? fileSystem, ulong fileId, DateTime? snapshotTimestampUtc, ServerOpenRecord file)
         {
-            return leftFileSystem != null && ReferenceEquals(leftFileSystem, rightFileSystem) && leftFileId == rightFileId;
+            // A version may report the FileId of the live file, so the snapshot is part of the identity.
+            return fileSystem != null && ReferenceEquals(fileSystem, file.FileSystem) && fileId == file.FileId && snapshotTimestampUtc == file.SnapshotTimestampUtc;
         }
     }
 }

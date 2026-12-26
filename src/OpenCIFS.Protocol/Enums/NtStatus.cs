@@ -225,6 +225,11 @@ namespace OpenCIFS.Protocol
         InvalidDeviceState = 0xC0000184,
 
         /// <summary>
+        /// The volume is read-only: a snapshot, for a previous version of a file.
+        /// </summary>
+        MediaWriteProtected = 0xC00000A2,
+
+        /// <summary>
         /// The target cannot be deleted in its current state.
         /// </summary>
         CannotDelete = 0xC0000121,

@@ -255,6 +255,13 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.InvalidParameter, new Smb2WriteResponse());
             }
 
+            if (openRecord.SnapshotTimestampUtc.HasValue)
+            {
+                // [MS-FSA] 2.1.5.4: "If Open.File.Volume.IsReadOnly, the operation MUST be failed with
+                // STATUS_MEDIA_WRITE_PROTECTED."
+                return CreateOperationResult(NtStatus.MediaWriteProtected, new Smb2WriteResponse());
+            }
+
             // [MS-FSA] 2.1.5.4: ByteOffset + ByteCount above MAXLONGLONG fails with STATUS_INVALID_PARAMETER; a write of
             // zero bytes then succeeds with BytesWritten 0 without touching the stream.
             if (request.Offset + (ulong)request.DataBuffer.Length > (ulong)Int64.MaxValue)
@@ -403,6 +410,12 @@ namespace OpenCIFS.Server
                 return CreateOperationResult(NtStatus.AccessDenied, new Smb2FlushResponse());
             }
 
+            if (openRecord.SnapshotTimestampUtc.HasValue)
+            {
+                // [MS-FSA] 2.1.5.7: a flush on a read-only volume is STATUS_MEDIA_WRITE_PROTECTED.
+                return CreateOperationResult(NtStatus.MediaWriteProtected, new Smb2FlushResponse());
+            }
+
             // A directory has no cached data to flush.
             if (openRecord.IsDirectory)
             {
@@ -526,7 +539,7 @@ namespace OpenCIFS.Server
                 case FsctlCode.ValidateNegotiateInfo:
                     return HandleValidateNegotiateInfoIoctl(request);
                 case FsctlCode.SrvEnumerateSnapshots:
-                    return HandleEnumerateSnapshotsIoctl(request, openRecord!);
+                    return await HandleEnumerateSnapshotsIoctlAsync(request, openRecord!, cancellationToken).ConfigureAwait(false);
                 case (FsctlCode)FsctlSrvRequestResumeKey:
                     return HandleRequestResumeKeyIoctl(request, openRecord!);
                 case (FsctlCode)FsctlSrvCopyChunk:
@@ -1000,6 +1013,7 @@ namespace OpenCIFS.Server
                     IsDirectory = openRecord.IsDirectory,
                     ShareRelativePath = openRecord.RelativePath,
                     FullPath = openRecord.FullPath,
+                    SnapshotTimestampUtc = openRecord.SnapshotTimestampUtc,
                     RelativePath = openRecord.State.Path,
                     GrantedAccess = openRecord.GrantedAccess,
                     ShareAccess = openRecord.ShareAccess,
